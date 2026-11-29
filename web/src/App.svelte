@@ -3285,15 +3285,6 @@
               </div>
 {/snippet}
 
-{#snippet betaNotice(withShortcuts: boolean)}
-  <footer class="beta-notice" class:beta-notice-with-shortcuts={withShortcuts}>
-    <span>Beta · Durability not qualified. Keep independent copies.</span>
-    {#if withShortcuts}
-      <Button variant="link" size="xs" class="footer-shortcuts" aria-haspopup="dialog" onclick={(event) => openShortcuts(event.currentTarget)}>Keyboard shortcuts</Button>
-    {/if}
-  </footer>
-{/snippet}
-
 <div class="app-shell">
   <a class="skip-link" href="#main-content">Skip to content</a>
   {#if !user || loggingOut}
@@ -3711,7 +3702,11 @@
           </section>
         {/if}
         </div>
-        {@render betaNotice(!accountView && !settingsView && !showTrash && !sharedView)}
+        {#if !accountView && !settingsView && !showTrash && !sharedView}
+          <footer class="shortcuts-footer">
+            <Button variant="link" size="xs" class="footer-shortcuts" aria-haspopup="dialog" onclick={(event) => openShortcuts(event.currentTarget)}>Keyboard shortcuts</Button>
+          </footer>
+        {/if}
       </Sidebar.Inset>
     </Sidebar.Provider>
     <Dialog.Root open={createOpen} onOpenChange={(open) => { if (!folderBusy) createOpen = open; }}>
@@ -3912,7 +3907,6 @@
     </Dialog.Root>
     <Dialog.Root open={!!disableTarget} onOpenChange={(open) => { if (!open && !accountBusy) disableTarget = null; }}><Dialog.Content onEscapeKeydown={(event) => { if (accountBusy) event.preventDefault(); }} onInteractOutside={(event) => { if (accountBusy) event.preventDefault(); }} showCloseButton={!accountBusy} onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(accountDialogTrigger, 'accounts-heading'); }}><Dialog.Header><Dialog.Title class="pr-8 break-words">Disable {disableTarget?.handle}?</Dialog.Title><Dialog.Description>This prevents sign in and signs out all their sessions. Their files stay stored. Their public links end. Direct shares to and from this account end, and their published libraries are withdrawn. Enabling the account again does not restore sharing.</Dialog.Description></Dialog.Header>{#if accountNotice}<p role="alert">{accountNotice}</p>{/if}<Dialog.Footer><Button variant="outline" disabled={accountBusy} onclick={() => disableTarget = null}>Cancel</Button><Button variant="destructive" disabled={accountBusy} aria-busy={accountBusy} onclick={() => disableTarget && disableAccount(disableTarget)}>{accountBusy ? 'Disabling…' : 'Disable account'}</Button></Dialog.Footer></Dialog.Content></Dialog.Root>
   {/if}
-  {#if !user || loggingOut}{@render betaNotice(false)}{/if}
 </div>
 
 <style>

@@ -657,16 +657,52 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   await createOwnedLibrary(libraryName);
   await button(page, `Share ${libraryName}`).press('Enter');
 
-  async function grant(name: string) {
+  async function grant(name: string, keyboard: boolean) {
     const dialog = page.getByRole('dialog', { name: `Share ${name}`, exact: true });
-    await dialog.getByLabel('Account name').fill(handle);
-    await dialog.getByRole('button', { name: 'Share', exact: true }).click();
+    const input = dialog.getByLabel('Account name');
+    const share = dialog.getByRole('button', { name: 'Share', exact: true });
+    const suggestion = dialog.getByRole('button', { name: handle, exact: true });
+    const directAccess = dialog.getByRole('list', { name: 'Accounts with direct access' });
+    const writes: Request[] = [];
+    const track = (request: Request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/direct-grants')) writes.push(request);
+    };
+    page.on('request', track);
+    await input.fill('no-such-recipient');
+    await expect(dialog.getByText('No matching accounts.')).toBeVisible();
+    await input.fill(`recipient-${phase}`);
+    await expect(suggestion).toBeVisible();
+    await expect(share).toBeDisabled();
+    await input.press('Enter');
+    if (keyboard) {
+      await input.press('Tab');
+      await expect(suggestion).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(input).toBeFocused();
+      await input.press('Enter');
+    } else {
+      await suggestion.click();
+    }
+    await expect(input).toHaveValue(handle);
+    await expect(share).toBeEnabled();
+    await expect(directAccess).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+    if (keyboard) {
+      await page.keyboard.press('Tab');
+      await expect(share).toBeFocused();
+      await page.keyboard.press('Enter');
+    } else {
+      await share.click();
+    }
     await expect(dialog.getByRole('status')).toHaveText(`Shared with ${handle}.`);
+    expect(writes).toHaveLength(1);
+    page.off('request', track);
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
     await expect(dialog).toBeHidden();
   }
 
-  await grant(libraryName);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await grant(libraryName, true);
   const privateLibrary = `Private workspace ${phase}`;
   await createOwnedLibrary(privateLibrary);
   await button(page, privateLibrary).press('Enter');
@@ -687,7 +723,10 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   const options = button(page, `Options for ${sharedName}`);
   await options.click();
   await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
-  await grant(sharedName);
+  await page.setViewportSize({ width: 390, height: 750 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await grant(sharedName, false);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(options).toBeFocused();
   await button(page, `Open ${sharedName}`).click();
   const ownerFolder = page.url();

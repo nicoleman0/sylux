@@ -634,6 +634,88 @@ fn fresh_grant_session(db: &Connection, account: &str, actor: ShareActor) -> rus
 }
 
 #[tokio::test]
+async fn direct_grant_recipient_lookup_requires_an_active_owned_folder() {
+    use serde_json::json;
+    let f = Fixture::new("direct-grant-recipients").await;
+    f.seed_grant_admin().await;
+    let lookup = |root: &str, query: &str| format!("/entries/{root}/direct-grants?q={query}");
+    let endpoint = lookup(ROOT, "TH");
+    let (status, headers, _) = f.request_with_body("GET", &endpoint, None, &[], &[]).await;
+    assert_eq!(status, 401);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    for actor in [GRANT_RECIPIENT_ACTOR, GRANT_ADMIN_ACTOR] {
+        assert_eq!(
+            f.share_get(&endpoint, actor).await,
+            (404, json!({"code": "not_found"}))
+        );
+    }
+    assert_eq!(
+        f.share_get(&lookup(SHARE_FILE, "th"), GRANT_OWNER_ACTOR)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        f.share_get(&endpoint, GRANT_OWNER_ACTOR).await,
+        (200, json!({"items": ["other"]}))
+    );
+    for query in ["owner", "%25", "%20", "no-match"] {
+        assert_eq!(
+            f.share_get(&lookup(ROOT, query), GRANT_OWNER_ACTOR).await,
+            (200, json!({"items": []}))
+        );
+    }
+    assert_eq!(
+        f.share_get("/shared", GRANT_RECIPIENT_ACTOR).await,
+        (200, json!({"items": []}))
+    );
+
+    f.change_grant_authority(OTHER, "disable", GRANT_RECIPIENT_ACTOR)
+        .await;
+    assert_eq!(
+        f.share_get(&endpoint, GRANT_OWNER_ACTOR).await,
+        (200, json!({"items": []}))
+    );
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/entries/{ROOT}/direct-grants"),
+            GRANT_OWNER_ACTOR,
+            json!({"handle": "other"}),
+            None,
+            None,
+        )
+        .await
+        .0,
+        404
+    );
+    f.change_grant_authority(OTHER, "enable", GRANT_RECIPIENT_ACTOR)
+        .await;
+    assert_eq!(
+        f.share_get(&endpoint, GRANT_OWNER_ACTOR).await.1,
+        json!({"items": ["other"]})
+    );
+    let grant = f.share_grant(ROOT, "other").await;
+    assert_eq!(
+        f.share_get(&endpoint, GRANT_OWNER_ACTOR).await.1,
+        json!({"items": []})
+    );
+    assert_eq!(f.share_get(&endpoint, GRANT_RECIPIENT_ACTOR).await.0, 404);
+    f.share_revoke(&grant).await;
+    assert_eq!(
+        f.share_get(&endpoint, GRANT_OWNER_ACTOR).await.1,
+        json!({"items": ["other"]})
+    );
+    assert_eq!(
+        f.share_get("/shared", GRANT_RECIPIENT_ACTOR).await,
+        (200, json!({"items": []}))
+    );
+}
+
+#[tokio::test]
 async fn direct_grant_read_surface_is_live_independent_and_owner_write_only() {
     use serde_json::{Value, json};
     let f = Fixture::new("direct-grant-reads").await;
