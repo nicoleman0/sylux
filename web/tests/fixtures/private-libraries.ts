@@ -34,8 +34,7 @@ export async function mockPrivateLibraries(page: Page, options: { name?: string;
       return route.fulfill({ status: 201, json: created });
     }
     if (pathname === '/share-links' && request.method() === 'GET') return json([]);
-    if (pathname === '/libraries') return json({ items: libraries, default_id: root.id });
-    if (pathname === '/folders/children') return json({ ...pageOf([]), root });
+    if (pathname === '/libraries') return json({ items: libraries });
     const target = inventory.find(item => item.id === pathname.split('/')[2]);
     if (pathname.startsWith('/folders/') && target?.kind === 'folder') {
       if (pathname.endsWith('/children')) return json(pageOf(inventory.filter(item => item.parent_id === target.id)));

@@ -480,3 +480,82 @@ fn activate(
     )?;
     Ok((account, epoch, generation))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{domain::namespace, persistence::schema};
+
+    #[test]
+    fn approved_external_sign_in_creates_an_account_without_libraries() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        db.execute_batch(schema::MIGRATION_0001_S1).unwrap();
+        schema::migrate_v1(&db, None).unwrap();
+        schema::migrate_v2(&db, None).unwrap();
+        schema::migrate_v3(&db, None).unwrap();
+        schema::migrate_v4(&db, None).unwrap();
+        schema::migrate_direct_grants(&db, None).unwrap();
+        schema::migrate_library_publication(&db, None).unwrap();
+        schema::migrate_external_identity(&db, None).unwrap();
+        schema::migrate_folder_links(&db, None).unwrap();
+        schema::migrate_named_libraries(&db, None).unwrap();
+        let admin = "00000000000000000000000000000001";
+        let issuer = "https://issuer.example";
+        let subject = "fixture-subject";
+        let handle = "member";
+        db.execute(
+            "INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier)
+             VALUES(?1,'admin','administrator',1,0,'$argon2id$fixture')",
+            [admin],
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        approve(
+            &tx,
+            admin,
+            issuer,
+            Approval {
+                subject: subject.into(),
+                handle: handle.into(),
+                account_id: None,
+            },
+        )
+        .unwrap();
+        let expected = snapshot(&tx, issuer, handle).unwrap().unwrap();
+        admit(
+            &tx,
+            Admission {
+                issuer,
+                subject,
+                handle,
+                expected: &expected,
+                local_proof: false,
+                session: &Session {
+                    id: "00000000000000000000000000000002".into(),
+                    verifier: [1; 32],
+                    csrf: [2; 32],
+                    expires_at: now() + 3600,
+                },
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let account = snapshot(&db, issuer, handle)
+            .unwrap()
+            .unwrap()
+            .account
+            .unwrap();
+        assert!(account.enabled && !account.local);
+        assert!(namespace::libraries(&db, &account.id).unwrap().is_empty());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM session WHERE account_id=?1",
+                [&account.id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+}

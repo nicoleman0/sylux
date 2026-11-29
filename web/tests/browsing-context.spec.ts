@@ -58,7 +58,7 @@ test('saved folder URLs and browser history keep identically named folders in th
   await expect(filesNav).toHaveAttribute('aria-current', 'page');
   await expect(filesNav).toHaveAttribute('data-active', 'true');
   await expect(libraryNav).not.toHaveAttribute('aria-current');
-  await expect(search).toHaveAttribute('placeholder', 'Search all libraries by name');
+  await expect(search).toHaveAttribute('placeholder', 'Search this library by name');
   await page.goBack();
   await expect(page.getByRole('button', { name: 'Preview survey.txt' })).toBeVisible();
   await expectLibraryLocation('Field work');
@@ -111,9 +111,9 @@ async function backend(page: Page, administrator = false) {
     if (url.pathname === '/accounts') return json([{ account_id: 'member', handle: 'member', role: 'user', enabled: true }]);
     if (url.pathname === '/me/usage') return json({ files_bytes: 0, trash_bytes: 0 });
     if (url.pathname === '/auth/logout') return json({});
-    if (url.pathname === '/folders/children') return json({ root, items: [child], next_cursor: null, has_more: false });
     if (/^\/folders\/[^/]+\/path$/.test(url.pathname)) {
       requests.push(url);
+      if (url.pathname === '/folders/root/path') return json({ items: [root] });
       if (missing || !url.pathname.includes('/projects/')) return route.fulfill({ status: 404, json: { code: 'not_found' } });
       return json({ items: [root, child] });
     }
@@ -154,7 +154,7 @@ for (const theme of ['light', 'dark']) {
     test(`search containing-folder Back restores page and document scroll at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ colorScheme: theme as 'light' | 'dark' });
-      await backend(page); await page.goto('/'); await signIn(page);
+      await backend(page); await page.goto('/#files/root'); await signIn(page);
       await chooseFolderSort(page, 'Size', 'descending');
       await page.getByLabel('Search files and folders').fill('Match');
       await expect(page.getByRole('region', { name: 'Search results' })).toBeVisible();
@@ -207,7 +207,7 @@ test('reload restores signed-in owner page after authentication; copied URL star
 
 for (const status of [400, 409] as const) {
   test(`stale restored cursor ${status} safely resets with notice`, async ({ page }) => {
-    const fixture = await backend(page); await page.goto('/'); await signIn(page);
+    const fixture = await backend(page); await page.goto('/#files/root'); await signIn(page);
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Preview Match 100.txt', exact: true })).toBeVisible();
     await scroll(page);
@@ -226,13 +226,15 @@ test('unavailable deep link gives safe Libraries recovery and foreign owner rese
   await expect(page.getByText('This folder is unavailable. Open Libraries to continue.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open Libraries', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
-  await page.goto('/#files');
+  await page.goto('/#files?q=private');
+  await expect(page).toHaveURL(/#libraries$/);
+  await page.getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Preview Match 0.txt', exact: true })).toBeVisible();
   await page.getByLabel('Search files and folders').fill('private');
   await expect.poll(() => page.evaluate(() => history.state?.sylux?.query)).toBe('private');
-  await page.reload(); await signIn(page, 'other');
-  await expect(page.getByLabel('Search files and folders')).toHaveValue('');
-  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+  await page.reload(); await signIn(page, 'other', false);
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Search files and folders')).toHaveCount(0);
 });
 
 test('malformed URL and saved cursors are bounded and fail closed', () => {
@@ -249,7 +251,7 @@ test('malformed URL and saved cursors are bounded and fail closed', () => {
 });
 
 test('preview close retains page and scroll; browser Back closes preview and restores folder', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Preview Match 100.txt', exact: true })).toBeVisible();
@@ -270,7 +272,7 @@ test('preview close retains page and scroll; browser Back closes preview and res
 });
 
 test('late restored path cannot replace a newer destination or focus', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   let release!: () => void;
@@ -290,7 +292,7 @@ test('late restored path cannot replace a newer destination or focus', async ({ 
 
 for (const status of [400, 409] as const) {
   test(`stale restored search cursor ${status} resets results and selection`, async ({ page }) => {
-    const fixture = await backend(page); await page.goto('/'); await signIn(page);
+    const fixture = await backend(page); await page.goto('/#files/root'); await signIn(page);
     await page.getByLabel('Search files and folders').fill('Match');
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Preview Match 100.txt', exact: true })).toBeVisible();
@@ -304,7 +306,7 @@ for (const status of [400, 409] as const) {
 }
 
 test('late restoration from an old login cannot render or focus in another account', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   let release!: () => void;
@@ -319,12 +321,12 @@ test('late restoration from an old login cannot render or focus in another accou
   await canceled; release();
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(page.getByRole('heading', { name: 'Old account folder', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
-  await expect(page.getByLabel('Search files and folders')).toHaveValue('');
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
+  await expect(page.getByLabel('Search files and folders')).toHaveCount(0);
 });
 
 test('clearing a restored search fetches its underlying saved browsing page', async ({ page }) => {
-  const fixture = await backend(page); await page.goto('/'); await signIn(page);
+  const fixture = await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Preview Match 100.txt', exact: true })).toBeVisible();
   await page.getByLabel('Search files and folders').fill('Match');
@@ -385,7 +387,7 @@ for (const destination of ['Account', 'Settings', 'Trash']) {
   test(`${destination} reload and history restore without depending on Files root`, async ({ page }) => {
     await backend(page, true);
     let rootReads = 0;
-    await page.route(url => url.pathname === '/folders/children', route => { rootReads++; return route.fulfill({ status: 503 }); });
+    await page.route(url => url.pathname === '/folders/root/path' || url.pathname === '/folders/root/children', route => { rootReads++; return route.fulfill({ status: 503 }); });
     await page.goto(`/#${destination.toLowerCase()}`); await signIn(page);
     await expect(page.getByRole('heading', { name: destination, exact: true })).toBeFocused();
     expect(rootReads).toBe(0);
@@ -440,7 +442,7 @@ test('busy account operation keeps its dialog and failure while Back is deferred
 });
 
 test('busy bulk Back preserves target entry and restores it after completion', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Files', exact: true }).click();
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
@@ -464,7 +466,7 @@ test('busy bulk Back preserves target entry and restores it after completion', a
 });
 
 test('Files remains populated after restoring Account through browser history', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Trash', exact: true }).click();
   await page.goBack();
@@ -483,7 +485,7 @@ test('search entered while the initial listing loads keeps its query and focus',
     requested(); await gate;
     await route.fulfill({ json: { items: [file(0)], next_cursor: null, has_more: false } });
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -500,7 +502,7 @@ test('search entered while the initial listing loads keeps its query and focus',
 });
 
 test('clearing search after interrupting a folder load fetches that folder instead of showing prior rows', async ({ page }) => {
-  await backend(page); await page.goto('/'); await signIn(page);
+  await backend(page); await page.goto('/#files/root'); await signIn(page);
   let release!: () => void;
   let requested!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -566,7 +568,7 @@ for (const action of ['Home', 'Files sidebar']) {
 
 test('search order survives containing-folder Back and resets at logout', async ({ page }) => {
   const { requests } = await backend(page);
-  await page.goto('/'); await signIn(page);
+  await page.goto('/#files/root'); await signIn(page);
   await page.getByLabel('Search files and folders', { exact: true }).fill('Match');
   const results = page.getByRole('region', { name: 'Search results', exact: true });
   await expect(results.getByRole('button', { name: 'Sort by size, ascending', exact: true })).toBeVisible();
@@ -581,6 +583,7 @@ test('search order survives containing-folder Back and resets at logout', async 
   await expect(results.getByRole('columnheader', { name: 'Size', exact: true })).toHaveAttribute('aria-sort', 'ascending');
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await signIn(page);
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await page.getByLabel('Search files and folders', { exact: true }).fill('Match');
   await expect(results).toHaveAttribute('aria-busy', 'false');
   expect(requests.at(-1)?.searchParams.get('sort')).toBe('name_asc');

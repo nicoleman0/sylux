@@ -190,7 +190,7 @@ async fn create_link(
         let time = now();
         let account = authorize_write(db, &cookie, &csrf, time)?;
         let (name, kind, revision, parent): (String, String, Option<String>, Option<String>) = db.query_row(
-            "SELECT coalesce(e.library_display_name,e.original_name),e.kind,r.revision_id,e.parent_id
+            "SELECT coalesce(e.library_name,e.original_name),e.kind,r.revision_id,e.parent_id
              FROM entry e
              LEFT JOIN revision r ON r.revision_id=e.current_revision_id AND r.entry_id=e.entry_id
              LEFT JOIN blob b ON b.blob_id=r.blob_id AND b.lifecycle='live'
@@ -253,7 +253,7 @@ pub async fn list(State(state): State<AuthState>, headers: HeaderMap) -> Respons
             };
             let rows = {
                 let mut statement = snapshot.prepare(
-                    "SELECT s.share_id,s.entry_id,coalesce(e.library_display_name,e.original_name),e.kind,s.created_at,s.expires_at
+                    "SELECT s.share_id,s.entry_id,coalesce(e.library_name,e.original_name),e.kind,s.created_at,s.expires_at
                  FROM share_link s JOIN entry e ON e.entry_id=s.entry_id
                  AND e.owner_account_id=s.owner_account_id
                  AND ((e.kind='folder' AND s.revision_id IS NULL)

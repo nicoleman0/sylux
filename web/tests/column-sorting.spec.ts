@@ -20,7 +20,7 @@ async function installBackend(page: Page) {
     { account_id: 'ada', handle: 'ada', role: 'administrator', enabled: false },
     { account_id: 'ben', handle: 'ben', role: 'user', enabled: false },
   ];
-  const deleted = files.map((entry, index) => ({ ...entry, id: `trash-${entry.id}`, original_path: ['Folder'], modified_at: 1_700_000_000 + index }));
+  const deleted = files.map((entry, index) => ({ ...entry, id: `trash-${entry.id}`, library_name: 'Files', original_path: ['Folder'], modified_at: 1_700_000_000 + index }));
 
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -31,7 +31,8 @@ async function installBackend(page: Page) {
     if (url.pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'administrator', csrf_token: 'csrf' });
     if (url.pathname === '/auth/logout') return json({});
     if (url.pathname === '/accounts') return json(accounts);
-    if (url.pathname === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (url.pathname === '/folders/root/path') return json({ items: [root] });
+    if (url.pathname === '/libraries') return json({ items: [root] });
     if (url.pathname === '/folders/root/children') {
       folderRequests.push(url);
       const sort = url.searchParams.get('sort') ?? 'name_asc';
@@ -57,7 +58,7 @@ async function installBackend(page: Page) {
     return route.continue();
   });
 
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -254,7 +255,7 @@ for (const surface of ['Search', 'Trash'] as const) {
       requests.push(url);
       await gate;
       if (surface === 'Search') return route.fulfill({ json: { items: sortedFiles('name_desc').slice(0, 2).map(entry => ({ entry, location: [root] })), next_cursor: null, has_more: false } });
-      const items = sortedFiles('name_desc').slice(0, 2).map((entry, index) => ({ ...entry, id: `trash-${entry.id}`, original_path: ['Folder'], modified_at: 1_700_000_000 + index }));
+      const items = sortedFiles('name_desc').slice(0, 2).map((entry, index) => ({ ...entry, id: `trash-${entry.id}`, library_name: 'Files', original_path: ['Folder'], modified_at: 1_700_000_000 + index }));
       return route.fulfill({ json: { items, next_cursor: null, has_more: false } });
     });
 

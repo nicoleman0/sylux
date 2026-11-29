@@ -21,9 +21,9 @@ async function replacementBackend(page: Page, outcome: 'confirmed' | 'lost-respo
     if (path === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user' });
     if (path === '/folders/root/path') return json({ items: [root] });
-    if (path === '/folders/children') return json({ root, items: [], has_more: false, next_cursor: null });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: active, has_more: false, next_cursor: null });
-    if (path === '/trash') return json({ items: deleted.map((entry) => ({ ...entry, original_path: [] })), next_cursor: null, has_more: false });
+    if (path === '/trash') return json({ items: deleted.map((entry) => ({ ...entry, library_name: 'Files', original_path: [] })), next_cursor: null, has_more: false });
     if (path === '/mutation-tickets') {
       const body = request.postDataJSON();
       replacement = !!body.replacement;
@@ -64,7 +64,7 @@ async function replacementBackend(page: Page, outcome: 'confirmed' | 'lost-respo
     if (/^\/uploads\/upload-\d+$/.test(path)) return json({ state: committed ? 'committed' : uploadedBytes.length ? 'publishing' : 'admitted', status: committed ? 'committed' : uploadedBytes.length ? 'staged' : 'admitted', bytes_received: uploadedBytes.length, writer_active: false });
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('a long test password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

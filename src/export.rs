@@ -179,7 +179,7 @@ fn walk(
     if depth > 128 {
         return Err("export_namespace_depth_invalid".into());
     }
-    let mut stmt = db.prepare("SELECT e.entry_id,coalesce(e.library_display_name,e.original_name),e.kind,r.blob_id,r.length,r.sha256,b.length,b.sha256,b.lifecycle
+    let mut stmt = db.prepare("SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.kind,r.blob_id,r.length,r.sha256,b.length,b.sha256,b.lifecycle
         FROM entry e LEFT JOIN revision r ON r.revision_id=e.current_revision_id AND r.entry_id=e.entry_id
         LEFT JOIN blob b ON b.blob_id=r.blob_id
         WHERE e.owner_account_id=?1 AND e.parent_id IS ?2 AND e.state='active' ORDER BY e.entry_id")

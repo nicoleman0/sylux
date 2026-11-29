@@ -34,7 +34,7 @@ impl Case {
             next: 100,
         };
         c.db().execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'alice','administrator',1,0)",[OWNER]).unwrap();
-        c.db().execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','',x'',1)",params![ROOT,OWNER]).unwrap();
+        c.db().execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,'Files',x'46696c6573')",params![ROOT,OWNER]).unwrap();
         c
     }
     fn db(&self) -> Connection {
@@ -148,7 +148,7 @@ fn nested_unicode_empty_and_current_revision_only_with_strict_source_isolation()
         )
         .unwrap();
     let db = c.db();
-    db.execute_batch("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee','bob','user',1,0); INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES('ffffffffffffffffffffffffffffffff','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',NULL,'folder','',x'',1);").unwrap();
+    db.execute_batch("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee','bob','user',1,0); INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES('ffffffffffffffffffffffffffffffff','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',NULL,'folder','',x'',1,'Files',x'46696c6573');").unwrap();
     drop(db);
     let before = inventory(&c.source);
     let o = c.run();

@@ -1,7 +1,7 @@
 use super::path::append_href;
 use crate::domain::{
     names::EntryName,
-    namespace::{LEGACY_LIBRARY_NAME, NamespaceError},
+    namespace::NamespaceError,
     upload::{folder_etag, revision_etag},
 };
 use axum::http::StatusCode;
@@ -11,7 +11,7 @@ const MAX_CHILDREN: i64 = 2048;
 macro_rules! select_entries {
     ($filter:literal) => {
         concat!(
-            "SELECT e.entry_id,e.parent_id,coalesce(e.library_display_name,e.original_name), ",
+            "SELECT e.entry_id,e.parent_id,coalesce(e.library_name,e.original_name), ",
             "e.kind,e.generation,r.revision_id,b.blob_id,b.length,b.sha256,r.committed_at ",
             "FROM entry e LEFT JOIN revision r ON r.revision_id=e.current_revision_id AND r.entry_id=e.entry_id ",
             "LEFT JOIN blob b ON b.blob_id=r.blob_id AND b.lifecycle='live' ",
@@ -119,12 +119,7 @@ pub(super) fn resolve(
             name,
         )?
         .ok_or(StatusCode::NOT_FOUND)?;
-        let href_name = if resource.entry.is_none() && name.key == LEGACY_LIBRARY_NAME.as_bytes() {
-            LEGACY_LIBRARY_NAME
-        } else {
-            &entry.name
-        };
-        resource.href = append_href(&resource.href, href_name, entry.folder);
+        resource.href = append_href(&resource.href, &entry.name, entry.folder);
         resource.entry = Some(entry);
     }
     Ok(resource)
@@ -136,27 +131,14 @@ pub(super) fn child(
     parent: Option<&str>,
     name: &EntryName,
 ) -> Result<Option<Entry>, StatusCode> {
-    if parent.is_some() {
-        db.query_row(
-            select_entries!("e.parent_id=?2 AND e.name_key=?3"),
-            params![owner, parent, name.key],
-            Entry::from_row,
-        )
-        .optional()
-        .map_err(unavailable)
+    let query = if parent.is_some() {
+        select_entries!("e.parent_id=?2 AND e.name_key=?3")
     } else {
-        db.query_row(
-            select_entries!(
-                "e.parent_id IS NULL AND e.kind='folder' AND
-                 (coalesce(e.library_name_key,CAST(e.library_display_name AS BLOB))=?2
-                  OR (e.legacy_default=1 AND ?2=?3))"
-            ),
-            params![owner, name.key, LEGACY_LIBRARY_NAME.as_bytes()],
-            Entry::from_row,
-        )
+        select_entries!("e.parent_id IS ?2 AND e.kind='folder' AND e.library_name_key=?3")
+    };
+    db.query_row(query, params![owner, parent, name.key], Entry::from_row)
         .optional()
         .map_err(unavailable)
-    }
 }
 
 pub(super) fn children(

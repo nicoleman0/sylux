@@ -305,7 +305,7 @@ impl App {
 fn seed_inventory(connection: &Connection) {
     let now = now();
     connection.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'owner','user',1,0)", [OWNER]).unwrap();
-    connection.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![OWNER_ROOT, OWNER]).unwrap();
+    connection.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![OWNER_ROOT, OWNER]).unwrap();
     connection.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at,revoked) VALUES(?1,?2,0,?3,?4,?5,?6,?7,0)", params![SESSION, OWNER, verifier(SECRET).as_slice(), verifier(CSRF).as_slice(), now, now + 3600, now + 7200]).unwrap();
 }
 

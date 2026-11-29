@@ -250,7 +250,7 @@ async fn setup_once_login_create_list_rename_and_stale_preconditions() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!({"items": [], "default_id": null})
+        json!({"items": []})
     );
     assert_eq!(
         app.request("GET", "/folders/children", &[write[1]], "")

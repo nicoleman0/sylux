@@ -597,7 +597,7 @@ async fn moves_enforce_owner_boundaries_and_preserve_subtrees_and_bytes_after_re
     let foreign_root = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     fixture.workers.as_ref().unwrap().transact(move |tx| {
         tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','other-owner','user',1,0)", [])?;
-        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,'folder','',x'',1)", [foreign_root])?;
+        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES(?1,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,'folder','',x'',1,'Files',x'46696c6573')", [foreign_root])?;
         Ok(())
     }).await.unwrap();
     let move_request = |id: &str, tag: &str, parent: &str| {

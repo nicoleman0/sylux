@@ -81,12 +81,15 @@ def items(client, label, path):
 
 
 def listing(client, folder=None):
-    target = "/folders/children" if folder is None else f"/folders/{folder}/children"
+    folder = root(client)["id"] if folder is None else folder
+    target = f"/folders/{folder}/children"
     return items(client, "private folder listing", target)
 
 
 def root(client):
-    return client.data("private root", "GET", "/folders/children", 200)["root"]
+    libraries = client.data("private libraries", "GET", "/libraries", 200)["items"]
+    check(len(libraries) == 1, "Expected one fixture library.")
+    return libraries[0]
 
 
 def upload(client, parent, name):
@@ -147,6 +150,9 @@ def seed(trust, authorization):
     admin.sign_in(owner)
     admin.request("member creation", "POST", "/accounts", 204, member)
     admin, user, _ = sign_in_both(trust, credentials)
+    for client in (admin, user):
+        if not items(client, "private libraries", "/libraries"):
+            client.request("create fixture library", "POST", "/libraries", 201, {"name": "Files"})
     notes = upload(admin, None, "notes.txt")
     admin_root = root(admin)
     folder = admin.data("nested folder creation", "POST", f"/folders/{admin_root['id']}/children", 201,

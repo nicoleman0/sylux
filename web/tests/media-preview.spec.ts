@@ -52,7 +52,8 @@ async function servePreview(vite: string) {
       '/me': { account_id: 'owner', handle: 'owner', role: 'user' },
       '/auth/csrf': { csrf_token: 'csrf' },
       '/auth/local': { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' },
-      '/folders/children': { root, items, next_cursor: null, has_more: false },
+      '/libraries': { items: [root] },
+      '/folders/root/path': { items: [root] },
       '/folders/root/children': { items, next_cursor: null, has_more: false },
     };
     if (path in replies) {
@@ -113,7 +114,7 @@ for (const [theme, width] of [['light', 1280], ['light', 390], ['dark', 1280], [
     try {
       await page.setViewportSize({ width, height: 600 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(fixture.origin);
+      await page.goto(fixture.origin + "/#files/root");
       const codecs = await page.evaluate(() => ({
         h264: document.createElement('video').canPlayType('video/mp4; codecs="avc1.42c01e"'),
         mp3: document.createElement('audio').canPlayType('audio/mpeg'),
@@ -206,7 +207,7 @@ for (const [theme, width] of [['light', 1280], ['light', 390], ['dark', 1280], [
 test('media failure revalidates the session after playback', async ({ page, baseURL }) => {
   const fixture = await servePreview(baseURL!);
   try {
-    await page.goto(fixture.origin);
+    await page.goto(fixture.origin + "/#files/root");
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -228,7 +229,7 @@ test('media failure revalidates the session after playback', async ({ page, base
 test('media probe failure and retired probes preserve the current preview', async ({ page, baseURL }) => {
   const fixture = await servePreview(baseURL!);
   try {
-    await page.goto(fixture.origin);
+    await page.goto(fixture.origin + "/#files/root");
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -274,7 +275,7 @@ test('media probe failure and retired probes preserve the current preview', asyn
 });
 
 test('a late 401 from an aborted probe cannot expire credentials', async ({ page, baseURL }) => {
-  await page.goto(baseURL!);
+  await page.goto(baseURL! + "/#files/root");
   const expirations = await page.evaluate(async () => {
     const { ApiClient, HttpError } = await import('/src/lib/api.ts');
     let reject!: (error: Error) => void;

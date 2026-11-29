@@ -11,10 +11,10 @@ const { test, expect, chromium }: typeof import('../../web/node_modules/@playwri
 const origin = process.env.S1_HTTPS_ORIGIN ?? '';
 const fixtures = process.env.S1_BROWSER_FIXTURES ? JSON.parse(process.env.S1_BROWSER_FIXTURES) as {
   handle: string; folder: string; nested: string; file: string; folder_id: string;
-  nested_id: string; file_id: string; sha256: string; length: number;
+  library_id: string; nested_id: string; file_id: string; sha256: string; length: number;
 } : {} as {
   handle: string; folder: string; nested: string; file: string; folder_id: string;
-  nested_id: string; file_id: string; sha256: string; length: number;
+  library_id: string; nested_id: string; file_id: string; sha256: string; length: number;
 };
 const password = process.env.S1_BROWSER_PASSWORD ?? '';
 const phase = process.env.S1_BROWSER_PHASE ?? 'discovery';
@@ -38,6 +38,7 @@ async function signIn(tab = page): Promise<void> {
   await tab.getByLabel('Account name').fill(fixtures.handle);
   await tab.getByLabel('Password').fill(password);
   await tab.getByRole('button', { name: 'Sign in' }).click();
+  await tab.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(tab.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 }
 
@@ -1043,7 +1044,7 @@ test('reload resumes real private chunks after matching file reselect', { annota
   expect(maxRead).toBeGreaterThan(0);
   expect(maxRead).toBeLessThanOrEqual(8 * 1024 * 1024);
   // The list API resolves the final entry; the browser remains on the same authenticated origin.
-  const listing = await page.evaluate(async () => await (await fetch('/folders/children')).json());
+  const listing = await page.evaluate(async id => await (await fetch(`/folders/${id}/children`)).json(), fixtures.library_id);
   const entry = listing.items.find((item: { name: string }) => item.name === name);
   expect(entry).toBeTruthy();
   const download = await page.evaluate(async (id) => {

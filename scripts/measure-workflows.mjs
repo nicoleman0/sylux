@@ -241,7 +241,7 @@ async function searchMatrixSamples() {
     for (let i = 0; i < repetitions; i++) {
       const pairId = `${fixture.dimensions.metadata_entries}:${label}:${i}`;
       const searching = request(`search:${label}`, `/entries/search?q=${query}&limit=100`, { pairId });
-      const browsing = request(`during_search:${label}:browse`, '/folders/children?sort=name_asc&limit=100', { pairId });
+      const browsing = request(`during_search:${label}:browse`, `/folders/${fixture.expectations.path[0]}/children?sort=name_asc&limit=100`, { pairId });
       const [found, listed] = await Promise.all([searching, browsing]);
       validateSearch(found.data, fixture.expectations.search_ids[label], fixture.expectations.search_counts[label]);
       validatePage(listed.data, fixture.expectations.root.name_asc, fixture.dimensions.wide_root_live_children);
@@ -252,10 +252,10 @@ async function apiMatrix() {
   await deepMetadata();
   const sorts = ['name_asc', 'name_desc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc'];
   for (const sort of sorts) {
-    for (let i = 0; i < repetitions; i++) { const response = await request(`browse:${sort}`, `/folders/children?sort=${sort}&limit=100`); validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children); }
+    for (let i = 0; i < repetitions; i++) { const response = await request(`browse:${sort}`, `/folders/${fixture.expectations.path[0]}/children?sort=${sort}&limit=100`); validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children); }
     let cursor; const seen = new Set(), cursors = new Set();
     for (let page = 0; page < 10; page++) {
-      const response = await request(`pagination:${sort}:page-${page + 1}`, `/folders/children?sort=${sort}&limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`);
+      const response = await request(`pagination:${sort}:page-${page + 1}`, `/folders/${fixture.expectations.path[0]}/children?sort=${sort}&limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`);
       validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children, page * 100, seen);
       cursor = response.data.next_cursor; if (!cursor) break;
       if (cursors.has(cursor)) throw new Error('Listing cursor did not advance'); cursors.add(cursor);
@@ -285,7 +285,7 @@ async function transfers() {
     const all = Promise.all(workers).finally(() => { uploadWorkersFinishedAt = performance.now(); done = true; });
     all.catch(() => {});
     while (!done) {
-      await request(`during_batch:${sessions}:browse`, '/folders/children?sort=modified_desc');
+      await request(`during_batch:${sessions}:browse`, `/folders/${fixture.expectations.path[0]}/children?sort=modified_desc`);
       if (!done && !withoutSearch && searchObservations === 0) { await request(`during_batch:${sessions}:search`, '/entries/search?q=item-000099'); searchObservations++; } observations++;
       if (!done) await delay(50);
     }

@@ -97,7 +97,7 @@ fn seed(db: &mut Connection, count: usize, password_hash: &str) -> io::Result<Va
         .as_secs() as i64;
     let tx = db.transaction().map_err(fail)?;
     tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier) VALUES(?1,'measure-owner','user',1,0,?2)", params![OWNER,password_hash]).map_err(fail)?;
-    tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![ROOT,OWNER]).map_err(fail)?;
+    tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![ROOT,OWNER]).map_err(fail)?;
     let mut sessions = Vec::new();
     let mut expected_root = Vec::new();
     let mut expected_deep = Vec::new();

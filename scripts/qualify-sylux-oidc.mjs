@@ -766,7 +766,7 @@ export async function qualifySylux(fixture, executable, browser, provider) {
         await bobPage.getByRole('navigation', { name: 'Storage', exact: true }).waitFor();
         const other = await me(bobBrowser);
         const initialLibraries = await json(bobBrowser, 'GET', '/libraries', 200);
-        check(initialLibraries.items.length === 0 && initialLibraries.default_id === null,
+        check(initialLibraries.items.length === 0,
             'New Keycloak account should start without a library');
         const otherLibrary = await json(bobBrowser, 'POST', '/libraries', 201, {
             csrf: other.csrf_token, data: { name: 'Isolation fixture' },

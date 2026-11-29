@@ -14,7 +14,7 @@ pub(crate) fn active_id(
          JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
          JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
          WHERE p.root_id=?1 AND p.owner_account_id=?2
-           AND e.state='active' AND e.library_display_name IS NOT NULL",
+           AND e.state='active' AND e.library_name IS NOT NULL",
         params![root, owner],
         |row| row.get(0),
     )
@@ -33,7 +33,7 @@ pub(crate) fn publish(
          SELECT e.entry_id,?3,e.owner_account_id FROM entry e
          JOIN account a ON a.account_id=e.owner_account_id AND a.enabled=1
          WHERE e.entry_id=?1 AND e.owner_account_id=?2
-           AND e.state='active' AND e.library_display_name IS NOT NULL
+           AND e.state='active' AND e.library_name IS NOT NULL
          ON CONFLICT(root_id) DO NOTHING",
         params![root, owner, proposed],
     )

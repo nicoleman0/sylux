@@ -10,12 +10,13 @@ async function login(page: Page) {
     if (path === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'administrator', csrf_token: 'csrf' });
     if (path === '/accounts') return json([{ account_id: 'owner', handle: 'owner', role: 'administrator', enabled: true }]);
-    if (path === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: [file], next_cursor: null, has_more: false });
-    if (path === '/trash') return json({ items: [{ ...file, original_path: ['Work'] }], next_cursor: null, has_more: false });
+    if (path === '/trash') return json({ items: [{ ...file, library_name: 'Files', original_path: ['Work'] }], next_cursor: null, has_more: false });
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

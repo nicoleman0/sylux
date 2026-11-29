@@ -13,11 +13,9 @@ class RecordingTransport implements ApiTransport {
     if (path === '/mutation-tickets') {
       return { mutation_id: 'mutation-1', ticket: 'mock-mutation-ticket', expires_at: 1893456000, max_chunk_length: 8 * 1024 * 1024 } as T;
     }
-    if (path.startsWith('/folders/children')) {
+    if (path === '/libraries') return { items: [{ id: 'root', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: '"root:1"' }] } as T;
+    if (path.startsWith('/folders/root/children')) {
       if (options.method === 'POST') return { id: 'folder-created', parent_id: 'root', name: 'Research', kind: 'folder', generation: 1, etag: '"g1"' } as T;
-      return { items: [], root: { id: 'root', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: '"root:1"' }, next_cursor: null, has_more: false } as T;
-    }
-    if (path === '/folders/root/children') {
       return { items: [], next_cursor: null, has_more: false } as T;
     }
     if (path === '/uploads') return { upload_id: 'mutation-1' } as T;
@@ -39,14 +37,14 @@ function createHarness() {
 
 test('folder creation uses the authenticated folder collection contract', async () => {
   const { transport, listing } = createHarness();
-  await listing.createFolder('root', 'Research', '"g1"');
+  await listing.createFolder('root', 'Research');
 
-  const request = transport.requests.find(({ path }) => path === '/folders/children');
+  const request = transport.requests.find(({ path }) => path === '/folders/root/children');
   expect(request).toBeDefined();
   expect(request?.options.method).toBe('POST');
   expect(request?.options.headers).toMatchObject({ 'X-CSRF-Token': 'mock-csrf-token' });
   expect(request?.options.headers).not.toHaveProperty('X-Mutation-ID');
-  expect(request?.options.body).toEqual({ parent_id: 'root', name: 'Research' });
+  expect(request?.options.body).toEqual({ name: 'Research' });
 });
 
 test('upload admission sends the parent ETag in JSON without If-Match', async () => {
@@ -71,18 +69,13 @@ test('upload admission sends the parent ETag in JSON without If-Match', async ()
   });
 });
 
-test('roots lists the private root through the backend collection route', async () => {
-  const transport = new RecordingTransport();
-  const client = new ApiClient(transport);
-  const listing = new ListingApi(client);
-
-  await expect(listing.roots()).resolves.toMatchObject({
-    items: [],
-    root: { id: 'root', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: '"root:1"' },
-    next_cursor: null,
-    has_more: false,
+test('libraries returns named roots and the folder listing is addressed by ID', async () => {
+  const { transport, listing } = createHarness();
+  await expect(listing.libraries()).resolves.toEqual({
+    items: [{ id: 'root', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: '"root:1"' }],
   });
-  expect(transport.requests[0]?.path).toBe('/folders/children?limit=100&sort=name_asc');
+  await expect(listing.children('root')).resolves.toEqual({ items: [], next_cursor: null, has_more: false });
+  expect(transport.requests.map(({ path }) => path)).toEqual(['/libraries', '/folders/root/children?limit=100&sort=name_asc']);
 });
 
 test('malformed error JSON preserves unauthorized status and expires the session', async () => {

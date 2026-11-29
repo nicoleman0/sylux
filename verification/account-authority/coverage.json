@@ -1,10 +1,10 @@
 {
-  "sync_commit": "c9be2f6043655fa4cd0e6378af14fac109ce505d",
+  "sync_commit": "d82a8e7e9a3cf8c0fb88688f7bed032481fa5f14",
   "files": {
     "src/http/accounts.rs": "1f1c439ddd186d4eb352b902771b19af22e3df97d4413ea5304590e17e7bb954",
     "src/domain/authz.rs": "eb849c7bada269a283ba0ae4441a8732e32ede270c33bdad3bd45f6653db2f8c",
-    "src/persistence/sqlite.rs": "86f290e5c29488f72504b5b05ba21d9f3b49bce56188d507b5f724e3bc62beb5",
-    "tests/contract/setup_auth.rs": "aeaf2f744a1dc8d21bbac32acfa2026de4e54e07eb1c89497435aef8eb5fa52c"
+    "src/persistence/sqlite.rs": "9cbe9e3b6ab9e02d7b6fa4c954eeb6f3527770ad432247b2621964624dd60385",
+    "tests/contract/setup_auth.rs": "a5b9a3d3a982d52eabb4a72eff899fef2dc950b548b4b38c9f29a570a30d906f"
   },
   "review_policy": "A changed source hash requires protocol and model review; never refresh hashes without review.",
   "contract": "concurrent_account_authority_changes_preserve_an_enabled_admin_and_reject_revoked_actor",

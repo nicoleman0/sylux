@@ -55,18 +55,18 @@ async function installBackend(page: import('@playwright/test').Page): Promise<vo
       } else if (!path.endsWith('/reset') || !account.enabled || account.role !== 'user') return route.fulfill({ status: 404 });
       return route.fulfill({ status: 204 });
     }
+    if (path === '/me') return json({ account_id: 'account-1', handle: 'owner', role: 'administrator' });
     if (path === '/me/password' && method === 'POST') return route.fulfill({ status: 204 });
 
     if (path === `/folders/${root.id}/path`) return json({ items: [root] });
-    if (path === '/folders/children' && method === 'GET') return json({ items: [], root, next_cursor: null, has_more: false });
-    if (path === '/folders/children' && method === 'POST') {
-      const body = request.postDataJSON() as { parent_id: string; name: string };
-      const folder = { id: 'folder-1', parent_id: body.parent_id, name: body.name, kind: 'folder', generation: 1, etag: '"g1"' };
+    if (path === '/folders/root-1/children' && method === 'POST') {
+      const body = request.postDataJSON() as { name: string };
+      const folder = { id: 'folder-1', parent_id: root.id, name: body.name, kind: 'folder', generation: 1, etag: '"g1"' };
       entries.push(folder);
       return json(folder, 201);
     }
     if (path === '/folders/root-1/children') return json({ items: entries, next_cursor: null, has_more: false });
-    if (path === '/trash' && method === 'GET') return json({ items: deleted.map((entry) => ({ ...entry, original_path: [] })), next_cursor: null, has_more: false });
+    if (path === '/trash' && method === 'GET') return json({ items: deleted.map((entry) => ({ ...entry, library_name: 'Files', original_path: [] })), next_cursor: null, has_more: false });
     if (path.startsWith('/entries/') && method === 'DELETE') {
       const entry = entries.find((item) => item.id === path.split('/')[2]);
       if (entry) { entries.splice(entries.indexOf(entry), 1); deleted.push(entry); }
@@ -110,7 +110,7 @@ async function signOut(page: import('@playwright/test').Page, behindDialog = fal
 
 async function login(page: import('@playwright/test').Page): Promise<void> {
   await installBackend(page);
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
@@ -120,7 +120,7 @@ async function login(page: import('@playwright/test').Page): Promise<void> {
 
 test('setup is explicit and returns to login rather than creating a session', async ({ page }) => {
   await installBackend(page);
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByRole('button', { name: 'First-time setup' }).click();
   await page.getByLabel('One-use setup authorization').fill('mock-one-use-authorization');
   await page.getByLabel('Account name').fill('owner');
@@ -163,7 +163,7 @@ test('search opens nested results and clearing keeps the browsing folder', async
   await login(page);
   const work = { id: 'folder-1', parent_id: 'root-1', name: 'Work', kind: 'folder' as const, etag: 'work:1' };
   const nested = { id: 'file-nested', parent_id: work.id, name: 'Report%_.txt', kind: 'file' as const, etag: 'nested:1', size: 42 };
-  const result = { entry: nested, location: [{ id: 'root-1', parent_id: null, name: '', kind: 'folder', etag: 'root-1:1' }, work] };
+  const result = { entry: nested, location: [{ id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' }, work] };
   await page.route('**/folders/folder-1/children**', (route) => route.fulfill({ json: { items: [nested], next_cursor: null, has_more: false } }));
   await page.route('**/entries/file-nested/content', (route) => route.fulfill({ status: 200, contentType: 'text/plain', body: 'report' }));
   await page.route('**/entries/search**', (route) => route.fulfill({ json: { items: [new URL(route.request().url()).searchParams.get('q') === 'Work' ? { entry: work, location: result.location.slice(0, 1) } : result], next_cursor: null, has_more: false } }));
@@ -195,7 +195,7 @@ test('search opens nested results and clearing keeps the browsing folder', async
 
 test('search retries, pages, and ignores an obsolete response', async ({ page }) => {
   await login(page);
-  const root = { id: 'root-1', parent_id: null, name: '', kind: 'folder', etag: 'root-1:1' };
+  const root = { id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' };
   const hit = (id: string, name: string) => ({ entry: { id, parent_id: root.id, name, kind: 'folder', etag: `${id}:1` }, location: [root] });
   let fail = true;
   let failNext = true;
@@ -279,7 +279,7 @@ test('clearing search after a rename restores the previous browsing page with fr
     }
     return route.fulfill({ json: later() });
   });
-  await page.route('**/entries/search**', (route) => route.fulfill({ json: { items: name.toLowerCase().includes('later') ? [{ entry: later(), location: [{ id: 'root-1', parent_id: null, name: '', kind: 'folder', etag: 'root-1:1' }] }] : [], next_cursor: null, has_more: false } }));
+  await page.route('**/entries/search**', (route) => route.fulfill({ json: { items: name.toLowerCase().includes('later') ? [{ entry: later(), location: [{ id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' }] }] : [], next_cursor: null, has_more: false } }));
   await chooseFolderSort(page, 'Size', 'descending');
   await page.getByRole('button', { name: 'Next page' }).click();
   await expect(page.getByRole('button', { name: 'Preview Later.txt' })).toBeVisible();
@@ -320,7 +320,7 @@ test('late search responses cannot appear after navigation or sign-out', async (
     const query = new URL(route.request().url()).searchParams.get('q');
     if (query === 'navigation') { navigationStarted(); await navigationHeld; }
     if (query === 'logout') { logoutStarted(); await logoutHeld; }
-    return route.fulfill({ json: { items: [{ entry: { id: query, parent_id: 'root-1', name: 'Private result', kind: 'folder', etag: 'g1' }, location: [{ id: 'root-1', parent_id: null, name: '', kind: 'folder', etag: 'root-1:1' }] }], next_cursor: null, has_more: false } });
+    return route.fulfill({ json: { items: [{ entry: { id: query, parent_id: 'root-1', name: 'Private result', kind: 'folder', etag: 'g1' }, location: [{ id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' }] }], next_cursor: null, has_more: false } });
   });
   const search = page.getByLabel('Search files and folders');
   await search.fill('navigation');
@@ -356,8 +356,8 @@ test('search validates a long Unicode query before sending it and returns focus 
 test('mock search cursors support Unicode and reject malformed or stale pages', async () => {
   const mock = new MockTransport();
   await mock.request('/auth/local', { method: 'POST', body: { handle: 'owner' } });
-  const first = await mock.request<{ id: string; etag: string }>('/folders/children', { method: 'POST', body: { parent_id: 'root', name: '資料📁 A' } });
-  await mock.request('/folders/children', { method: 'POST', body: { parent_id: 'root', name: '資料📁 B' } });
+  const first = await mock.request<{ id: string; etag: string }>('/folders/root/children', { method: 'POST', body: { name: '資料📁 A' } });
+  await mock.request('/folders/root/children', { method: 'POST', body: { name: '資料📁 B' } });
   const page = await mock.request<{ items: Array<{ entry: { name: string } }>; next_cursor: string }>('/entries/search?q=%E8%B3%87%E6%96%99%F0%9F%93%81&limit=1');
   expect(page.items).toHaveLength(1);
   const next = await mock.request<{ items: Array<{ entry: { name: string } }> }>(`/entries/search?q=%E8%B3%87%E6%96%99%F0%9F%93%81&limit=1&cursor=${encodeURIComponent(page.next_cursor)}`);
@@ -369,7 +369,7 @@ test('mock search cursors support Unicode and reject malformed or stale pages', 
 
 test('successful search refresh clears move uncertainty', async ({ page }) => {
   await login(page);
-  await page.route('**/entries/search**', (route) => route.fulfill({ json: { items: [{ entry: { id: 'file-1', parent_id: 'root-1', name: 'Welcome.txt', kind: 'file', etag: '"g1"', size: 13 }, location: [{ id: 'root-1', parent_id: null, name: '', kind: 'folder', etag: 'root-1:1' }] }], next_cursor: null, has_more: false } }));
+  await page.route('**/entries/search**', (route) => route.fulfill({ json: { items: [{ entry: { id: 'file-1', parent_id: 'root-1', name: 'Welcome.txt', kind: 'file', etag: '"g1"', size: 13 }, location: [{ id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' }] }], next_cursor: null, has_more: false } }));
   await page.route('**/folders/folder-1/children**', (route) => route.fulfill({ json: { items: [], next_cursor: null, has_more: false } }));
   await page.route('**/entries/file-1/move', (route) => route.fulfill({ status: 500, json: { code: 'internal_error' } }));
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
@@ -389,7 +389,7 @@ test('successful search refresh clears move uncertainty', async ({ page }) => {
 
 test('narrow viewport keeps sign-in visible', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await expect(page.getByLabel('Account name')).toBeVisible();
   await expect(page.locator('footer')).toHaveCount(0);
   expect(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth)).toBeTruthy();
@@ -397,7 +397,7 @@ test('narrow viewport keeps sign-in visible', async ({ page }) => {
 
 test('dark mode follows the system until changed and persists across reloads', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   const toggle = page.getByRole('button', { name: /Switch to (dark|light) mode/ });
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('html')).toHaveClass(/dark/);
@@ -417,7 +417,7 @@ test('dark mode follows the system until changed and persists across reloads', a
 
 test('keyboard sign-in and rename dialog restore focus', async ({ page }) => {
   await installBackend(page);
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').focus();
   await page.keyboard.type('owner');
   await page.keyboard.press('Tab');
@@ -468,10 +468,10 @@ test('deleted names stay with their session when a request finishes late', async
   await page.route('**/trash?*', async (route) => {
     const actor = active;
     if (actor === 'owner' && ++count === 2) { started(); await held; }
-    const item = actor === 'owner' ? [{ id: 'private', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', original_path: [] }] : [];
+    const item = actor === 'owner' ? [{ id: 'private', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', library_name: 'Files', original_path: [] }] : [];
     await route.fulfill({ json: { items: item, next_cursor: null, has_more: false } });
   });
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -497,10 +497,10 @@ test('deleted names stay with their session when a request finishes late', async
 test('trash entries show their original folders for duplicate names', async ({ page }) => {
   await installBackend(page);
   await page.route('**/trash?*', (route) => route.fulfill({ json: { items: [
-    { id: 'a', name: 'notes.txt', kind: 'file', parent_id: 'a-folder', etag: 'a', original_path: ['Work'] },
-    { id: 'b', name: 'notes.txt', kind: 'file', parent_id: 'b-folder', etag: 'b', original_path: ['Home'] },
+    { id: 'a', name: 'notes.txt', kind: 'file', parent_id: 'a-folder', etag: 'a', library_name: 'Files', original_path: ['Work'] },
+    { id: 'b', name: 'notes.txt', kind: 'file', parent_id: 'b-folder', etag: 'b', library_name: 'Files', original_path: ['Home'] },
   ], next_cursor: null, has_more: false } }));
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -522,9 +522,9 @@ test('sign out hides account controls until the logout request finishes', async 
     actor = (route.request().postDataJSON() as { handle: string }).handle;
     return route.fulfill({ json: { account_id: actor, handle: actor, role: 'user', csrf_token: 'session-csrf' } });
   });
-  await page.route('**/trash?*', (route) => route.fulfill({ json: { items: actor === 'owner' ? [{ id: 'secret', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', original_path: [] }] : [], next_cursor: null, has_more: false } }));
+  await page.route('**/trash?*', (route) => route.fulfill({ json: { items: actor === 'owner' ? [{ id: 'secret', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', library_name: 'Files', original_path: [] }] : [], next_cursor: null, has_more: false } }));
   await page.route('**/auth/logout', async (route) => { started(); await held; await route.fulfill({ status: 204 }); });
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -548,10 +548,10 @@ test('sign out hides account controls until the logout request finishes', async 
 test('identical deleted names and paths have distinct references', async ({ page }) => {
   await installBackend(page);
   await page.route('**/trash?*', (route) => route.fulfill({ json: { items: [
-    { id: 'newer-entry', name: 'notes.txt', kind: 'file', parent_id: 'new-folder', etag: 'b', original_path: ['Work'] },
-    { id: 'older-entry', name: 'notes.txt', kind: 'file', parent_id: 'old-folder', etag: 'a', original_path: ['Work'] },
+    { id: 'newer-entry', name: 'notes.txt', kind: 'file', parent_id: 'new-folder', etag: 'b', library_name: 'Files', original_path: ['Work'] },
+    { id: 'older-entry', name: 'notes.txt', kind: 'file', parent_id: 'old-folder', etag: 'a', library_name: 'Files', original_path: ['Work'] },
   ], next_cursor: null, has_more: false } }));
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -870,6 +870,7 @@ test('late password change cannot end the next session', async ({ page }) => {
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   const oldResponse = page.waitForResponse((response) => response.url().endsWith('/me/password'));
   release();
@@ -878,7 +879,7 @@ test('late password change cannot end the next session', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 });
 
-test('late sign-in root cannot replace the next session workspace', async ({ page }) => {
+test('late library list cannot replace the next session workspace', async ({ page }) => {
   await installBackend(page);
   let release!: () => void;
   let started!: (request: Request) => void;
@@ -887,7 +888,7 @@ test('late sign-in root cannot replace the next session workspace', async ({ pag
   let settled!: () => void;
   const oldRouteSettled = new Promise<void>((resolve) => { settled = resolve; });
   let requests = 0;
-  await page.route((url) => url.pathname === '/folders/children', async (route) => {
+  await page.route((url) => url.pathname === '/libraries', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const old = ++requests === 1;
     if (old) {
@@ -895,7 +896,7 @@ test('late sign-in root cannot replace the next session workspace', async ({ pag
       await gate;
     }
     const rootId = old ? 'old-root' : 'new-root';
-    await route.fulfill({ json: { root: { id: rootId, parent_id: null, name: '', kind: 'folder', etag: 'root:1' }, items: [{ id: old ? 'old-folder' : 'new-folder', parent_id: rootId, name: old ? 'Old private folder' : 'New folder', kind: 'folder', etag: 'folder:1' }], next_cursor: null, has_more: false } });
+    await route.fulfill({ json: { items: [{ id: rootId, parent_id: null, name: old ? 'Old private library' : 'New library', kind: 'folder', etag: 'root:1' }] } });
     if (old) settled();
   });
   await page.route((url) => url.pathname === '/folders/new-root/children', (route) => route.fulfill({ json: { items: [{ id: 'new-file', parent_id: 'new-root', name: 'New session file', kind: 'file', size: 1, etag: 'file:1' }], next_cursor: null, has_more: false } }));
@@ -912,11 +913,12 @@ test('late sign-in root cannot replace the next session workspace', async ({ pag
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('link', { name: 'New library', exact: true }).click();
   await expect(page.getByText('New session file')).toBeVisible();
   release();
   await oldRouteSettled;
   await page.evaluate(() => new Promise(requestAnimationFrame));
-  await expect(page.getByText(/^Old private (file|folder)$/)).toHaveCount(0);
+  await expect(page.getByText(/^Old private (file|library)$/)).toHaveCount(0);
   await expect(page.getByText('New session file')).toBeVisible();
 });
 
@@ -940,6 +942,7 @@ test('late folder listing cannot replace the next session listing', async ({ pag
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByText('New session file')).toBeVisible();
   const oldResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/folders/root-1/children');
   release(); await oldResponse; await page.evaluate(() => new Promise(requestAnimationFrame));
@@ -960,6 +963,7 @@ test('late upload ticket cannot continue in the next session', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   const response = page.waitForResponse((r) => new URL(r.url()).pathname === '/mutation-tickets');
   release(); await response; await page.evaluate(() => new Promise(requestAnimationFrame));
@@ -982,6 +986,7 @@ test('late upload content cannot commit after logout', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   release(); await page.evaluate(() => new Promise(requestAnimationFrame));
   expect(commits).toBe(0);
@@ -996,7 +1001,7 @@ test('sign-in submissions are serialized before logout', async ({ page }) => {
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const waiting = new Promise<void>((resolve) => { started = resolve; });
   await page.route('**/auth/local', async (route) => { attempts++; started(); await gate; await route.fulfill({ json: { account_id: 'account-1', handle: 'owner', role: 'administrator', csrf_token: 'session-csrf' } }); });
-  await page.goto('/'); await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
+  await page.goto('/#files/root-1'); await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click(); await waiting;
   await expect(page.getByRole('button', { name: 'Signing in…', exact: true })).toBeDisabled();
   await page.locator('form').first().evaluate((form: HTMLFormElement) => form.requestSubmit());
@@ -1016,6 +1021,7 @@ test('unresolved upload state is cleared on logout', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   await expect(page.getByText('Upload status needs checking')).toHaveCount(0);
   await expect(page.getByText('unresolved-private.txt')).toHaveCount(0);
@@ -1028,7 +1034,7 @@ test('late folder creation cannot change the next session', async ({ page }) => 
   let release!: () => void; let started!: () => void; let roots = 0;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const waiting = new Promise<void>((resolve) => { started = resolve; });
-  await page.route((url) => url.pathname === '/folders/children', async (route) => {
+  await page.route((url) => url.pathname === '/folders/root-1/children', async (route) => {
     if (route.request().method() === 'GET') { roots++; return route.fallback(); }
     started(); await gate; await route.fulfill({ status: 201, json: { id: 'old', parent_id: 'root-1', name: 'old-private-folder', kind: 'folder', etag: 'g1' } });
   });
@@ -1039,10 +1045,11 @@ test('late folder creation cannot change the next session', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await page.getByLabel('Folder name', { exact: true }).fill('new-session-input');
-  const response = page.waitForResponse((r) => new URL(r.url()).pathname === '/folders/children' && r.request().method() === 'POST');
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname === '/folders/root-1/children' && r.request().method() === 'POST');
   release(); await response; await page.evaluate(() => new Promise(requestAnimationFrame));
   await expect(page.getByLabel('Folder name', { exact: true })).toHaveValue('new-session-input');
   await expect(page.getByText('Folder created.')).toHaveCount(0);
@@ -1064,6 +1071,7 @@ test('pending logout hides the workspace and prevents new actions', async ({ pag
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByLabel('Folder name', { exact: true })).toHaveValue('');
@@ -1077,8 +1085,8 @@ test('password change clears trash before the next session', async ({ page }) =>
     actor = (route.request().postDataJSON() as { handle: string }).handle;
     return route.fulfill({ json: { account_id: actor, handle: actor, role: 'user', csrf_token: 'session-csrf' } });
   });
-  await page.route('**/trash?*', (route) => route.fulfill({ json: { items: actor === 'owner' ? [{ id: 'secret', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', original_path: [] }] : [], next_cursor: null, has_more: false } }));
-  await page.goto('/');
+  await page.route('**/trash?*', (route) => route.fulfill({ json: { items: actor === 'owner' ? [{ id: 'secret', name: 'Private A', kind: 'file', parent_id: 'root-1', etag: 'a', library_name: 'Files', original_path: [] }] : [], next_cursor: null, has_more: false } }));
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Trash', exact: true }).click();
@@ -1097,7 +1105,7 @@ test('password change clears trash before the next session', async ({ page }) =>
 });
 
 async function signInInstalledBackend(page: import('@playwright/test').Page): Promise<void> {
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -1106,7 +1114,7 @@ async function signInInstalledBackend(page: import('@playwright/test').Page): Pr
 test('signed-in root failure offers file retry without reporting a login failure', async ({ page }) => {
   await installBackend(page);
   let attempts = 0;
-  await page.route((url) => url.pathname === '/folders/children', (route) => {
+  await page.route((url) => url.pathname === '/folders/root-1/children', (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     return ++attempts === 1 ? route.fulfill({ status: 503 }) : route.fallback();
   });
@@ -1122,14 +1130,17 @@ test('signed-in root failure offers file retry without reporting a login failure
 test('confirmed folder creation survives a failed refresh without encouraging another create', async ({ page }) => {
   await login(page);
   let creates = 0;
-  await page.route((url) => url.pathname === '/folders/children', (route) => {
+  let failNext = true;
+  await page.route((url) => url.pathname === '/folders/root-1/children', (route) => {
     if (route.request().method() === 'POST') { creates++; return route.fallback(); }
+    if (!failNext) return route.fallback();
+    failNext = false;
     return route.fulfill({ status: 503 });
   });
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await page.getByLabel('Folder name', { exact: true }).fill('Research');
   await page.getByRole('button', { name: 'Create folder' }).click();
-  await expect(page.getByRole('status')).toContainText('Folder created. Refresh your files to see it.');
+  await expect(page.getByRole('status').filter({ hasText: 'Folder created.' })).toContainText('Folder created. Refresh your files to see it.');
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByLabel('Folder name', { exact: true })).toHaveValue('');
   await page.keyboard.press('Escape');
@@ -1214,6 +1225,7 @@ test('an old unauthorized response cannot end the next session', async ({ page }
   await signOut(page);
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.locator('.file-row').filter({ hasText: 'Welcome.txt' })).toBeVisible();
   const response = page.waitForResponse((r) => new URL(r.url()).pathname === '/folders/root-1/children' && r.status() === 401);
   release(); await response; await page.evaluate(() => new Promise(requestAnimationFrame));
@@ -1282,7 +1294,7 @@ for (const width of [1280, 390]) {
 test('expired session during password change is distinguished from a wrong password', async ({ page }) => {
   await login(page);
   await page.route('**/me/password', (route) => route.fulfill({ status: 401 }));
-  await page.route((url) => url.pathname === '/folders/children', (route) => route.fulfill({ status: 401 }));
+  await page.route((url) => url.pathname === '/me', (route) => route.fulfill({ status: 401 }));
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Change password', exact: true }).click();
   await page.getByLabel('Current password').fill('old long password');
@@ -1450,8 +1462,8 @@ test('browser history cannot reveal a previous account folder after reload', asy
     actor = (route.request().postDataJSON() as { handle: string }).handle;
     return route.fulfill({ json: { account_id: actor, handle: actor, role: 'user', csrf_token: 'csrf' } });
   });
-  await page.route((url) => url.pathname === '/folders/children', (route) => route.fulfill({ json: {
-    root: { id: `root-${actor}`, name: 'Files', kind: 'folder', parent_id: null, etag: 'root:1' }, items: [], next_cursor: null, has_more: false,
+  await page.route((url) => url.pathname === '/libraries', (route) => route.fulfill({ json: {
+    items: [{ id: `root-${actor}`, name: 'Files', kind: 'folder', parent_id: null, etag: 'root:1' }],
   } }));
   await page.route('**/folders/root-alice/children*', (route) => route.fulfill({ json: { items: [
     { id: 'secret-alice', parent_id: 'root-alice', name: privateName, kind: 'folder', etag: 'secret:1' },
@@ -1472,6 +1484,7 @@ test('browser history cannot reveal a previous account folder after reload', asy
   await page.getByLabel('Account name').fill('alice');
   await page.getByLabel('Password', { exact: true }).fill('alice password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('link', { name: 'Files', exact: true }).click();
   await page.getByRole('button', { name: `Open ${privateName}`, exact: true }).click();
   await expect(page.getByRole('heading', { name: privateName, exact: true })).toBeVisible();
   const state = await page.evaluate(() => JSON.stringify(window.history.state));
@@ -1486,9 +1499,11 @@ test('browser history cannot reveal a previous account folder after reload', asy
   await page.getByLabel('Account name').fill('bob');
   await page.getByLabel('Password', { exact: true }).fill('bob password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('link', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('row', { name: 'Bob notes.txt', exact: true })).toBeVisible();
   await page.goBack();
-  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('row', { name: 'Bob notes.txt', exact: true })).toBeVisible();
   await expect(page.getByText(privateName, { exact: true })).toHaveCount(0);
 });

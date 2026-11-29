@@ -260,7 +260,7 @@ fn seed(c: &rusqlite::Connection, product: &std::path::Path) {
         ),
     ] {
         c.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,?2,?3,1,0)",params![id,handle,role]).unwrap();
-        c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",params![root,id]).unwrap();
+        c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')",params![root,id]).unwrap();
         c.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at,revoked) VALUES(?1,?2,0,?3,?4,?5,?6,?7,0)",params![sid,id,verifier(secret).as_slice(),verifier(csrf).as_slice(),now,now+3600,now+7200]).unwrap();
     }
     c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES('00000000000000000000000000000301',?1,?2,'folder','private-name',x'707269766174652d6e616d65',1,1)",params![OWNER,ROOT]).unwrap();
@@ -692,11 +692,7 @@ async fn a03_unrelated_and_admin_route_matrix_denies_owner_private_state() {
     }
     assert!(!owner_status_body.expect("owner status checked").is_empty());
     let cases = vec![
-        (
-            "GET",
-            "/folders/children?folder_id=00000000000000000000000000000101".to_owned(),
-            vec![],
-        ),
+        ("GET", format!("/folders/{ROOT}/children"), vec![]),
         (
             "GET",
             "/folders/00000000000000000000000000000101/children".to_owned(),
@@ -933,7 +929,13 @@ async fn a03_unrelated_and_admin_route_matrix_denies_owner_private_state() {
     }
     let mut namespace_rows = Vec::new();
     let (status, _, namespace_before) = f
-        .request("GET", "/folders/children", cookie(0), &[], "")
+        .request(
+            "GET",
+            &format!("/folders/{ROOT}/children"),
+            cookie(0),
+            &[],
+            "",
+        )
         .await;
     assert_eq!(status, 200);
     for id in ["00000000000000000000000000000301", private_file_id] {
@@ -994,7 +996,13 @@ async fn a03_unrelated_and_admin_route_matrix_denies_owner_private_state() {
                 "denied mutation changed owner bytes"
             );
             let (status, _, namespace_after) = f
-                .request("GET", "/folders/children", cookie(0), &[], "")
+                .request(
+                    "GET",
+                    &format!("/folders/{ROOT}/children"),
+                    cookie(0),
+                    &[],
+                    "",
+                )
                 .await;
             assert_eq!(status, 200);
             assert_eq!(

@@ -5,7 +5,7 @@ export type FileEntry = { id: string; parent_id: string; name: string; kind: 'fi
 export type Entry = Folder | FileEntry;
 export type FolderSort = 'name_asc' | 'name_desc' | 'size_asc' | 'size_desc' | 'modified_asc' | 'modified_desc';
 export type ResultSort = FolderSort | 'location_asc' | 'location_desc';
-export type DeletedEntry = Entry & { original_path: string[]; library_name?: string; needs_reference?: boolean };
+export type DeletedEntry = Entry & { original_path: string[]; library_name: string; needs_reference?: boolean };
 export type RemovalSelection = { kind: 'all' } | { kind: 'selected'; items: { id: string; etag: string }[] };
 export type RemovalPreview = { confirmation: string; count: number };
 export type RemovalResult = { operation_id: string; state: 'committed'; count: number; cleanup: 'pending' | 'complete' };
@@ -22,7 +22,7 @@ export function compareDeleted(left: DeletedEntry, right: DeletedEntry, sort: Re
   const tie = () => name || compare(left.id, right.id);
   if (sort.startsWith('name_')) return name * (sort === 'name_desc' ? -1 : 1) || compare(left.id, right.id);
   if (sort.startsWith('location_')) {
-    const path = (item: DeletedEntry) => [item.library_name ?? 'Files', ...item.original_path].map(part => part.normalize('NFC')).join('\0');
+    const path = (item: DeletedEntry) => [item.library_name, ...item.original_path].map(part => part.normalize('NFC')).join('\0');
     return compare(path(left), path(right)) * (sort === 'location_desc' ? -1 : 1) || tie();
   }
   if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1;
@@ -34,7 +34,6 @@ export function compareDeleted(left: DeletedEntry, right: DeletedEntry, sort: Re
   return (knownA && knownB ? (a - b) * (sort.endsWith('_desc') ? -1 : 1) : 0) || tie();
 }
 export type Listing<T extends Entry = Entry> = { items: T[]; next_cursor: string | null; has_more: boolean };
-export type RootListing = { items: Entry[]; root: Folder; next_cursor: string | null; has_more: boolean };
 export type SearchHit = { entry: Entry; location: Folder[] };
 export type SearchListing = { items: SearchHit[]; next_cursor: string | null; has_more: boolean };
 export type ArchiveTicket = { url: string; name: string; entry_count: number };
@@ -42,8 +41,8 @@ export type ArchiveTicket = { url: string; name: string; entry_count: number };
 export class ListingApi {
   constructor(private readonly client: ApiClient) {}
 
-  async libraries(signal?: AbortSignal): Promise<{ items: Folder[]; default_id?: string | null }> {
-    const result = await this.client.request<{ items: Folder[]; default_id?: string | null }>('/libraries', { signal });
+  async libraries(signal?: AbortSignal): Promise<{ items: Folder[] }> {
+    const result = await this.client.request<{ items: Folder[] }>('/libraries', { signal });
     if (!Array.isArray(result?.items) || result.items.some(folder =>
       !folder || folder.kind !== 'folder' || folder.parent_id !== null || !folder.id || !folder.name || !folder.etag)) {
       throw new Error('Invalid library list');
@@ -60,26 +59,20 @@ export class ListingApi {
     return renamed;
   }
 
-  async roots(cursor?: string | null, sort: FolderSort = 'name_asc', signal?: AbortSignal): Promise<RootListing> {
-    const roots = await this.client.request<RootListing>(`/folders/children?limit=100&sort=${sort}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
-    if (!roots.root) throw new Error('Backend did not return the private root descriptor');
-    return roots;
-  }
   children(folderId: string, cursor?: string | null, sort: FolderSort = 'name_asc', signal?: AbortSignal): Promise<Listing> {
     return this.client.request(`/folders/${encodeURIComponent(folderId)}/children?limit=100&sort=${sort}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
   }
   path(folderId: string, signal?: AbortSignal): Promise<{ items: Folder[] }> {
     return this.client.request(`/folders/${encodeURIComponent(folderId)}/path`, { signal });
   }
-  search(query: string, folderId: string | null, cursor?: string | null, signal?: AbortSignal, sort: ResultSort = 'name_asc'): Promise<SearchListing> {
-    const params = new URLSearchParams({ q: query, limit: '100', sort });
-    if (folderId !== null) params.set('folder_id', folderId);
+  search(query: string, folderId: string, cursor?: string | null, signal?: AbortSignal, sort: ResultSort = 'name_asc'): Promise<SearchListing> {
+    const params = new URLSearchParams({ q: query, folder_id: folderId, limit: '100', sort });
     if (cursor) params.set('cursor', cursor);
     return this.client.request(`/entries/search?${params}`, { signal });
   }
-  async createFolder(parentId: string, name: string, _etag: string): Promise<Folder> {
-    return this.client.request('/folders/children', {
-      method: 'POST', body: { parent_id: parentId, name },
+  createFolder(parentId: string, name: string): Promise<Folder> {
+    return this.client.request(`/folders/${encodeURIComponent(parentId)}/children`, {
+      method: 'POST', body: { name },
     });
   }
   async rename(entryId: string, name: string, etag: string): Promise<Entry> {
@@ -121,7 +114,7 @@ export class ListingApi {
     for (const item of page.items) {
       if (!item || !text(item.id) || !text(item.name) || !text(item.etag) || !text(item.parent_id) ||
         !['file', 'folder'].includes(item.kind) || !Array.isArray(item.original_path) || !item.original_path.every(text) ||
-        (item.library_name !== undefined && !text(item.library_name)) ||
+        !text(item.library_name) ||
         (item.needs_reference !== undefined && typeof item.needs_reference !== 'boolean') ||
         !numeric(item.size, true) || !numeric(item.modified_at, false)) throw new Error('Invalid Trash entry response');
     }

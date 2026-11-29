@@ -69,8 +69,7 @@ export class MockTransport implements ApiTransport {
   private instanceName = 'Sylux';
   private appearance: Appearance = { ...defaultAppearance };
   private accounts: Account[] = [{ account_id: 'mock-user', handle: 'owner', role: 'administrator', enabled: true }];
-  private root = { ...root };
-  private libraries: Folder[] = [];
+  private libraries: Folder[] = [{ ...root }];
   private entries = seed.map((entry) => ({ ...entry }));
   private deletedEntries: Entry[] = [];
   private sequence = 0;
@@ -80,7 +79,7 @@ export class MockTransport implements ApiTransport {
   private removalFingerprint(ids: string[], all: boolean): number {
     const roots = all ? this.deletedEntries.map(entry => entry.id).sort() : [...ids].sort();
     const members = new Set(roots);
-    const inventory = [this.root, ...this.entries, ...this.deletedEntries, ...this.removedEntries];
+    const inventory = [...this.libraries, ...this.entries, ...this.deletedEntries, ...this.removedEntries];
     const pending = inventory.filter(entry => members.has(entry.id) && entry.kind === 'folder').map(entry => entry.id);
     while (pending.length) {
       const parent = pending.pop();
@@ -112,8 +111,7 @@ export class MockTransport implements ApiTransport {
     let current: string | null = id;
     while (current && items.length <= 128 && !seen.has(current)) {
       seen.add(current);
-      const folder: Folder | undefined = current === this.root.id ? this.root :
-        this.libraries.find(entry => entry.id === current) ??
+      const folder: Folder | undefined = this.libraries.find(entry => entry.id === current) ??
         this.entries.find((entry): entry is Folder => entry.kind === 'folder' && entry.id === current);
       if (!folder) throw new HttpError(404);
       items.unshift(folder); current = folder.parent_id;
@@ -131,8 +129,7 @@ export class MockTransport implements ApiTransport {
 
   private bump(id: string): void {
     const etag = `"mock-${++this.sequence}"`;
-    if (id === this.root.id) this.root = { ...this.root, etag };
-    else if (this.libraries.some(entry => entry.id === id)) this.libraries = this.libraries.map(entry => entry.id === id ? { ...entry, etag } : entry);
+    if (this.libraries.some(entry => entry.id === id)) this.libraries = this.libraries.map(entry => entry.id === id ? { ...entry, etag } : entry);
     else this.entries = this.entries.map((entry) => entry.id === id ? { ...entry, etag } : entry);
   }
 
@@ -155,7 +152,6 @@ export class MockTransport implements ApiTransport {
   }
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    const root = this.root;
     const method = options.method ?? 'GET';
     const route = path.split('?')[0]!;
     if (options.signal?.aborted) throw new DOMException('Canceled', 'AbortError');
@@ -165,11 +161,11 @@ export class MockTransport implements ApiTransport {
     }
     if (route === '/libraries') {
       if (!this.user) throw new HttpError(401);
-      if (method === 'GET') return { items: [root, ...this.libraries] } as T;
+      if (method === 'GET') return { items: this.libraries } as T;
       const name = (options.body as { name: string }).name.trim();
       if (!name || name === '.' || name === '..' || /[\/\\\p{Cc}]/u.test(name) ||
         new TextEncoder().encode(name).length > 255) throw this.removalError(422, 'invalid_name');
-      if ([root, ...this.libraries].some(folder => folder.name.normalize('NFC') === name.normalize('NFC'))) {
+      if (this.libraries.some(folder => folder.name.normalize('NFC') === name.normalize('NFC'))) {
         throw this.removalError(409, 'name_conflict');
       }
       const id = `library-${++this.sequence}`;
@@ -263,27 +259,27 @@ export class MockTransport implements ApiTransport {
       const limit = Number(params.get('limit') ?? '100');
       if (!query || new TextEncoder().encode(query).length > 255 || /[\u0000-\u001f\u007f]/.test(query)) throw new HttpError(400);
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new HttpError(400);
-      const folder = params.get('folder_id') ?? root.id;
-      const scopePath = this.folderPath(folder);
+      const folder = params.get('folder_id');
+      const scopePath = folder === null ? [] : this.folderPath(folder);
       const locationFor = (entry: Entry): Folder[] | null => {
         if (!entry.parent_id) return null;
         try { return this.folderPath(entry.parent_id); } catch { return null; }
       };
       const candidates = this.entries.flatMap((entry) => {
         const location = locationFor(entry);
-        return location && (folder === root.id || location.some(part => part.id === folder)) ? [{ entry, location }] : [];
+        return location && (folder === null || location.some(part => part.id === folder)) ? [{ entry, location }] : [];
       });
       const needle = fold(query);
       const hits: SearchHit[] = candidates
         .filter(({ entry }) => fold(entry.name).includes(needle))
         .map(({ entry, location }) => ({ entry: resultMetadata(entry), location }))
         .sort((a, b) => compareResults(a.entry, b.entry, sort,
-          a.location.filter(part => part.id !== root.id).map(part => part.name),
-          b.location.filter(part => part.id !== root.id).map(part => part.name), true));
+          a.location.map(part => part.name),
+          b.location.map(part => part.name), true));
       const fingerprint = fingerprintOf([scopePath, candidates.map(({ entry }) => entry)]);
       let offset = 0;
       if (params.has('cursor')) {
-        let cursor: { account: string; folder: string; query: string; sort: ResultSort; offset: number; fingerprint: number };
+        let cursor: { account: string; folder: string | null; query: string; sort: ResultSort; offset: number; fingerprint: number };
         let parsed: unknown;
         try { parsed = decodeResultCursor(params.get('cursor')!); } catch { throw invalidResultCursor(); }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalidResultCursor();
@@ -296,11 +292,11 @@ export class MockTransport implements ApiTransport {
       const end = Math.min(offset + limit, hits.length);
       return { items: hits.slice(offset, end), next_cursor: end < hits.length ? encodeResultCursor({ account: this.user.id, folder, query, sort, offset: end, fingerprint }) : null, has_more: end < hits.length } as T;
     }
-    if ((route === '/folders/children' || /^\/folders\/[^/]+\/children$/.test(route)) && method === 'GET') {
+    if (/^\/folders\/[^/]+\/children$/.test(route) && method === 'GET') {
       const params = new URLSearchParams(path.split('?')[1]);
       const sort = params.get('sort') ?? 'name_asc';
       if (!['name_asc', 'name_desc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc'].includes(sort)) throw new HttpError(400);
-      const folderId = route === '/folders/children' ? root.id : decodeURIComponent(route.split('/')[2]!);
+      const folderId = decodeURIComponent(route.split('/')[2]!);
       this.folderPath(folderId);
       const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
       const nameKey = (entry: Entry) => [...new TextEncoder().encode(entry.name.normalize('NFC'))];
@@ -343,11 +339,12 @@ export class MockTransport implements ApiTransport {
         }
         return bytes;
       };
-      return { ...(route === '/folders/children' ? { root } : {}), items: items.map(entry => entry.kind === 'folder' ? { ...entry, size: total(entry) } : entry), next_cursor: null, has_more: false } as T;
+      return { items: items.map(entry => entry.kind === 'folder' ? { ...entry, size: total(entry) } : entry), next_cursor: null, has_more: false } as T;
     }
-    if (route.endsWith('/children') && method === 'POST') {
-      const body = options.body as { name: string; parent_id: string };
-      const parentId = body.parent_id;
+    if (/^\/folders\/[^/]+\/children$/.test(route) && method === 'POST') {
+      if (!this.user) throw new HttpError(401);
+      const body = options.body as { name: string };
+      const parentId = decodeURIComponent(route.split('/')[2]!);
       this.folderPath(parentId);
       if (this.entries.some((entry) => entry.parent_id === parentId && entry.name === body.name)) throw new HttpError(409);
       const folder: Folder = { id: `folder-${++this.sequence}`, parent_id: parentId, name: body.name, kind: 'folder', etag: `"folder-${this.sequence + 1}"` };
@@ -415,19 +412,18 @@ export class MockTransport implements ApiTransport {
         const parts: string[] = [];
         const seen = new Set<string>();
         let parentId = entry.parent_id;
-        while (parentId && parentId !== root.id) {
+        while (parentId) {
           if (seen.has(parentId)) throw new Error('Folder cycle');
           seen.add(parentId);
           const parent = [...this.libraries, ...this.entries, ...this.deletedEntries, ...this.removedEntries].find(item => item.id === parentId);
           if (!parent) throw new Error('Missing parent');
           parts.unshift(parent.name); parentId = parent.parent_id;
         }
-        if (parentId === root.id) parts.unshift(root.name);
         return parts;
       };
       const sorted = [...this.deletedEntries].sort((a, b) => compareResults(a, b, sort,
         sort.startsWith('location_') ? originalPath(a) : [], sort.startsWith('location_') ? originalPath(b) : [], false));
-      const fingerprint = fingerprintOf([this.root, this.entries, this.deletedEntries]);
+      const fingerprint = fingerprintOf([this.libraries, this.entries, this.deletedEntries]);
       let offset = 0;
       if (params.has('cursor')) {
         let cursor: { account: string; sort: ResultSort; offset: number; fingerprint: number };
@@ -442,7 +438,7 @@ export class MockTransport implements ApiTransport {
         const location = originalPath(entry);
         const [library, ...original_path] = location;
         const needs_reference = sorted.some(other => other.id !== entry.id && other.name === entry.name && JSON.stringify(originalPath(other)) === JSON.stringify(location));
-        return { ...resultMetadata(entry), original_path, ...(library !== root.name ? { library_name: library } : {}), ...(needs_reference ? { needs_reference: true } : {}) };
+        return { ...resultMetadata(entry), original_path, library_name: library, ...(needs_reference ? { needs_reference: true } : {}) };
       });
       const end = offset + items.length;
       const has_more = end < sorted.length;
@@ -557,5 +553,3 @@ export class MockTransport implements ApiTransport {
     throw new Error(`Mock has no response for ${method} ${path}`);
   }
 }
-
-export const mockRoot = root;

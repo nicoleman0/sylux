@@ -378,21 +378,6 @@ async fn main() -> io::Result<()> {
         &setup_authorization,
     )
     .await?;
-    // Existing browser journeys also exercise accounts with a saved default root.
-    let library_id = seeded.library_id.clone();
-    workers
-        .transact(move |tx| {
-            if tx.execute(
-                "UPDATE entry SET legacy_default=1 WHERE entry_id=?1",
-                [library_id],
-            )? != 1
-            {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|_| io::Error::other("fixture legacy library marker failed"))?;
     let mut sb = LoopbackServer::start(&b, &assets, &tls_b, Duration::from_secs(2)).await?;
     if api_server.address() == sb.address()
         || !api_server.address().ip().is_loopback()

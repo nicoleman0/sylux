@@ -4,7 +4,6 @@ use super::upload::folder_etag;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) const MAX_ENTRY_DEPTH: i64 = 128;
-pub(crate) const LEGACY_LIBRARY_NAME: &str = "Files";
 const MAX_COPY_ENTRIES: usize = 10_000;
 pub const MAX_TRASH_PAGE_SIZE: usize = 200;
 
@@ -52,48 +51,19 @@ fn library_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     })
 }
 
-/// An unqualified listing keeps resolving to the original account root.
-pub fn legacy_root(db: &Connection, owner: &str) -> Result<Option<Entry>, NamespaceError> {
-    db.query_row(
-        "SELECT entry_id, library_display_name, generation FROM entry WHERE owner_account_id=?1
-         AND parent_id IS NULL AND (legacy_default=1 OR library_name IS NULL)
-         AND kind='folder' AND state='active'",
-        [owner],
-        library_root,
-    )
-    .optional()
-    .map_err(|_| NamespaceError::Sql)
-}
-
-pub fn root_entry(db: &Connection, owner: &str) -> Result<Entry, NamespaceError> {
-    legacy_root(db, owner)?.ok_or(NamespaceError::NotFound)
-}
-
-fn library_name(
-    db: &Connection,
-    owner: &str,
-    entry: Option<&str>,
-    name: &str,
-) -> Result<EntryName, NamespaceError> {
+fn library_name(name: &str) -> Result<EntryName, NamespaceError> {
     if name.trim().is_empty() {
         return Err(NamespaceError::InvalidName);
     }
-    let name = EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)?;
-    // Keep the old WebDAV mount reserved for its original library.
-    if name.key == LEGACY_LIBRARY_NAME.as_bytes()
-        && legacy_root(db, owner)?.is_some_and(|root| Some(root.id.as_str()) != entry)
-    {
-        return Err(NamespaceError::Conflict);
-    }
-    Ok(name)
+    EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)
 }
 
 pub fn libraries(db: &Connection, owner: &str) -> Result<Vec<Entry>, NamespaceError> {
     let mut statement = db
         .prepare(
-            "SELECT entry_id, library_display_name, generation FROM entry
+            "SELECT entry_id, library_name, generation FROM entry
          WHERE owner_account_id=?1 AND parent_id IS NULL AND kind='folder' AND state='active'
-         ORDER BY coalesce(library_name_key, CAST(library_display_name AS BLOB))",
+         ORDER BY library_name_key",
         )
         .map_err(|_| NamespaceError::Sql)?;
     statement
@@ -108,14 +78,14 @@ pub fn create_library(
     owner: &str,
     name: &str,
 ) -> Result<Entry, NamespaceError> {
-    let name = library_name(db, owner, None, name)?;
+    let name = library_name(name)?;
     let id = id()?;
     db.query_row(
         "INSERT INTO entry(entry_id, owner_account_id, kind, original_name, name_key,
                            name_key_version, library_name, library_name_key)
          VALUES(?1, ?2, 'folder', '', x'', ?3, ?4, ?5)
          ON CONFLICT DO NOTHING
-         RETURNING entry_id, library_display_name, generation",
+         RETURNING entry_id, library_name, generation",
         params![id, owner, NAME_KEY_VERSION, name.display, name.key],
         library_root,
     )
@@ -427,11 +397,10 @@ pub fn rename(
                     WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
         )
     } else if kind == "folder" {
-        let name = library_name(db, owner, Some(entry), new_name)?;
+        let name = library_name(new_name)?;
         (
             name,
-            "UPDATE entry SET library_name=?1,library_name_key=?2,name_key_version=?6,generation=generation+1,
-                    legacy_default=(legacy_default=1 OR library_name IS NULL)
+            "UPDATE entry SET library_name=?1,library_name_key=?2,name_key_version=?6,generation=generation+1
                     WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
         )
     } else {
@@ -759,8 +728,7 @@ pub struct DeletedEntry {
     #[serde(flatten)]
     pub entry: Entry,
     pub original_path: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub library_name: Option<String>,
+    pub library_name: String,
     pub size: Option<i64>,
     pub modified_at: Option<i64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -899,7 +867,7 @@ pub fn trashed_page_sorted(
     };
     let paths = if location {
         format!("paths(entry_id,location_key,child_key,depth) AS (
-            SELECT entry_id,'',coalesce(CAST(library_name_key AS TEXT),library_display_name) || char(0),0
+            SELECT entry_id,'',CAST(library_name_key AS TEXT) || char(0),0
             FROM entry WHERE owner_account_id=?1 AND parent_id IS NULL
             UNION ALL
             SELECT e.entry_id,p.child_key,p.child_key || CAST(e.name_key AS TEXT) || char(0),p.depth+1
@@ -1011,7 +979,7 @@ fn deleted_path(
     owner: &str,
     parent_id: Option<&str>,
     ancestors: &mut DeletedAncestors,
-) -> Result<(Option<String>, Vec<String>), NamespaceError> {
+) -> Result<(String, Vec<String>), NamespaceError> {
     let mut path = Vec::new();
     let mut current = parent_id.ok_or(NamespaceError::Sql)?.to_owned();
     let mut seen = std::collections::HashSet::new();
@@ -1032,7 +1000,8 @@ fn deleted_path(
                 path.push(name.clone());
                 current = parent.clone();
             }
-            None => break (!name.is_empty()).then(|| name.clone()),
+            None if !name.is_empty() => break name.clone(),
+            None => return Err(NamespaceError::Sql),
         }
     };
     path.reverse();

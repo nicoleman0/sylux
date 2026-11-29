@@ -64,7 +64,7 @@ impl HttpFixture {
             .unwrap()
             .as_secs() as i64;
         db.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'names-owner','user',1,0)", [OWNER]).unwrap();
-        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![ROOT, OWNER]).unwrap();
+        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![ROOT, OWNER]).unwrap();
         for n in 0..count {
             let id = format!("{:032x}", n + 0x1000);
             let name = format!("item-{n:04}");
@@ -72,7 +72,7 @@ impl HttpFixture {
         }
         db.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at,revoked) VALUES(?1,?2,0,?3,?4,?5,?6,?7,0)", params![SESSION, OWNER, verifier(SECRET).as_slice(), verifier(CSRF).as_slice(), now, now+3600, now+7200]).unwrap();
         db.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'names-other','user',1,0)", [OTHER]).unwrap();
-        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![OTHER_ROOT, OTHER]).unwrap();
+        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![OTHER_ROOT, OTHER]).unwrap();
         db.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at,revoked) VALUES(?1,?2,0,?3,?4,?5,?6,?7,0)", params![OTHER_SESSION, OTHER, verifier(OTHER_SECRET).as_slice(), verifier(OTHER_CSRF).as_slice(), now, now+3600, now+7200]).unwrap();
         let workers = SqliteWorkers::from_writer(
             db,
@@ -142,10 +142,7 @@ impl HttpFixture {
         (status, response[split + 4..].to_vec())
     }
     async fn list(&self, query: &str) -> (u16, Vec<u8>) {
-        self.list_as(query, SESSION, SECRET).await
-    }
-    async fn list_as(&self, query: &str, sid: &str, secret: &[u8; 32]) -> (u16, Vec<u8>) {
-        self.get_as(&format!("/folders/children{query}"), sid, secret)
+        self.get_as(&format!("/folders/{ROOT}/children{query}"), SESSION, SECRET)
             .await
     }
     async fn search(&self, query: &str) -> (u16, Vec<u8>) {
@@ -210,7 +207,7 @@ fn namespace_db() -> Connection {
         [OWNER],
     ).unwrap();
     db.execute(
-        "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",
+        "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')",
         params![ROOT, OWNER],
     ).unwrap();
     db
@@ -407,9 +404,9 @@ async fn search_reaches_nested_literal_matches_and_isolates_paths_and_pages() {
     let fixture = HttpFixture::new("account-search", 103).await;
     let nested = fixture
         .request_bytes(
-            "/folders/children",
+            &format!("/folders/{ROOT}/children"),
             "",
-            format!(r#"{{"parent_id":"{ROOT}","name":"Projects"}}"#).as_bytes(),
+            r#"{"name":"Projects"}"#.as_bytes(),
         )
         .await;
     assert_eq!(nested.0, 201);
@@ -417,9 +414,9 @@ async fn search_reaches_nested_literal_matches_and_isolates_paths_and_pages() {
     let parent = nested["id"].as_str().unwrap();
     let child = fixture
         .request_bytes(
-            "/folders/children",
+            &format!("/folders/{parent}/children"),
             "",
-            format!(r#"{{"parent_id":"{parent}","name":"Notes%_Å"}}"#).as_bytes(),
+            r#"{"name":"Notes%_Å"}"#.as_bytes(),
         )
         .await;
     assert_eq!(child.0, 201);
@@ -606,6 +603,7 @@ async fn search_scopes_descendants_before_pagination_and_binds_cursors_to_the_fo
         (query.to_owned(), nested_cursor),
         (format!("{query}&folder_id={sibling}"), nested_cursor),
         (scoped.clone(), root_cursor),
+        (format!("{query}&folder_id={ROOT}"), root_cursor),
     ] {
         let (status, body) = fixture.search(&format!("{path}&cursor={cursor}")).await;
         assert_eq!(status, 400);
@@ -614,13 +612,6 @@ async fn search_scopes_descendants_before_pagination_and_binds_cursors_to_the_fo
             "invalid_cursor"
         );
     }
-    assert_eq!(
-        fixture
-            .search(&format!("{query}&folder_id={ROOT}&cursor={root_cursor}"))
-            .await
-            .0,
-        200
-    );
     for invalid in ["bogus", file, &hidden, &hidden_child, &foreign] {
         let (status, body) = fixture
             .search(&format!("{query}&folder_id={invalid}"))
@@ -982,8 +973,8 @@ async fn raw_http_rejects_tampered_oversized_and_cross_actor_cursors() {
     let (status, _) = fixture.list(&format!("?limit=2&cursor={oversized}")).await;
     assert_eq!(status, 400, "oversized cursor is rejected before decode");
     let (status, body) = fixture
-        .list_as(
-            &format!("?folder_id={OTHER_ROOT}&limit=2&cursor={cursor}"),
+        .get_as(
+            &format!("/folders/{OTHER_ROOT}/children?limit=2&cursor={cursor}"),
             OTHER_SESSION,
             OTHER_SECRET,
         )
@@ -1005,7 +996,9 @@ async fn raw_invalid_utf8_name_body_is_rejected() {
     let mut body = br#"{"name":"bad"}"#.to_vec();
     let at = body.iter().position(|b| *b == b'd').unwrap();
     body[at] = 0xff;
-    let (status, _) = fixture.request_bytes("/folders/children", "", &body).await;
+    let (status, _) = fixture
+        .request_bytes(&format!("/folders/{ROOT}/children"), "", &body)
+        .await;
     assert_eq!(
         status, 400,
         "invalid UTF-8 JSON must not be accepted or trimmed"
@@ -1024,9 +1017,9 @@ async fn stale_cursor_and_barrier_ordered_listing_are_deterministic() {
         .to_owned();
     let create = fixture
         .request_bytes(
-            "/folders/children",
+            &format!("/folders/{ROOT}/children"),
             "",
-            format!(r#"{{"parent_id":"{ROOT}","name":"new"}}"#).as_bytes(),
+            r#"{"name":"new"}"#.as_bytes(),
         )
         .await;
     assert_eq!(create.0, 201);
@@ -1570,7 +1563,7 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
             .as_ref()
             .unwrap()
             .transact(move |tx| {
-                let folder = namespace::root_entry(tx, OWNER).unwrap();
+                let generation = namespace::folder_path(tx, OWNER, ROOT).unwrap()[0].generation;
                 let id = format!(
                     "{:032x}",
                     match sort {
@@ -1582,8 +1575,8 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
                 );
                 sized_file_in(tx, &id, &a_id, 1);
                 assert_eq!(
-                    namespace::root_entry(tx, OWNER).unwrap().generation,
-                    folder.generation
+                    namespace::folder_path(tx, OWNER, ROOT).unwrap()[0].generation,
+                    generation
                 );
                 Ok(())
             })
@@ -1889,7 +1882,7 @@ async fn folder_paths_require_owned_active_ancestry_and_return_root_first() {
             .iter()
             .map(|item| item["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["", "Parent", "Nested"]
+        ["Files", "Parent", "Nested"]
     );
     assert_eq!(items[1]["etag"], format!("\"{}:2\"", parent.id));
     assert_eq!(
@@ -2292,9 +2285,14 @@ async fn folder_recovery_measures_1000_entry_tree_and_invalidates_descendant_cur
         })
         .await
         .unwrap();
-    let (_, page) = fixture
-        .list(&format!("?folder_id={}&limit=1", branch.id))
+    let (status, page) = fixture
+        .get_as(
+            &format!("/folders/{}/children?limit=1", branch.id),
+            SESSION,
+            SECRET,
+        )
         .await;
+    assert_eq!(status, 200);
     let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
     let cursor = page["next_cursor"].as_str().unwrap();
     let (_, root) = fixture.list("").await;
@@ -2312,7 +2310,10 @@ async fn folder_recovery_measures_1000_entry_tree_and_invalidates_descendant_cur
     let api_trash = start.elapsed();
     assert_eq!(status, 204);
     assert_eq!(
-        fixture.list(&format!("?folder_id={}", branch.id)).await.0,
+        fixture
+            .get_as(&format!("/folders/{}/children", branch.id), SESSION, SECRET)
+            .await
+            .0,
         404
     );
     let (status, trash) = fixture.get_as("/trash", SESSION, SECRET).await;
@@ -2335,7 +2336,11 @@ async fn folder_recovery_measures_1000_entry_tree_and_invalidates_descendant_cur
     assert_eq!(status, 204);
     assert_eq!(
         fixture
-            .list(&format!("?folder_id={}&limit=1&cursor={cursor}", branch.id))
+            .get_as(
+                &format!("/folders/{}/children?limit=1&cursor={cursor}", branch.id),
+                SESSION,
+                SECRET
+            )
             .await
             .0,
         409
