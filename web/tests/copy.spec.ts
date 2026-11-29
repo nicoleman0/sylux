@@ -137,7 +137,7 @@ test('lost response stays reachable and retries exactly the saved ticket across 
   await expect(page.getByRole('status').filter({ hasText: 'Copied to Destination' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(recovery).toBeVisible();
-  await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(recovery).toBeVisible();
   await page.reload();
   await signIn(page, 'other');
@@ -157,7 +157,7 @@ test('lost response stays reachable and retries exactly the saved ticket across 
 
 test('browser navigation during preparation preserves the copy and does not revive completed feedback', async ({ page }) => {
   const backend = await fixture(page);
-  const menu = page.getByRole('navigation', { name: 'Files', exact: true });
+  const menu = page.getByRole('navigation', { name: 'Storage', exact: true });
   await menu.getByRole('button', { name: 'Trash', exact: true }).click();
   await menu.getByRole('button', { name: 'Files', exact: true }).click();
   const dialog = await chooser(page);

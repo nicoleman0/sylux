@@ -110,7 +110,7 @@ pub fn find_sorted(
     sort: ResultSort,
 ) -> Result<SearchResults, NamespaceError> {
     let folder_id = match folder_id {
-        Some(id) if id == namespace::root_entry(db, owner)?.id => None,
+        Some(id) if namespace::legacy_root(db, owner)?.is_some_and(|root| root.id == id) => None,
         scope => scope,
     };
     let mut ancestors = Vec::new();
@@ -328,7 +328,7 @@ fn collect_results<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::names::EntryName, persistence::schema::MIGRATION_0001_S1};
+    use crate::{domain::names::EntryName, persistence::schema};
 
     const OWNER: &str = "00000000000000000000000000000001";
     const ROOT: &str = "00000000000000000000000000000002";
@@ -338,14 +338,20 @@ mod tests {
     fn database() -> Connection {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-        db.execute_batch(MIGRATION_0001_S1).unwrap();
-        crate::persistence::schema::migrate_v1(&db, None).unwrap();
-        crate::persistence::schema::migrate_v2(&db, None).unwrap();
-        crate::persistence::schema::migrate_v3(&db, None).unwrap();
+        db.execute_batch(schema::MIGRATION_0001_S1).unwrap();
+        schema::migrate_v1(&db, None).unwrap();
+        schema::migrate_v2(&db, None).unwrap();
+        schema::migrate_v3(&db, None).unwrap();
+        schema::migrate_v4(&db, None).unwrap();
+        schema::migrate_direct_grants(&db, None).unwrap();
+        schema::migrate_library_publication(&db, None).unwrap();
+        schema::migrate_external_identity(&db, None).unwrap();
+        schema::migrate_folder_links(&db, None).unwrap();
         for (owner, root) in [(OWNER, ROOT), (OTHER, OTHER_ROOT)] {
             db.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,?1,'user',1,0)", [owner]).unwrap();
             db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','',x'',1)", params![root,owner]).unwrap();
         }
+        schema::migrate_legacy_default_library(&db, None).unwrap();
         db
     }
 
@@ -393,6 +399,14 @@ mod tests {
         .unwrap();
         assert_eq!(named.hits.len(), 1);
         assert_eq!(named.hits[0].location.last().unwrap().id, projects);
+
+        let tx = db.transaction().unwrap();
+        let legacy = namespace::root_entry(&tx, OWNER).unwrap();
+        namespace::rename(&tx, OWNER, ROOT, "Pictures", &legacy.etag).unwrap();
+        tx.commit().unwrap();
+        let found = find_sorted(&db, OWNER, Some(ROOT), "Match", ResultSort::LocationAsc).unwrap();
+        assert_eq!(found.hits.len(), 3);
+        assert!(found.hits.iter().any(|hit| hit.location[0].id == studio.id));
     }
 
     #[test]

@@ -671,7 +671,7 @@ async fn setup_response_loss_restart_keeps_single_protected_administrator() {
     let report = app.restart_and_reconcile().await;
     assert!(report.ready);
     let (accounts, roots, consumed): (i64,i64,i64) = app.db.as_ref().unwrap().lock().unwrap().query_row("SELECT (SELECT count(*) FROM account),(SELECT count(*) FROM entry WHERE parent_id IS NULL),setup_consumed FROM installation WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!((accounts, roots, consumed), (1, 1, 1));
+    assert_eq!((accounts, roots, consumed), (1, 0, 1));
     app.close().await;
 }
 

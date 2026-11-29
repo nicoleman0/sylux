@@ -18,6 +18,7 @@ pub struct SeededBrowserAccount {
     pub folder: String,
     pub nested: String,
     pub file: String,
+    pub library_id: String,
     pub folder_id: String,
     pub nested_id: String,
     pub file_id: String,
@@ -86,10 +87,16 @@ pub async fn seed_browser_account(
     let csrf_token = string_field(&login.json()?, "csrf_token", "session CSRF token")?;
 
     let root_response = client
-        .request("GET", "/folders/children", Some(&cookie), &[], Vec::new())
+        .request(
+            "POST",
+            "/libraries",
+            Some(&cookie),
+            &mutation_headers(origin, &csrf_token),
+            json_body(&json!({"name": "Files"}))?,
+        )
         .await?;
-    root_response.require_status(200, "root listing")?;
-    let root_id = string_field(&root_response.json()?["root"], "id", "root entry id")?;
+    root_response.require_status(201, "create fixture library")?;
+    let root_id = string_field(&root_response.json()?, "id", "fixture library ID")?;
 
     let folder_response = client
         .request(
@@ -208,7 +215,13 @@ pub async fn seed_browser_account(
     // Prove the acknowledged account is listable through the same real routes
     // before exposing any fixture details to Playwright.
     let root_list = client
-        .request("GET", "/folders/children", Some(&cookie), &[], Vec::new())
+        .request(
+            "GET",
+            &format!("/folders/{root_id}/children"),
+            Some(&cookie),
+            &[],
+            Vec::new(),
+        )
         .await?;
     root_list.require_status(200, "verify seeded root listing")?;
     if !contains_entry(&root_list.json()?, &folder_id, BROWSER_FOLDER) {
@@ -237,6 +250,7 @@ pub async fn seed_browser_account(
         folder: BROWSER_FOLDER.to_owned(),
         nested: BROWSER_NESTED_FOLDER.to_owned(),
         file: BROWSER_FILE.to_owned(),
+        library_id: root_id,
         folder_id,
         nested_id,
         file_id,

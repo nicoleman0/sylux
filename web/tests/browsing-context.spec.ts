@@ -8,15 +8,17 @@ test('saved folder URLs and browser history keep identically named folders in th
   await mockPrivateLibraries(page);
   await page.goto('/#libraries');
   await signInLibraryOwner(page);
-  const libraryNav = page.getByRole('button', { name: 'My libraries', exact: true });
+  const libraryNav = page.getByRole('button', { name: 'Libraries', exact: true });
   const filesNav = page.getByRole('button', { name: 'Files', exact: true });
   const location = page.locator('.workspace-location > span:last-child');
   const search = page.getByRole('searchbox', { name: 'Search files and folders' });
   await page.route('**/entries/search?**', route => route.fulfill({ json: { items: [], next_cursor: null, has_more: false } }));
   const expectLibraryLocation = async (name: string) => {
     await expect(location).toHaveText(name);
-    await expect(libraryNav).toHaveAttribute('data-active', 'true');
-    await expect(libraryNav).toHaveAttribute('aria-current', 'location');
+    await expect(libraryNav).not.toHaveAttribute('aria-current');
+    const selected = page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name, exact: true });
+    await expect(selected).toHaveAttribute('data-active', 'true');
+    await expect(selected).toHaveAttribute('aria-current', /^(page|location)$/);
     await expect(filesNav).not.toHaveAttribute('data-active', 'true');
     await expect(filesNav).not.toHaveAttribute('aria-current');
   };
@@ -218,11 +220,13 @@ for (const status of [400, 409] as const) {
   });
 }
 
-test('unavailable deep link gives safe Files recovery and foreign owner resets context', async ({ page }) => {
+test('unavailable deep link gives safe Libraries recovery and foreign owner resets context', async ({ page }) => {
   const fixture = await backend(page); fixture.missing();
   await page.goto('/#files/projects?q=private'); await signIn(page, 'owner', false);
-  await expect(page.getByText('This folder is unavailable. Open Files to continue.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+  await expect(page.getByText('This folder is unavailable. Open Libraries to continue.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Libraries', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+  await page.goto('/#files');
   await expect(page.getByRole('button', { name: 'Preview Match 0.txt', exact: true })).toBeVisible();
   await page.getByLabel('Search files and folders').fill('private');
   await expect.poll(() => page.evaluate(() => history.state?.sylux?.query)).toBe('private');
@@ -544,9 +548,9 @@ for (const action of ['Home', 'Files sidebar']) {
       await route.fulfill({ json: { items: [root, child] } });
     });
     if (action === 'Home') await page.getByRole('link', { name: 'Sylux', exact: true }).click();
-    else await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+    else await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
     await rootPending;
-    if (action === 'Home') await expect(page.getByRole('status')).toHaveText('Opening My libraries…');
+    if (action === 'Home') await expect(page.getByRole('status')).toHaveText('Opening Libraries…');
     else await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
     const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === destination);
     await page.goBack(); await pathPending;
@@ -593,7 +597,7 @@ test('saved sort choices reject invalid and foreign history state', () => {
 });
 
 for (const branding of [{ name: 'Sylux' }, { name: 'Workshop', logoUrl: '/instance/appearance/assets/' + 'a'.repeat(64) }]) {
-  test(`brand returns to My libraries with ${branding.name} branding`, async ({ page }) => {
+  test(`brand returns to Libraries with ${branding.name} branding`, async ({ page }) => {
     await mockPrivateLibraries(page, { ...branding, admin: true });
     await page.goto('/#libraries');
     await signInLibraryOwner(page);

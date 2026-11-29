@@ -112,12 +112,17 @@ pub async fn libraries(State(s): State<AuthState>, headers: HeaderMap) -> Respon
             };
             let items = namespace::libraries(&snapshot, &owner)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let default_id = namespace::legacy_root(&snapshot, &owner)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?
+                .map(|root| root.id);
             snapshot.commit()?;
-            Ok(Some(items))
+            Ok(Some((items, default_id)))
         })
         .await;
     match result {
-        Ok(Some(items)) => Json(serde_json::json!({ "items": items })).into_response(),
+        Ok(Some((items, default_id))) => {
+            Json(serde_json::json!({ "items": items, "default_id": default_id })).into_response()
+        }
         Ok(None) => error(StatusCode::UNAUTHORIZED, "unauthorized"),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     }

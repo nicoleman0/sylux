@@ -23,6 +23,7 @@ async function fixture(page: Page) {
         owner = route.request().postDataJSON().handle;
         return route.fulfill({ json: { account_id: owner, handle: owner, role: 'user', csrf_token: 'csrf' } });
       case '/auth/logout': return route.fulfill({ json: {} });
+      case '/libraries': return route.fulfill({ json: { items: [root], default_id: root.id } });
       case '/folders/children': return route.fulfill({ json: { root, ...list([projects]) } });
       case '/folders/root/children': return route.fulfill({ json: list([projects, entry('notes', `${owner}-notes.txt`)]) });
       case '/folders/projects/path': return route.fulfill({ json: { items: [root, projects] } });

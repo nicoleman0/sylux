@@ -79,7 +79,7 @@ test('keyboard-only sign-in exposes named fields and a visible focus indicator',
 
 test('folder, upload, rename, and logout controls have accessible names', { annotation: { type: 'harness_case', description: 'accessibility_control_names' } }, async () => {
   await signIn();
-  await expect(page.getByRole('navigation', { name: 'Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Storage', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByLabel('Folder name', { exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
@@ -196,5 +196,7 @@ test('created account can sign in through verified TLS', { annotation: { type: '
   await page.getByLabel('Account name').fill(handle);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New library', exact: true })).toBeEnabled();
 });

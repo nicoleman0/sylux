@@ -1033,7 +1033,7 @@ for (const boundary of ['files', 'back']) {
       if (holdFirst) { holdFirst = false; navigationStarted.resolve(); await navigation.promise; }
       await route.fallback();
     });
-    if (boundary === 'files') await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+    if (boundary === 'files') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
     else await page.goBack();
     await navigationStarted.promise;
     saving.resolve();

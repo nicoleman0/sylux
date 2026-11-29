@@ -125,6 +125,8 @@
   let sharedLocation = $state({ folder: '', file: undefined as string | undefined });
   let libraries = $state<Folder[]>([]);
   let librariesError = $state('');
+  let librariesRequest = 0;
+  let legacyRootKnown = false;
   let settingsTab = $state<'accounts' | 'instance' | 'appearance'>('accounts');
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let appearanceLoadError = $state('');
@@ -303,7 +305,7 @@
     const generation = sessionGeneration;
     const request = ++navigationRequest;
     const isCurrent = () => generation === sessionGeneration && request === navigationRequest;
-    const destination = location.destination === 'settings' && user.role !== 'administrator' ? 'files' : location.destination;
+    let destination = location.destination === 'settings' && user.role !== 'administrator' ? 'libraries' : location.destination;
     const isFiles = destination === 'files';
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const useShell = !presentedRoute || destination === 'account' || destination === 'settings';
@@ -360,24 +362,40 @@
     resetId = ''; resetPassword = ''; accountHandle = ''; clearCreateAccountSecrets(); currentPassword = ''; newPassword = ''; accountNotice = '';
     if (useShell) showDestination(destination);
     try {
-      if (isFiles) {
-        if (!folders[0] && !await refreshRoot(isCurrent, controller.signal)) return false;
-        if (!isCurrent()) return false;
-        const root = folders[0];
-        if (!path && location.folder && location.folder !== root.id) {
+      if (isFiles && !path) {
+        if (!legacyRootKnown) {
+          try {
+            if (!await loadLegacyRoot(isCurrent, controller.signal)) return false;
+          } catch (error) {
+            if (!(error instanceof HttpError) || error.status !== 404) throw error;
+            if (!isCurrent()) return false;
+            legacyRootKnown = true;
+          }
+        }
+        if (legacyRoot && (!location.folder || location.folder === legacyRoot.id)) path = [legacyRoot];
+        if (!path && !location.folder) destination = 'libraries';
+      }
+      if (!isCurrent()) return false;
+      if (destination !== 'libraries' && !presentedRoute) {
+        void refreshLibraries(() => generation === sessionGeneration).catch(() => {
+          // The overview retries and shows the list error.
+        });
+      }
+      if (destination === 'files') {
+        if (!path) {
           const result = await listing.path(location.folder, controller.signal);
           if (!isCurrent()) return false;
-          if (result.items[0]?.parent_id !== null || result.items.at(-1)?.id !== location.folder) throw new Error('Invalid folder path');
-          path = [result.items[0].id === root.id ? root : result.items[0], ...result.items.slice(1)];
+          const root = result.items[0];
+          if (root?.parent_id !== null || result.items.at(-1)?.id !== location.folder) throw new Error('Invalid folder path');
+          path = [{ ...root, name: root.name || 'Files' }, ...result.items.slice(1)];
         }
-        path ??= [root];
         readablePath = path;
         if (routeFeedback) showSlowFilesShell();
         const folder = path.at(-1)!;
         const query = location.query;
         const resultSort = location.searchSort ?? 'name_asc';
         const read = (cursor: string | null) => query
-          ? listing.search(query, folder.id === root.id ? null : folder.id, cursor, controller.signal, resultSort)
+          ? listing.search(query, folder.id === legacyRoot?.id ? null : folder.id, cursor, controller.signal, resultSort)
           : listing.children(folder.id, cursor, location.sort, controller.signal);
         let cursors = context?.cursors ?? [null];
         let page = context?.page ?? 0;
@@ -422,9 +440,7 @@
         clearSearch();
         librariesError = '';
         try {
-          const result = await listing.libraries(controller.signal);
-          if (!isCurrent()) return false;
-          libraries = result.items;
+          if (!await refreshLibraries(isCurrent, controller.signal)) return false;
         } catch {
           if (!isCurrent()) return false;
           libraries = [];
@@ -456,10 +472,10 @@
       clearSearch();
       entries = []; entriesFolderId = ''; hasMore = false; nextCursor = null; pageIndex = 0;
       if (path?.length) { folderPath = path; currentFolder = path.at(-1)!; }
-      else { folderPath = [folders[0] ?? emptyRoot]; currentFolder = folderPath[0]; }
+      else { folderPath = [legacyRoot ?? emptyRoot]; currentFolder = folderPath[0]; }
       restorationFailed = true;
       restorationUnavailable = error instanceof HttpError && error.status === 404;
-      listingError = restorationUnavailable ? 'This folder is unavailable. Open Files to continue.' : 'Could not load this folder. Check your connection and try again.';
+      listingError = restorationUnavailable ? 'This folder is unavailable. Open Libraries to continue.' : 'Could not load this folder. Check your connection and try again.';
     } finally {
       if (isCurrent()) {
         folderSort = location.sort; searchSort = location.searchSort ?? 'name_asc';
@@ -507,10 +523,22 @@
   async function createLibrary(name: string): Promise<Folder> {
     const generation = sessionGeneration;
     const created = await listing.createLibrary(name);
-    if (generation === sessionGeneration && librariesView && !libraries.some((folder) => folder.id === created.id)) {
+    if (generation === sessionGeneration && !libraries.some((folder) => folder.id === created.id)) {
       libraries = [...libraries, created];
     }
     return created;
+  }
+
+  async function renameLibrary(folder: Folder, name: string): Promise<Folder> {
+    const generation = sessionGeneration;
+    const renamed = await listing.renameLibrary(folder, name);
+    if (generation === sessionGeneration) {
+      libraries = libraries.map((item) => item.id === renamed.id ? renamed : item);
+      if (legacyRoot?.id === renamed.id) legacyRoot = renamed;
+      folderPath = folderPath.map((part) => part.id === renamed.id ? renamed : part);
+      if (currentFolder.id === renamed.id) currentFolder = renamed;
+    }
+    return renamed;
   }
 
   function formatSize(bytes: number): string {
@@ -556,7 +584,7 @@
   let setupAuthorization = $state('');
   const emptyRoot: Folder = { id: '', parent_id: null, name: 'Files', kind: 'folder', etag: '"g1"' };
   let currentFolder = $state<Folder>(emptyRoot);
-  let folders = $state<Folder[]>([]);
+  let legacyRoot = $state<Folder | undefined>();
   let entries = $state<Entry[]>([]);
   let entriesFolderId = $state('');
   let selectedIds = $state<string[]>([]);
@@ -772,9 +800,8 @@
   let trashRequest = 0;
   let showTrash = $state(false);
   const filesView = $derived(!showTrash && !accountView && !settingsView && !librariesView && !sharedView);
-  const namedLibrary = $derived(folderPath[0]?.id && folderPath[0].id !== folders[0]?.id ? folderPath[0] : undefined);
-  const librariesCurrent = $derived(librariesView ? 'page' : filesView && namedLibrary ? 'location' : undefined);
-  const filesCurrent = $derived(filesView && !namedLibrary);
+  const activeLibrary = $derived(filesView && !restorationFailed ? folderPath[0] : undefined);
+  const sidebarLibraries = $derived(libraries.length ? libraries : legacyRoot ? [legacyRoot] : []);
   let trashError = $state('');
   let trashBusy = $state(false);
   const resultSortBlocked = $derived(bulkBusy || bulkNeedsRefresh || restorationPending || trashBusy);
@@ -1119,16 +1146,34 @@
     void tick().then(() => document.getElementById('handle')?.focus());
   }
 
-  async function refreshRoot(isCurrent: () => boolean = () => true, signal?: AbortSignal): Promise<boolean> {
+  async function refreshLibraries(isCurrent: () => boolean, signal?: AbortSignal): Promise<boolean> {
+    const request = ++librariesRequest;
+    const { items, default_id } = await listing.libraries(signal);
+    if (!isCurrent() || request !== librariesRequest) return false;
+    libraries = items;
+    if (default_id !== undefined) {
+      legacyRootKnown = true;
+      legacyRoot = items.find((folder) => folder.id === default_id);
+    }
+    for (const folder of items) knownParents.set(folder.id, null);
+    return true;
+  }
+
+  function refreshRoot(): Promise<boolean> {
+    return legacyRoot ? loadLegacyRoot() : Promise.resolve(true);
+  }
+
+  async function loadLegacyRoot(isCurrent: () => boolean = () => true, signal?: AbortSignal): Promise<boolean> {
     const generation = sessionGeneration;
     const listingData = await listing.roots(null, undefined, signal);
     if (generation !== sessionGeneration || !isCurrent()) return false;
-    const root = { ...listingData.root, name: 'Files' };
-    const descriptors = [root, ...listingData.items.filter((entry): entry is Folder => entry.kind === 'folder')];
-    folders = descriptors;
-    for (const folder of descriptors) knownParents.set(folder.id, folder.parent_id);
-    const current = descriptors.find((folder) => folder.id === currentFolder.id);
-    if (current) currentFolder = current;
+    const root = { ...listingData.root, name: listingData.root.name || 'Files' };
+    legacyRootKnown = true;
+    legacyRoot = root;
+    for (const folder of [root, ...listingData.items.filter((entry): entry is Folder => entry.kind === 'folder')]) {
+      knownParents.set(folder.id, folder.parent_id);
+      if (folder.id === currentFolder.id) currentFolder = folder;
+    }
     return true;
   }
 
@@ -1145,8 +1190,8 @@
     listingError = '';
     try {
       if (!folderId) {
-        if (!await refreshRoot(() => requestId === listingRequest) || requestId !== listingRequest) return false;
-        currentFolder = folders[0]; folderPath = [currentFolder]; folderId = currentFolder.id;
+        if (!await loadLegacyRoot(() => requestId === listingRequest) || requestId !== listingRequest || !legacyRoot) return false;
+        currentFolder = legacyRoot; folderPath = [currentFolder]; folderId = currentFolder.id;
       }
       const page = await listing.children(folderId, null, sort);
       if (generation !== sessionGeneration || currentFolder.id !== folderId || requestId !== listingRequest) return false;
@@ -1307,7 +1352,7 @@
     onRequest?.(request);
     const generation = sessionGeneration;
     const query = searchQuery;
-    const folderId = currentFolder.id === folders[0]?.id ? null : currentFolder.id;
+    const folderId = currentFolder.id === legacyRoot?.id ? null : currentFolder.id;
     clearSelection();
     searchLoading = true; searchError = '';
     try {
@@ -1718,8 +1763,8 @@
     transferName = ''; progress = 0; transferPhase = ''; transferBusy = false; uploadCancelable = false;
     uploadId = ''; unresolvedUploadId = ''; unresolvedUploadName = ''; unresolvedCancel = false; cancelPending = false; notice = '';
     folderSort = 'name_asc'; searchSort = 'name_asc'; trashSort = 'name_asc'; accountSort = 'name_asc';
-    listingRequest++; currentFolder = emptyRoot; folders = []; entries = []; folderPath = [emptyRoot];
-    librariesView = false; libraries = []; librariesError = '';
+    listingRequest++; currentFolder = emptyRoot; legacyRoot = undefined; entries = []; folderPath = [emptyRoot];
+    librariesView = false; libraries = []; legacyRootKnown = false; librariesError = '';
     pageCursors = [null]; pageIndex = 0; nextCursor = null; hasMore = false; loading = false; listingError = '';
     folderName = ''; folderBusy = false; createOpen = false; folderError = ''; previewEntry = null; previewTrigger = null;
     draggedEntry = null; dropTarget = ''; dropPending = null; dropError = ''; moveNeedsRefresh = false; knownParents.clear();
@@ -3276,11 +3321,23 @@
     <Sidebar.Provider>
       <AppSidebar {instanceName} logoUrl={appearance.logoUrl} onhome={home}>
         {#snippet navigation(close)}
-          <nav aria-label="Files"><Sidebar.Menu>
-          <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="My libraries" aria-label="My libraries" aria-busy={routeName === 'libraries'} isActive={!!librariesCurrent} aria-current={librariesCurrent} onclick={() => { close(); void navigate('libraries'); }}><LibraryIcon /><span>My libraries</span></Sidebar.MenuButton></Sidebar.MenuItem>
+          <nav aria-label="Storage"><Sidebar.Menu>
+          <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Libraries" aria-label="Libraries" aria-busy={routeName === 'libraries'} isActive={librariesView} aria-current={librariesView ? 'page' : undefined} onclick={() => { close(); void navigate('libraries'); }}><LibraryIcon /><span>Libraries</span></Sidebar.MenuButton></Sidebar.MenuItem>
+          {#each sidebarLibraries as folder (folder.id)}
+            <Sidebar.MenuItem>
+              <Sidebar.MenuButton class="min-h-11 pl-5 md:min-h-8" tooltipContent={folder.name} aria-label={folder.name}
+                aria-busy={routeName === 'files' && pendingRoute !== null && parseLocation(pendingRoute).folder === folder.id}
+                isActive={activeLibrary?.id === folder.id}
+                aria-current={activeLibrary?.id === folder.id ? (currentFolder.id === folder.id ? 'page' : 'location') : undefined}
+                data-drop-target={folder.id} data-drop-active={dropTarget === folder.id}
+                ondragover={(event) => dragOver(event, folder)} ondragleave={(event) => dragLeave(event, folder)} ondrop={(event) => dropEntry(event, folder)}
+                onclick={() => { close(); void navigate('files', [folder]); }}>
+                <FolderIcon /><span>{folder.name}</span>
+              </Sidebar.MenuButton>
+            </Sidebar.MenuItem>
+          {/each}
           <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Shared with me" aria-label="Shared with me" isActive={sharedView === 'shared'} aria-current={sharedView === 'shared' ? 'page' : undefined} onclick={() => { close(); void navigate('shared'); }}><FolderOpenIcon /><span>Shared with me</span></Sidebar.MenuButton></Sidebar.MenuItem>
           <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Shared with all" aria-label="Shared with all" isActive={sharedView === 'published'} aria-current={sharedView === 'published' ? 'page' : undefined} onclick={() => { close(); void navigate('published'); }}><UsersRoundIcon /><span>Shared with all</span></Sidebar.MenuButton></Sidebar.MenuItem>
-          <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Files" aria-label="Files" aria-busy={routeName === 'files'} isActive={filesCurrent} aria-current={filesCurrent ? 'page' : undefined} data-drop-target={folders[0]?.id} data-drop-active={dropTarget === folders[0]?.id} ondragover={(event) => folders[0] && dragOver(event, folders[0])} ondragleave={(event) => folders[0] && dragLeave(event, folders[0])} ondrop={(event) => folders[0] && dropEntry(event, folders[0])} onclick={() => { close(); void navigate('files', folders[0] ? [folders[0]] : undefined); }}><FolderIcon /><span>Files</span></Sidebar.MenuButton></Sidebar.MenuItem>
           <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Trash" aria-label="Trash" aria-busy={routeName === 'trash'} isActive={showTrash} aria-current={showTrash ? 'page' : undefined} onclick={() => { close(); void openTrash(); }}><TrashIcon /><span>Trash</span></Sidebar.MenuButton></Sidebar.MenuItem>
 
           </Sidebar.Menu></nav>
@@ -3300,7 +3357,7 @@
       </AppSidebar>
       <Sidebar.Inset class="min-w-0">
         <header class="app-header workspace-header">
-          <div class="workspace-location"><Sidebar.Trigger /><span class="header-divider shrink-0"></span><span class="truncate" title={filesView ? namedLibrary?.name : undefined}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'My libraries' : sharedView ? sharingTitle(sharedView) : (namedLibrary?.name ?? 'Files')}</span></div>
+          <div class="workspace-location"><Sidebar.Trigger /><span class="header-divider shrink-0"></span><span class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span></div>
           <div class="header-actions">
             <HeaderIconButton label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} pressed={darkMode} onclick={toggleTheme}>{#if darkMode}<SunIcon />{:else}<MoonIcon />{/if}</HeaderIconButton>
             <HeaderIconButton label="Log out" disabled={loggingOut} onclick={signOut}><LogOutIcon /></HeaderIconButton>
@@ -3436,7 +3493,7 @@
         {/each}
         {#if routeFeedback}
           <p id="route-status" class="workspace-feedback" role="status" tabindex="-1">
-            {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Loading storage use…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening My libraries…' : 'Opening files…'}
+            {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Loading storage use…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening Libraries…' : 'Opening files…'}
           </p>
         {/if}
         {#if accountView}
@@ -3497,7 +3554,7 @@
           <section class="libraries-content grid gap-4" aria-labelledby="libraries-title" inert={retainingRoute} aria-busy={restorationPending}>
             <LibraryHome items={libraries} {publicFolderIds} pending={restorationPending} error={librariesError}
               onopen={(folder) => void navigate('files', [folder])}
-              onretry={() => void navigate('libraries')} oncreate={createLibrary}
+              onretry={() => void navigate('libraries')} oncreate={createLibrary} onrename={renameLibrary}
               onshare={(folder, trigger) => directShare = { folder, trigger }}
               onpubliclink={(folder, trigger) => share = { entry: folder, trigger }} />
             {@render publicLinksStatus()}
@@ -3563,7 +3620,7 @@
               {/if}
             </div>
             <div class="search-toolbar">
-              <div class="search-controls"><Input id="file-search" aria-label="Search files and folders" disabled={bulkBusy || (restorationPending && !searchDuringRoute) || restorationFailed} type="search" placeholder={folderPath.length > 1 ? 'Search this folder by name' : namedLibrary ? 'Search this library by name' : 'Search all libraries by name'} maxlength={255} bind:value={searchInput} oninput={(event) => { searchInput = event.currentTarget.value; searchChanged(); }} onkeydown={searchKeydown}
+              <div class="search-controls"><Input id="file-search" aria-label="Search files and folders" disabled={bulkBusy || (restorationPending && !searchDuringRoute) || restorationFailed} type="search" placeholder={folderPath.length > 1 ? 'Search this folder by name' : currentFolder.id === legacyRoot?.id ? 'Search all libraries by name' : 'Search this library by name'} maxlength={255} bind:value={searchInput} oninput={(event) => { searchInput = event.currentTarget.value; searchChanged(); }} onkeydown={searchKeydown}
                   oncompositionstart={searchCompositionStarted} oncompositionend={(event) => { searchComposing = false; searchInput = event.currentTarget.value; searchChanged(); }} />
                 {#if searchQuery}<Button variant="outline" type="button" disabled={bulkBusy || restorationPending || restorationFailed} onclick={clearSearchFromButton}>Clear search</Button>{/if}
               </div>
@@ -3621,7 +3678,7 @@
               </div>
             {/if}
             {#if selectedEntries.length}<div role="row"><div role="cell" aria-colspan="5">{@render selectionToolbar()}</div></div>{/if}
-            {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('files', folders[0] ? [folders[0]] : undefined)}>Open Files</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={currentFolderRetryBusy || (restorationPending && !restorationFailed)} class="mt-2" onclick={retryFolder} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
+            {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={currentFolderRetryBusy || (restorationPending && !restorationFailed)} class="mt-2" onclick={retryFolder} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
             {:else if restorationPending && (!presentedRoute || searchDuringRoute)}{@render routePlaceholder()}
             {:else if loading && !restorationPending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
             {:else if entries.length === 0}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong><p class="text-muted-foreground text-sm">Upload a file or create a folder.</p></div>

@@ -41,6 +41,14 @@ async function signIn(tab = page): Promise<void> {
   await expect(tab.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 }
 
+async function createOwnedLibrary(name: string): Promise<void> {
+  await page.getByRole('button', { name: 'New library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'New library', exact: true });
+  await dialog.getByLabel('Library name').fill(name);
+  await dialog.getByRole('button', { name: 'Create library', exact: true }).press('Enter');
+  await expect(dialog).toBeHidden();
+}
+
 function markListingProgress(marker: string): void {
   test.info().annotations.push({ type: 's1_listing_progress', description: marker });
 }
@@ -104,14 +112,14 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     await page.getByLabel('Password', { exact: true }).fill(memberPassword);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   }
-  const myLibraries = page.getByRole('button', { name: 'My libraries', exact: true });
+  const myLibraries = page.getByRole('button', { name: 'Libraries', exact: true });
   const files = (filename: string) => page.getByRole('button', { name: `Preview ${filename}`, exact: true });
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await signInMember();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
-  await myLibraries.click();
-  const libraries = page.getByRole('list', { name: 'My libraries' });
-  await expect(libraries.getByRole('link')).toHaveText(['Files']);
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  const libraries = page.getByRole('list', { name: 'Libraries' });
+  await expect(libraries.getByRole('link')).toHaveCount(0);
   const bookmarks: string[] = [];
   for (const [name, filename] of [['Field work', 'survey.txt'], ['Studio', 'sketch.txt']]) {
     await page.getByRole('button', { name: 'New library', exact: true }).press('Enter');
@@ -119,7 +127,8 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     await dialog.getByLabel('Library name').fill(name);
     await dialog.getByRole('button', { name: 'Create library' }).press('Enter');
     await expect(dialog).toBeHidden();
-    await libraries.getByRole('link', { name, exact: true }).press('Enter');
+    await expect(libraries.getByRole('link')).toHaveCount(bookmarks.length + 1);
+    await page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name, exact: true }).press('Enter');
     await expect(page.getByRole('heading', { name, exact: true })).toBeFocused();
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
     await page.getByLabel('Folder name', { exact: true }).fill('Projects');
@@ -130,7 +139,7 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     bookmarks.push(page.url());
     await myLibraries.click();
   }
-  await expect(libraries.getByRole('link')).toHaveText(['Files', 'Field work', 'Studio']);
+  await expect(libraries.getByRole('link')).toHaveText(['Field work', 'Studio']);
   expect(bookmarks[0]).not.toBe(bookmarks[1]);
   for (const [index, filename] of ['survey.txt', 'sketch.txt'].entries()) {
     await page.goto(bookmarks[index]);
@@ -143,8 +152,9 @@ test('private libraries keep same-name folders and saved routes separate', { ann
 
   const workspaceLocation = page.locator('.workspace-location > span:last-child');
   await expect(workspaceLocation).toHaveText('Studio');
-  await expect(myLibraries).toHaveAttribute('aria-current', 'location');
-  await expect(page.getByRole('button', { name: 'Files', exact: true })).not.toHaveAttribute('aria-current');
+  await expect(myLibraries).not.toHaveAttribute('aria-current');
+  await expect(page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Studio', exact: true })).toHaveAttribute('aria-current', 'location');
+  await expect(page.getByRole('button', { name: 'Files', exact: true })).toHaveCount(0);
   for (const [action, filename] of [['Copy', 'survey.txt'], ['Move', 'sketch.txt']]) {
     const [source, destination] = action === 'Copy' ? bookmarks : [...bookmarks].reverse();
     const [sourceLibrary, destinationLibrary] = action === 'Copy' ? ['Field work', 'Studio'] : ['Studio', 'Field work'];
@@ -175,6 +185,32 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     await preview.getByRole('button', { name: 'Close preview', exact: true }).click();
   }
 
+  await myLibraries.press('Enter');
+  const studioLink = libraries.getByRole('link', { name: 'Studio', exact: true });
+  const studioHref = await studioLink.getAttribute('href');
+  await page.getByRole('button', { name: 'Rename Studio', exact: true }).press('Enter');
+  const rename = page.getByRole('dialog', { name: 'Rename library' });
+  const input = rename.getByLabel('Library name');
+  await expect(input).toBeFocused();
+  await input.fill('bad/name');
+  await rename.getByRole('button', { name: 'Rename library', exact: true }).click();
+  await expect(rename.getByRole('alert')).toContainText('without slashes');
+  await input.fill('Studio archive');
+  await rename.getByRole('button', { name: 'Rename library', exact: true }).click();
+  await expect(rename).toBeHidden();
+  await expect(libraries.getByRole('link', { name: 'Studio archive' })).toHaveAttribute('href', studioHref!);
+  await expect(page.getByRole('button', { name: 'Rename Studio archive', exact: true })).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.getByRole('button', { name: 'Toggle Sidebar' }).press('Enter');
+  const storageNav = page.getByRole('navigation', { name: 'Storage' });
+  await storageNav.getByRole('button', { name: 'Studio archive', exact: true }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Studio archive', exact: true })).toBeFocused();
+  await expect(storageNav).toBeHidden();
+  await page.goto(bookmarks[1]);
+  await expect(files('survey.txt')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await signIn();
   await myLibraries.click();
@@ -190,7 +226,7 @@ test('private libraries keep same-name folders and saved routes separate', { ann
 
 test('desktop and narrow viewport keep folder browsing and upload controls usable', { annotation: { type: 'harness_case', description: 'storage_responsive_controls' } }, async () => {
   await signIn();
-  await expect(page.getByRole('navigation', { name: 'Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Storage', exact: true })).toBeVisible();
   await expect(page.getByLabel('Choose files to upload')).toBeAttached();
   await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Log out', exact: true })).toBeVisible();
@@ -278,7 +314,7 @@ test('loading, empty, and recoverable listing error are distinguishable', { anno
   await page.getByRole('button', { name: 'Refresh folder' }).click();
   await staleRequestArrived;
   markListingProgress('stale-response-held');
-  await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   await expect(page.getByRole('button', { name: `Open ${fixtures.folder}`, exact: true })).toBeVisible();
   markListingProgress('root-open-under-race');
@@ -417,7 +453,7 @@ test('browsing remains available while a real upload body is delayed', { annotat
   await expect(report.getByRole('status').filter({ hasText: 'Uploaded to Files' })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
   await expect(report.locator('details')).toHaveCount(0);
-  await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('row', { name: `slow-upload-${phase}.bin`, exact: true })).toBeVisible();
 });
 
@@ -615,11 +651,10 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   await page.getByLabel('Password', { exact: true }).fill(sharingPassword);
   await button(page, 'Sign in').click();
 
-  await button(page, 'My libraries').click();
-  await button(page, 'New library').click();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
   const libraryName = `Archive ${phase}`;
-  await page.getByLabel('Library name').fill(libraryName);
-  await button(page, 'Create library').click();
+  await createOwnedLibrary(libraryName);
   await button(page, `Share ${libraryName}`).press('Enter');
 
   async function grant(name: string, keyboard: boolean) {
@@ -668,7 +703,10 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
 
   await page.emulateMedia({ colorScheme: 'light' });
   await grant(libraryName, true);
-  await button(page, 'Files').click();
+  const privateLibrary = `Private workspace ${phase}`;
+  await createOwnedLibrary(privateLibrary);
+  await button(page, privateLibrary).press('Enter');
+  await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   async function createFolder(name: string) {
     await button(page, 'New folder').click();
     await page.getByLabel('Folder name').fill(name);
@@ -815,7 +853,12 @@ test('owners publish and withdraw a library and readers follow its live contents
   await page.getByLabel('Account name').fill(owner);
   await page.getByLabel('Password', { exact: true }).fill(memberPassword);
   await button(page, 'Sign in').click();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  const privateLibrary = `Private workspace ${phase}`;
+  await createOwnedLibrary(privateLibrary);
+  await button(page, privateLibrary).press('Enter');
+  await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   await button(page, 'New folder').click();
   await page.getByLabel('Folder name').fill(privateName);
   await button(page, 'Create folder').press('Enter');
@@ -824,11 +867,8 @@ test('owners publish and withdraw a library and readers follow its live contents
   await expect(button(page, `Preview ${pdfName}`)).toBeVisible();
   const sourceUrl = page.url();
 
-  await button(page, 'My libraries').click();
-  await button(page, 'New library').click();
-  await page.getByLabel('Library name').fill(library);
-  await button(page, 'Create library').press('Enter');
-  await expect(page.getByRole('dialog', { name: 'New library' })).toBeHidden();
+  await button(page, 'Libraries').click();
+  await createOwnedLibrary(library);
   const ownerShare = button(page, `Share ${library}`);
   await ownerShare.press('Enter');
   const share = page.getByRole('dialog', { name: new RegExp(`^(Share|Publish|Withdraw publication of) ${library}`) });
@@ -845,7 +885,7 @@ test('owners publish and withdraw a library and readers follow its live contents
   await expect(share.getByRole('status')).toHaveText('Library published.');
   await share.getByRole('button', { name: 'Close', exact: true }).last().click();
   await expect(ownerShare).toBeFocused();
-  const ownerLibrary = page.getByRole('list', { name: 'My libraries', exact: true }).getByRole('link', { name: library, exact: true });
+  const ownerLibrary = page.getByRole('list', { name: 'Libraries', exact: true }).getByRole('link', { name: library, exact: true });
   await ownerLibrary.press('Enter');
   await expect(page.getByRole('heading', { name: library })).toBeVisible();
   const destinationUrl = page.url();
@@ -937,7 +977,7 @@ test('owners publish and withdraw a library and readers follow its live contents
     await button(tab, 'Refresh shared files').press('Enter');
     await expect(preview.locator('.page[data-page-number="1"] canvas').first()).toBeVisible({ timeout: 15_000 });
 
-    await button(page, 'My libraries').press('Enter');
+    await button(page, 'Libraries').press('Enter');
     await ownerShare.press('Enter');
     await button(page, 'Withdraw publication…').press('Enter');
     await expect(share.getByText('Any separate direct shares', { exact: false })).toBeVisible();
@@ -1132,7 +1172,7 @@ test('public folder link browses live content in a signed-out TLS context', {
   await openFolder(nested);
   await chooseUpload({ name: filename, mimeType: 'text/plain', buffer: original });
   await expect(button(page, `Preview ${filename}`)).toBeVisible();
-  await button(page.getByRole('navigation', { name: 'Files' }), 'Files').click();
+  await button(page.getByRole('navigation', { name: 'Storage' }), 'Files').click();
   await options(folder, 'Public link');
   const dialog = page.getByRole('dialog', { name: `Share ${folder}` });
   await expect(dialog).toContainText('They can see files added, restored or replaced, including through WebDAV sync, until the link expires or you revoke it.');
@@ -1263,7 +1303,7 @@ test('public folder link browses live content in a signed-out TLS context', {
     await tab.reload();
     await download(addition, original);
 
-    await button(page.getByRole('navigation', { name: 'Files' }), 'Files').press('Enter');
+    await button(page.getByRole('navigation', { name: 'Storage' }), 'Files').press('Enter');
     await openFolder(folder);
     const active = button(page, `Public link active for ${folder}. Manage public links`);
     await active.press('Enter');
@@ -1394,7 +1434,7 @@ test('navigation keeps the draft and retry finishes the same staged edit', {
   await editor.getByRole('textbox').fill('# After\n');
   await editor.getByRole('textbox').press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Trash' }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Trash' }).click();
   await expect(page.getByRole('heading', { name: 'Trash', exact: true })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Files', exact: true, level: 1 })).toBeVisible();

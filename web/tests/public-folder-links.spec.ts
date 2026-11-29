@@ -96,7 +96,7 @@ for (const [width, colorScheme] of [[1280, 'light'], [360, 'dark']] as const) {
     await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeFocused();
     if (width === 360) await button('Toggle Sidebar').press('Enter');
     await page.getByRole('link', { name: 'Sylux', exact: true }).press('Enter');
-    await expect(page.getByRole('heading', { name: 'My libraries' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Libraries' })).toBeVisible();
     await expect(page.getByText('Public link active', { exact: true })).toHaveCount(0);
   });
 }
