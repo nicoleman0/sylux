@@ -8,14 +8,16 @@ use crate::domain::{
     authz::csrf_matches,
     coordinator::{AdmissionTicket, MutationCoordinator},
     dav_credentials::DavGrant,
+    direct_grants::{self, WriteBinding, WriteGrant, WriteTargets},
     names::EntryName,
+    namespace::NamespaceError,
     upload::{
         ActiveUpload, MAX_TEXT_EDIT_LENGTH, UploadAdmission, UploadStorage, VerifiedUploadTicket,
         WorkerError, admission_fingerprint, blob_id_from_staging, folder_etag,
         generation_from_etag, hex, is_editable_text, parse_digest, random_id, revision_etag,
         staging_name, validate_id,
     },
-    upload::{UPLOAD_SCOPE, issue_upload_ticket, verify_upload_ticket},
+    upload::{UPLOAD_SCOPE, issue_ticket, issue_upload_ticket, verify_upload_ticket},
 };
 use crate::persistence::payload::{PayloadError, PublishedPayload, StagingPayload};
 use axum::{
@@ -134,6 +136,7 @@ impl UploadCommitTestBarrier {
 #[serde(deny_unknown_fields)]
 pub struct TicketRequest {
     scope: String,
+    grant: Option<WriteGrant>,
     #[serde(flatten)]
     admission: UploadAdmission,
 }
@@ -229,14 +232,17 @@ fn require_upload_precondition(
 }
 
 fn check_parent(db: &Connection, ticket: &VerifiedUploadTicket) -> Result<(), Response> {
-    let path =
-        crate::domain::namespace::folder_path(db, &ticket.account_id, &ticket.admission.parent_id)
-            .map_err(|failure| match failure {
-                crate::domain::namespace::NamespaceError::NotFound => {
-                    error(StatusCode::NOT_FOUND, "parent_not_found")
-                }
-                _ => error(StatusCode::INTERNAL_SERVER_ERROR, "parent_lookup_failed"),
-            })?;
+    let path = crate::domain::namespace::folder_path(
+        db,
+        ticket.storage_owner(),
+        &ticket.admission.parent_id,
+    )
+    .map_err(|failure| match failure {
+        crate::domain::namespace::NamespaceError::NotFound => {
+            error(StatusCode::NOT_FOUND, "parent_not_found")
+        }
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "parent_lookup_failed"),
+    })?;
     let generation = path.last().expect("validated folder path").generation;
     let expected = generation_from_etag(&ticket.admission.parent_etag, &ticket.admission.parent_id)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "invalid_parent_etag"))?;
@@ -244,6 +250,86 @@ fn check_parent(db: &Connection, ticket: &VerifiedUploadTicket) -> Result<(), Re
         return Err(error(StatusCode::PRECONDITION_FAILED, "stale_parent_etag"));
     }
     Ok(())
+}
+
+fn upload_binding(
+    db: &Connection,
+    actor: &str,
+    grant: &WriteGrant,
+    admission: &UploadAdmission,
+) -> Result<WriteBinding, NamespaceError> {
+    let targets = match &admission.replacement {
+        Some(replacement) => WriteTargets::Move {
+            item: &replacement.entry_id,
+            destination: &admission.parent_id,
+        },
+        None => WriteTargets::Parent(&admission.parent_id),
+    };
+    direct_grants::resolve_write(db, actor, grant, targets)
+}
+
+fn scope_error(failure: NamespaceError) -> Response {
+    match failure {
+        NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
+        NamespaceError::SharingConfirmationRequired => {
+            error(StatusCode::CONFLICT, "owner_action_required")
+        }
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"),
+    }
+}
+
+fn live_binding(db: &Connection, ticket: &VerifiedUploadTicket) -> Result<(), NamespaceError> {
+    if let Some(expected) = &ticket.binding {
+        let actual = upload_binding(db, &ticket.account_id, &expected.grant, &ticket.admission)?;
+        if actual != *expected {
+            return Err(NamespaceError::NotFound);
+        }
+    }
+    Ok(())
+}
+
+fn admitted_binding(
+    db: &Connection,
+    ticket: &VerifiedUploadTicket,
+) -> rusqlite::Result<Result<(), NamespaceError>> {
+    let Some(binding) = &ticket.binding else {
+        return Ok(Ok(()));
+    };
+    let matches = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM direct_upload_binding
+         WHERE mutation_id=?1 AND grant_id=?2 AND permission_version=?3
+           AND owner_account_id=?4 AND root_id=?5 AND parent_id=?6 AND replacement_entry_id IS ?7)",
+        params![
+            ticket.mutation_id,
+            binding.grant.id,
+            binding.grant.version,
+            binding.owner,
+            binding.root,
+            ticket.admission.parent_id,
+            ticket
+                .admission
+                .replacement
+                .as_ref()
+                .map(|replacement| &replacement.entry_id),
+        ],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !matches {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    if ticket.expires_at <= now()
+        || recovery_epoch(db).map_err(|_| rusqlite::Error::InvalidQuery)? != ticket.recovery_epoch
+    {
+        return Ok(Err(NamespaceError::NotFound));
+    }
+    Ok(live_binding(db, ticket))
+}
+
+fn scope_lost(failure: &NamespaceError) -> bool {
+    matches!(
+        failure,
+        NamespaceError::NotFound | NamespaceError::SharingConfirmationRequired
+    )
 }
 
 fn check_destination(
@@ -394,13 +480,15 @@ impl WriteAccess {
         ticket: &VerifiedUploadTicket,
         name_key: &[u8],
     ) -> Result<(), Response> {
-        check_destination(db, &ticket.account_id, &ticket.admission, name_key).map_err(|response| {
-            if self.is_dav() && response.status() == StatusCode::CONFLICT {
-                StatusCode::PRECONDITION_FAILED.into_response()
-            } else {
-                response
-            }
-        })
+        check_destination(db, ticket.storage_owner(), &ticket.admission, name_key).map_err(
+            |response| {
+                if self.is_dav() && response.status() == StatusCode::CONFLICT {
+                    StatusCode::PRECONDITION_FAILED.into_response()
+                } else {
+                    response
+                }
+            },
+        )
     }
 
     fn check_dav_destination(
@@ -462,17 +550,40 @@ pub async fn mutation_ticket(
         Ok(authorized) => authorized,
         Err(response) => return response,
     };
-    let epoch = match state.workers.read(|db| Ok(recovery_epoch(db))).await {
-        Ok(Ok(epoch)) => epoch,
+    if request.grant.is_some() && request.admission.text_revision().is_some() {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    }
+    let actor = principal.account_id().to_owned();
+    let target = request.admission.clone();
+    let grant = request.grant;
+    let scope = state
+        .workers
+        .read(move |db| {
+            let snapshot = db.unchecked_transaction()?;
+            let scope = recovery_epoch(&snapshot).and_then(|epoch| {
+                let binding = grant
+                    .as_ref()
+                    .map(|grant| upload_binding(&snapshot, &actor, grant, &target))
+                    .transpose()
+                    .map_err(scope_error)?;
+                Ok((epoch, binding))
+            });
+            snapshot.commit()?;
+            Ok(scope)
+        })
+        .await;
+    let (epoch, binding) = match scope {
+        Ok(Ok(scope)) => scope,
         Ok(Err(response)) => return response,
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"),
     };
-    let issued = match issue_upload_ticket(
+    let issued = match issue_ticket(
         &storage,
         principal.account_id(),
         epoch,
         &request.admission,
         now(),
+        binding,
     ) {
         Ok(issued) => issued,
         Err("upload_too_large") => {
@@ -595,6 +706,11 @@ async fn admit_upload(
                 if stored_fingerprint.as_slice() != fingerprint.as_slice() || scope != UPLOAD_SCOPE {
                     return Ok(Err(error(StatusCode::CONFLICT, "admission_fingerprint_mismatch")));
                 }
+                if matches!(state.as_str(), "admitted" | "publishing")
+                    && let Err(failure) = admitted_binding(transaction, &ticket_for_insert)?
+                {
+                    return Ok(Err(scope_error(failure)));
+                }
                 let attempt: Option<String> = transaction.query_row(
                     "SELECT attempt_id FROM upload_attempt WHERE mutation_id=?1 ORDER BY attempt_no LIMIT 1",
                     [ticket_for_insert.mutation_id.as_str()], |row| row.get(0),
@@ -603,6 +719,9 @@ async fn admit_upload(
                     return Ok(Ok(Some((attempt_id, state))));
                 }
                 return Ok(Err(error(StatusCode::SERVICE_UNAVAILABLE, "upload_state_unavailable")));
+            }
+            if let Err(failure) = live_binding(transaction, &ticket_for_insert) {
+                return Ok(Err(scope_error(failure)));
             }
             if let Err(response) = access.check_parent(transaction, &ticket_for_insert) {
                 return Ok(Err(response));
@@ -618,6 +737,15 @@ async fn admit_upload(
                 "INSERT INTO upload_attempt(attempt_id,mutation_id,attempt_no,staging_path,writer_active,bytes_received) VALUES(?1,?2,1,?3,0,0)",
                 params![attempt_id_for_insert,ticket_for_insert.mutation_id,staging_name_for_insert],
             )?;
+            if let Some(binding) = &ticket_for_insert.binding {
+                transaction.execute(
+                    "INSERT INTO direct_upload_binding(mutation_id,grant_id,permission_version,owner_account_id,root_id,parent_id,replacement_entry_id)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![ticket_for_insert.mutation_id, binding.grant.id, binding.grant.version,
+                            binding.owner, binding.root, ticket_for_insert.admission.parent_id,
+                            ticket_for_insert.admission.replacement.as_ref().map(|replacement| &replacement.entry_id)],
+                )?;
+            }
             Ok(Ok(None))
         }).await;
     let (response_attempt_id, response_state, response_status) = match result {
@@ -683,50 +811,52 @@ enum WorkerOutcome {
     Failed(PayloadError),
 }
 
-fn run_worker(
+enum FullBody {
+    Prepared(StagingPayload),
+    Finished(WorkerOutcome),
+}
+
+fn receive_full_body(
     mut staging: StagingPayload,
     mut messages: mpsc::Receiver<WorkerMessage>,
     writer: Arc<ActiveUpload>,
     declared_length: u64,
     declared_digest: Option<[u8; 32]>,
-) -> WorkerOutcome {
+) -> Result<StagingPayload, WorkerOutcome> {
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     loop {
         if writer.is_cancelled() {
-            return WorkerOutcome::Canceled(None);
+            return Err(WorkerOutcome::Canceled(None));
         }
         match messages.blocking_recv() {
             Some(WorkerMessage::Data(bytes)) => {
                 let length = bytes.len() as u64;
                 if length > declared_length.saturating_sub(total) {
-                    return WorkerOutcome::Failed(PayloadError::LengthExceeded);
+                    return Err(WorkerOutcome::Failed(PayloadError::LengthExceeded));
                 }
                 if let Err(error) = staging.write_chunk(&bytes) {
-                    return WorkerOutcome::Failed(error);
+                    return Err(WorkerOutcome::Failed(error));
                 }
                 hasher.update(&bytes);
                 total += length;
             }
             Some(WorkerMessage::Finish) => break,
-            Some(WorkerMessage::Abort(error)) => return WorkerOutcome::Failed(error),
-            None => return WorkerOutcome::Failed(PayloadError::LengthMismatch),
+            Some(WorkerMessage::Abort(error)) => return Err(WorkerOutcome::Failed(error)),
+            None => return Err(WorkerOutcome::Failed(PayloadError::LengthMismatch)),
         }
     }
     if writer.is_cancelled() {
-        return WorkerOutcome::Canceled(None);
+        return Err(WorkerOutcome::Canceled(None));
     }
     if total != declared_length {
-        return WorkerOutcome::Failed(PayloadError::LengthMismatch);
+        return Err(WorkerOutcome::Failed(PayloadError::LengthMismatch));
     }
     let digest: [u8; 32] = hasher.finalize().into();
     if declared_digest.is_some_and(|expected| expected != digest) {
-        return WorkerOutcome::Failed(PayloadError::DigestMismatch);
+        return Err(WorkerOutcome::Failed(PayloadError::DigestMismatch));
     }
-    match staging.publish(digest) {
-        Ok(published) => WorkerOutcome::Published(published),
-        Err(error) => WorkerOutcome::Failed(error),
-    }
+    Ok(staging)
 }
 
 fn activate_attempt(
@@ -756,6 +886,12 @@ fn activate_attempt(
         ?;
     if state.as_deref() != Some("admitted") {
         return Ok(Err(error(StatusCode::CONFLICT, "upload_not_staging")));
+    }
+    if let Err(failure) = admitted_binding(transaction, ticket)? {
+        if scope_lost(&failure) {
+            reject_upload_attempt(transaction, ticket)?;
+        }
+        return Ok(Err(scope_error(failure)));
     }
     if let Err(response) = access.check_parent(transaction, ticket) {
         return Ok(Err(response));
@@ -869,6 +1005,12 @@ fn finish_attempt(
     access: &WriteAccess,
     coordinator: &MutationCoordinator,
 ) -> rusqlite::Result<Result<(), Response>> {
+    if let Err(failure) = admitted_binding(transaction, ticket)? {
+        if scope_lost(&failure) {
+            reject_finished_direct_attempt(transaction, ticket, attempt, outcome)?;
+        }
+        return Ok(Err(scope_error(failure)));
+    }
     let validation = access
         .revalidate(transaction, coordinator, now())
         .and_then(|()| {
@@ -879,8 +1021,10 @@ fn finish_attempt(
             Ok(())
         });
     if let Err(response) = validation {
-        if access.is_dav() {
-            reject_dav_attempt(transaction, ticket)?;
+        if ticket.binding.is_some() {
+            reject_finished_direct_attempt(transaction, ticket, attempt, outcome)?;
+        } else if access.is_dav() {
+            reject_upload_attempt(transaction, ticket)?;
             if let WorkerOutcome::Published(published) | WorkerOutcome::Canceled(Some(published)) =
                 outcome
             {
@@ -944,6 +1088,23 @@ fn finish_attempt(
     Ok(Ok(()))
 }
 
+fn reject_finished_direct_attempt(
+    tx: &rusqlite::Transaction<'_>,
+    ticket: &VerifiedUploadTicket,
+    attempt: &Attempt,
+    outcome: &WorkerOutcome,
+) -> rusqlite::Result<()> {
+    let published = match outcome {
+        WorkerOutcome::Published(payload) | WorkerOutcome::Canceled(Some(payload)) => Some(payload),
+        _ => None,
+    };
+    reject_upload_attempt(tx, ticket)?;
+    if let Some(published) = published {
+        record_canceled_publication(tx, &ticket.mutation_id, &attempt.attempt_id, published)?;
+    }
+    Ok(())
+}
+
 /// Record the length and digest of a payload published for an upload that was
 /// already rejected, so `CANCELED_PAYLOAD_RULE` can match it. Does nothing
 /// unless the mutation is rejected with no result and the attempt is canceled.
@@ -997,7 +1158,7 @@ async fn finish_attempt_owned(
                 let recovered = state
                     .workers
                     .transact(move |tx| {
-                        reject_dav_attempt(tx, &ticket)?;
+                        reject_upload_attempt(tx, &ticket)?;
                         record_canceled_publication(
                             tx,
                             &ticket.mutation_id,
@@ -1072,6 +1233,17 @@ pub async fn content(
         .is_some_and(|value| value != "application/octet-stream")
     {
         return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "octet_stream_required");
+    }
+    if ticket.binding.is_some() {
+        let owned = Arc::clone(&storage);
+        let Ok(task) = storage
+            .spawn_owned(async move { stage_upload(&state, owned, ticket, access, body).await })
+        else {
+            return ChunkFailure::Stopping.response();
+        };
+        return task
+            .await
+            .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "upload_worker_failed"));
     }
     stage_upload(&state, storage, ticket, access, body).await
 }
@@ -1168,31 +1340,37 @@ async fn stage_upload(
     let (sender, receiver) = mpsc::channel(2);
     let worker_writer = Arc::clone(&writer);
     let declared_length = ticket.admission.length;
+    let delegated = ticket.binding.is_some();
     let worker = tokio::task::spawn_blocking(move || {
-        run_worker(
+        let received = receive_full_body(
             staging,
             receiver,
             worker_writer,
             declared_length,
             declared_digest,
-        )
+        );
+        match received {
+            Ok(staging) if delegated => FullBody::Prepared(staging),
+            Ok(staging) => FullBody::Finished(publish_staged_bytes(staging)),
+            Err(outcome) => FullBody::Finished(outcome),
+        }
     });
     let mut body = body;
     let mut cancellation = writer.cancellation();
     let mut sent = 0u64;
     let mut timed_out = false;
     let mut stopping = storage.stopping();
-    let is_dav = access.is_dav();
+    let bounded = access.is_dav() || ticket.binding.is_some();
     loop {
         let next = tokio::select! {
             frame = body.frame() => frame,
             _ = cancellation.changed() => None,
-            _ = tokio::time::sleep(storage.chunk_idle_timeout()), if is_dav => {
+            _ = tokio::time::sleep(storage.chunk_idle_timeout()), if bounded => {
                 timed_out = true;
                 let _ = sender.send(WorkerMessage::Abort(PayloadError::LengthMismatch)).await;
                 break;
             }
-            _ = async { let _ = stopping.wait_for(|stopped| *stopped).await; }, if is_dav => {
+            _ = async { let _ = stopping.wait_for(|stopped| *stopped).await; }, if bounded => {
                 let _ = sender.send(WorkerMessage::Abort(PayloadError::LengthMismatch)).await;
                 break;
             }
@@ -1242,7 +1420,13 @@ async fn stage_upload(
     }
     drop(sender);
     let outcome = match worker.await {
-        Ok(outcome) => outcome,
+        Ok(FullBody::Prepared(staging)) => {
+            match publish_prepared(state, &ticket, &attempt, &access, staging).await {
+                Ok(outcome) => outcome,
+                Err(response) => return response,
+            }
+        }
+        Ok(FullBody::Finished(outcome)) => outcome,
         Err(_) => WorkerOutcome::Failed(PayloadError::Io("payload_worker_failed")),
     };
     #[cfg(feature = "test-harness")]
@@ -1265,7 +1449,7 @@ async fn stage_upload(
     if timed_out {
         return ChunkFailure::Idle.response();
     }
-    if is_dav && storage.is_stopping() {
+    if bounded && storage.is_stopping() {
         return ChunkFailure::Stopping.response();
     }
     match outcome {
@@ -1338,6 +1522,10 @@ async fn commit_upload(
     access: WriteAccess,
     expected_digest: Option<([u8; 32], String)>,
 ) -> Response {
+    enum CommitOutcome {
+        Committed(i64, Vec<u8>),
+        ScopeLost(Response),
+    }
     let upload_id = &ticket.mutation_id;
     let digest_to_check = expected_digest.as_ref().map(|(digest, _)| *digest);
     let name_key = match ticket.admission.name_key() {
@@ -1363,7 +1551,7 @@ async fn commit_upload(
     let entry_id_for_tx = entry_id.clone();
     let revision_id_for_tx = revision_id.clone();
     let name_key_for_tx = name_key.clone();
-    let result = state.workers.transact_result(move |transaction| -> Result<(i64, Vec<u8>), Response> {
+    let result = state.workers.transact_result(move |transaction| -> Result<CommitOutcome, Response> {
             access.revalidate(transaction, &coordinator, committed_at)?;
             if recovery_epoch(transaction).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "installation_unavailable"))? != ticket_for_tx.recovery_epoch {
                 return Err(error(StatusCode::UNAUTHORIZED, "stale_mutation_ticket"));
@@ -1376,6 +1564,16 @@ async fn commit_upload(
             let Some((stored_digest, stored_length)) = staged else {
                 return Err(error(StatusCode::CONFLICT, "upload_not_staged"));
             };
+            if let Err(failure) = admitted_binding(transaction, &ticket_for_tx)
+                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "upload_lookup_failed"))?
+            {
+                if !scope_lost(&failure) {
+                    return Err(scope_error(failure));
+                }
+                reject_upload_attempt(transaction, &ticket_for_tx)
+                    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "rejection_unconfirmed"))?;
+                return Ok(CommitOutcome::ScopeLost(scope_error(failure)));
+            }
             if stored_digest.len() != 32
                 || digest_to_check.is_some_and(|digest| stored_digest.as_slice() != digest)
                 || stored_length < 0
@@ -1397,6 +1595,7 @@ async fn commit_upload(
                     "published_attempt_invalid",
                 )
             })?;
+            let owner = ticket_for_tx.storage_owner();
             transaction.execute(
                 "INSERT INTO blob(blob_id,shard,length,sha256,lifecycle) VALUES(?1,substr(?1,1,2),?2,?3,'live')",
                 params![blob_id,stored_length,stored_digest],
@@ -1404,7 +1603,7 @@ async fn commit_upload(
             if let Some(replacement) = &ticket_for_tx.admission.replacement {
                 let changed = transaction.execute(
                     "UPDATE entry SET state='deleted',generation=generation+1 WHERE entry_id=?1 AND owner_account_id=?2 AND state='active'",
-                    params![replacement.entry_id,ticket_for_tx.account_id],
+                    params![replacement.entry_id,owner],
                 ).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "replacement_commit_failed"))?;
                 if changed != 1 {
                     return Err(error(StatusCode::PRECONDITION_FAILED, "replacement_changed"));
@@ -1412,7 +1611,7 @@ async fn commit_upload(
             }
             transaction.execute(
                 "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,current_revision_id,generation) VALUES(?1,?2,?3,'file',?4,?5,1,NULL,1)",
-                params![entry_id_for_tx,ticket_for_tx.account_id,ticket_for_tx.admission.parent_id,ticket_for_tx.admission.name,name_key_for_tx],
+                params![entry_id_for_tx,owner,ticket_for_tx.admission.parent_id,ticket_for_tx.admission.name,name_key_for_tx],
             ).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "entry_commit_failed"))?;
             transaction.execute(
                 "INSERT INTO revision(revision_id,entry_id,blob_id,length,sha256,committed_at,actor_account_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -1450,11 +1649,11 @@ async fn commit_upload(
                 "UPDATE mutation SET state='committed',result_revision_id=?2 WHERE mutation_id=?1 AND state='publishing'",
                 params![ticket_for_tx.mutation_id,revision_id_for_tx],
             ).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "mutation_result_commit_failed"))?;
-            Ok((stored_length, stored_digest))
+            Ok(CommitOutcome::Committed(stored_length, stored_digest))
         }).await;
     #[cfg(feature = "test-harness")]
     let result = match result {
-        Ok(Ok(_))
+        Ok(Ok(CommitOutcome::Committed(_, _)))
             if state
                 .upload_commit_test_barrier
                 .as_ref()
@@ -1465,7 +1664,8 @@ async fn commit_upload(
         result => result,
     };
     let (length, stored_digest) = match result {
-        Ok(Ok(result)) => result,
+        Ok(Ok(CommitOutcome::Committed(length, digest))) => (length, digest),
+        Ok(Ok(CommitOutcome::ScopeLost(response))) => return response,
         Ok(Err(response)) => return response,
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"),
     };
@@ -1476,7 +1676,7 @@ async fn commit_upload(
         "parent_id": ticket.admission.parent_id,
         "name": ticket.admission.name,
         "kind": "file",
-        "owner_id": ticket.account_id,
+        "owner_id": ticket.storage_owner(),
         "size": length,
         "length": length,
         "revision_id": revision_id,
@@ -1488,8 +1688,12 @@ async fn commit_upload(
         "replaced_entry_id": ticket.admission.replacement.as_ref().map(|replacement| &replacement.entry_id),
     });
     let mut response = finish((StatusCode::CREATED, Json(entry)).into_response());
+    let entry_route = ticket.binding.as_ref().map_or_else(
+        || format!("/entries/{entry_id}"),
+        |binding| format!("/shared/grants/{}/entries/{entry_id}", binding.grant.id),
+    );
     if let (Ok(location), Ok(etag_header)) = (
-        HeaderValue::from_str(&format!("/entries/{entry_id}")),
+        HeaderValue::from_str(&entry_route),
         HeaderValue::from_str(&etag),
     ) {
         response.headers_mut().insert(LOCATION, location);
@@ -1555,7 +1759,7 @@ pub(super) async fn dav_put(
                 params![ticket.mutation_id, ticket.account_id, UPLOAD_SCOPE], |row| row.get(0),
             ).optional()?;
             if committed.is_none() {
-                reject_dav_attempt(tx, &ticket)?;
+                reject_upload_attempt(tx, &ticket)?;
             }
             if grant.can_write(tx)? {
                 Ok(Ok(committed))
@@ -1578,22 +1782,11 @@ pub(super) async fn dav_put(
     }
 }
 
-fn reject_dav_attempt(
+fn reject_upload_attempt(
     tx: &rusqlite::Transaction<'_>,
     ticket: &VerifiedUploadTicket,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        "UPDATE mutation SET state='rejected' WHERE mutation_id=?1 AND principal_account_id=?2
-           AND scope=?3 AND state IN ('admitted','publishing')",
-        params![ticket.mutation_id, ticket.account_id, UPLOAD_SCOPE],
-    )?;
-    tx.execute(
-        "UPDATE upload_attempt SET writer_active=0,outcome='canceled'
-         WHERE mutation_id=?1 AND EXISTS (SELECT 1 FROM mutation m WHERE m.mutation_id=?1
-            AND m.principal_account_id=?2 AND m.scope=?3 AND m.state='rejected')",
-        params![ticket.mutation_id, ticket.account_id, UPLOAD_SCOPE],
-    )?;
-    Ok(())
+    crate::domain::upload::reject_upload(tx, &ticket.mutation_id, &ticket.account_id)
 }
 
 pub async fn status(
@@ -1611,10 +1804,11 @@ pub async fn status(
     let secret = cookie.secret;
     let upload_id_for_query = upload_id.clone();
     let result = state.workers.read(move |db| {
-        let Some((account_id, _, _)) = crate::domain::authz::validate_session(db, &session_id, &secret, now()) else {
+        let snapshot = db.unchecked_transaction()?;
+        let Some((account_id, _, _)) = crate::domain::authz::validate_session(&snapshot, &session_id, &secret, now()) else {
             return Ok(Err(StatusCode::UNAUTHORIZED));
         };
-        let row = db.query_row(
+        let row = snapshot.query_row(
             "SELECT mutation.state,mutation.completed_length,mutation.completed_sha256,mutation.result_revision_id,upload_attempt.bytes_received,upload_attempt.writer_active,upload_attempt.outcome FROM mutation LEFT JOIN upload_attempt ON upload_attempt.attempt_id=(SELECT attempt_id FROM upload_attempt WHERE mutation_id=?1 ORDER BY attempt_no DESC LIMIT 1) WHERE mutation.mutation_id=?1 AND mutation.principal_account_id=?2",
             params![upload_id_for_query,account_id],
             |row| Ok((
@@ -1627,10 +1821,16 @@ pub async fn status(
                 row.get::<_,Option<String>>(6)?,
             )),
         ).optional()?;
-        Ok(Ok(row))
+        let scope_active = match &row {
+            Some((state, ..)) if matches!(state.as_str(), "admitted" | "publishing") =>
+                crate::domain::upload::direct_scope_active(&snapshot, &upload_id_for_query, &account_id)?,
+            _ => None,
+        };
+        snapshot.commit()?;
+        Ok(Ok((row, scope_active)))
     }).await;
-    let row = match result {
-        Ok(Ok(row)) => row,
+    let (row, scope_active) = match result {
+        Ok(Ok(value)) => value,
         Ok(Err(status)) => return error(status, "authentication_required"),
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "upload_lookup_failed"),
     };
@@ -1651,20 +1851,21 @@ pub async fn status(
         _ => "admitted",
     };
     let length = completed_length.or(bytes).unwrap_or(0);
-    finish(
-        Json(json!({
-            "upload_id": upload_id,
-            "mutation_id": upload_id,
-            "status": status,
-            "state": state,
-            "bytes_received": bytes.unwrap_or(0),
-            "length": length,
-            "sha256": digest.map(|digest| hex(&digest)),
-            "revision_id": revision_id,
-            "writer_active": active == Some(1),
-        }))
-        .into_response(),
-    )
+    let mut body = json!({
+        "upload_id": upload_id,
+        "mutation_id": upload_id,
+        "status": status,
+        "state": state,
+        "bytes_received": bytes.unwrap_or(0),
+        "length": length,
+        "sha256": digest.map(|digest| hex(&digest)),
+        "revision_id": revision_id,
+        "writer_active": active == Some(1),
+    });
+    if let Some(scope_active) = scope_active {
+        body["scope_active"] = json!(scope_active);
+    }
+    finish(Json(body).into_response())
 }
 
 pub async fn cancel(
@@ -1734,7 +1935,9 @@ pub async fn cancel(
             params![upload_id_for_tx,principal_for_tx.account_id()],
         ).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "cancellation_commit_failed"))?;
         transaction.execute(
-            "UPDATE upload_attempt SET writer_active=0,outcome='canceled' WHERE mutation_id=?1 AND outcome IS NULL",
+            "UPDATE upload_attempt SET writer_active=0,outcome='canceled' WHERE mutation_id=?1
+               AND (outcome IS NULL OR (outcome='rejected' AND completed_length IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM direct_upload_binding b WHERE b.mutation_id=?1)))",
             [upload_id_for_tx.as_str()],
         ).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "cancellation_commit_failed"))?;
         Ok(false)
@@ -1898,6 +2101,30 @@ async fn receive_chunk(
     }
 }
 
+fn check_transfer_authority(
+    tx: &rusqlite::Transaction<'_>,
+    ticket: &VerifiedUploadTicket,
+    access: &WriteAccess,
+    coordinator: &MutationCoordinator,
+) -> rusqlite::Result<Result<(), Response>> {
+    if let Err(failure) = admitted_binding(tx, ticket)? {
+        if scope_lost(&failure) {
+            reject_upload_attempt(tx, ticket)?;
+        }
+        return Ok(Err(scope_error(failure)));
+    }
+    if let Err(response) = access.revalidate(tx, coordinator, now()) {
+        return Ok(Err(response));
+    }
+    if recovery_epoch(tx).map_err(|_| rusqlite::Error::InvalidQuery)? != ticket.recovery_epoch {
+        return Ok(Err(error(
+            StatusCode::UNAUTHORIZED,
+            "stale_mutation_ticket",
+        )));
+    }
+    Ok(Ok(()))
+}
+
 async fn append_owned(
     state: AuthState,
     upload_id: String,
@@ -1926,8 +2153,9 @@ async fn append_owned(
     if ticket.admission.text_revision().is_some() {
         return error(StatusCode::BAD_REQUEST, "text_edit_requires_full_content");
     }
-    let Some(csrf) = one_header(&headers, "x-csrf-token").and_then(decode_secret) else {
-        return error(StatusCode::FORBIDDEN, "csrf_required");
+    let access = match WriteAccess::browser(principal, &headers) {
+        Ok(access) => access,
+        Err(response) => return response,
     };
     let Some(offset) =
         one_header(&headers, "upload-offset").and_then(|value| value.parse::<u64>().ok())
@@ -1967,17 +2195,18 @@ async fn append_owned(
         writer: Arc::clone(&writer),
     };
     let t = ticket.clone();
-    let p = principal.clone();
+    let boundary_access = access.clone();
     let coordinator = state.coordinator.clone();
     let attempt = match state.workers.transact(move |tx| -> rusqlite::Result<Result<Attempt, Response>> {
-        if coordinator.revalidate_current(tx, &p, now()).is_err() { return Ok(Err(error(StatusCode::UNAUTHORIZED, "authentication_required"))); }
-        if recovery_epoch(tx).map_err(|_| rusqlite::Error::InvalidQuery)? != t.recovery_epoch { return Ok(Err(error(StatusCode::UNAUTHORIZED, "stale_mutation_ticket"))); }
         let row: Option<Attempt> = tx.query_row(
             "SELECT a.attempt_id,a.staging_path,a.attempt_no,a.writer_active,a.bytes_received,a.outcome FROM upload_attempt a JOIN mutation m USING(mutation_id) WHERE m.mutation_id=?1 AND m.principal_account_id=?2 AND m.state='admitted' AND m.expires_at>?3 ORDER BY a.attempt_no DESC LIMIT 1",
             params![t.mutation_id,t.account_id,now()], |row| Ok(Attempt { attempt_id: row.get(0)?, staging_name: row.get(1)?, attempt_no: row.get(2)?, writer_active: row.get(3)?, bytes_received: row.get(4)?, outcome: row.get(5)? })
         ).optional()?;
         let Some(attempt) = row else { return Ok(Err(error(StatusCode::CONFLICT, "upload_not_staging"))); };
         if attempt.writer_active != 0 { return Ok(Err(error(StatusCode::CONFLICT, "writer_active"))); }
+        if let Err(response) = check_transfer_authority(tx, &t, &boundary_access, &coordinator)? {
+            return Ok(Err(response));
+        }
         if attempt.bytes_received < 0 || attempt.bytes_received as u64 != offset || attempt.outcome.is_some() {
             return Ok(Err(error(StatusCode::CONFLICT, "upload_offset_mismatch")));
         }
@@ -2003,7 +2232,7 @@ async fn append_owned(
     {
         Ok(next) => next,
         Err(failure) => {
-            if let Err(response) = release_append(&state, &attempt.attempt_id).await {
+            if let Err(response) = release_staging_writer(&state, &attempt.attempt_id).await {
                 return response;
             }
             return failure.response();
@@ -2011,19 +2240,24 @@ async fn append_owned(
     };
     let id = attempt.attempt_id.clone();
     let t = ticket.clone();
-    let p = principal.clone();
+    let boundary_access = access.clone();
     let coordinator = state.coordinator.clone();
     let checkpoint = state.workers.transact(move |tx| {
-        if coordinator.revalidate_current(tx, &p, now()).is_err() || !csrf_matches(tx, p.session_id(), &csrf) { return Ok(false); }
-        Ok(tx.execute("UPDATE upload_attempt SET bytes_received=?2,writer_active=?3 WHERE attempt_id=?1 AND writer_active=1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM mutation WHERE mutation_id=?4 AND state='admitted')",
-            params![id,next_offset as i64,i64::from(next_offset == total),t.mutation_id])? == 1)
+        if let Err(response) = check_transfer_authority(tx, &t, &boundary_access, &coordinator)? {
+            return Ok(Err(response));
+        }
+        Ok(Ok(tx.execute("UPDATE upload_attempt SET bytes_received=?2,writer_active=?3 WHERE attempt_id=?1 AND writer_active=1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM mutation WHERE mutation_id=?4 AND state='admitted')",
+            params![id,next_offset as i64,i64::from(next_offset == total),t.mutation_id])? == 1))
     }).await;
-    if !matches!(checkpoint, Ok(true)) {
-        if let Err(response) = release_append(&state, &attempt.attempt_id).await {
+    if !matches!(checkpoint, Ok(Ok(true))) {
+        if let Err(response) = release_staging_writer(&state, &attempt.attempt_id).await {
             return response;
         }
         if writer.is_cancelled() {
             return ChunkFailure::Canceled.response();
+        }
+        if let Ok(Err(response)) = checkpoint {
+            return response;
         }
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2057,7 +2291,7 @@ async fn append_owned(
                     Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "rejection_unconfirmed"),
                 }
             } else {
-                if let Err(response) = release_append(&state, &attempt.attempt_id).await {
+                if let Err(response) = release_staging_writer(&state, &attempt.attempt_id).await {
                     return response;
                 }
                 if payload_error == PayloadError::Cancelled && storage.is_stopping() {
@@ -2067,49 +2301,19 @@ async fn append_owned(
             return worker_error(payload_error);
         }
         Err(_) => {
-            if let Err(response) = release_append(&state, &attempt.attempt_id).await {
+            if let Err(response) = release_staging_writer(&state, &attempt.attempt_id).await {
                 return response;
             }
             return error(StatusCode::INTERNAL_SERVER_ERROR, "payload_worker_failed");
         }
     };
-    let metadata = staging.summary();
-    let id = attempt.attempt_id.clone();
-    let mutation = upload_id.clone();
-    let p = principal.clone();
-    let coordinator = state.coordinator.clone();
-    let prepared = state.workers.transact(move |tx| {
-        if coordinator.revalidate_current(tx, &p, now()).is_err() || !csrf_matches(tx, p.session_id(), &csrf) { return Ok(false); }
-        let changed = tx.execute("UPDATE mutation SET state='publishing',completed_length=?2,completed_sha256=?3 WHERE mutation_id=?1 AND state='admitted'", params![mutation, metadata.length as i64, metadata.sha256.as_slice()])?;
-        if changed != 1 { return Ok(false); }
-        tx.execute("UPDATE upload_attempt SET completed_length=?2,completed_sha256=?3 WHERE attempt_id=?1 AND writer_active=1", params![id, metadata.length as i64, metadata.sha256.as_slice()])?;
-        Ok(true)
-    }).await;
-    if !matches!(prepared, Ok(true)) {
-        if let Err(response) = release_append(&state, &attempt.attempt_id).await {
-            return response;
-        }
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "publication_preparation_unconfirmed",
-        );
-    }
-    let digest = staging.summary().sha256;
-    let outcome = match tokio::task::spawn_blocking(move || staging.publish(digest)).await {
-        Ok(Ok(published)) => WorkerOutcome::Published(published),
-        Ok(Err(error)) => WorkerOutcome::Failed(error),
-        Err(_) => WorkerOutcome::Failed(PayloadError::Io("payload_worker_failed")),
+    let outcome = match publish_prepared(&state, &ticket, &attempt, &access, staging).await {
+        Ok(outcome) => outcome,
+        Err(response) => return response,
     };
-    if let Err(response) = finish_attempt_owned(
-        &state,
-        &ticket,
-        &attempt,
-        &outcome,
-        &WriteAccess::Browser { principal, csrf },
-    )
-    .await
+    if let Err(response) = finish_attempt_owned(&state, &ticket, &attempt, &outcome, &access).await
     {
-        if let Err(release_error) = release_append(&state, &attempt.attempt_id).await {
+        if let Err(release_error) = release_staging_writer(&state, &attempt.attempt_id).await {
             return release_error;
         }
         return response;
@@ -2121,7 +2325,53 @@ async fn append_owned(
     }
 }
 
-async fn release_append(state: &AuthState, attempt_id: &str) -> Result<(), Response> {
+async fn publish_prepared(
+    state: &AuthState,
+    ticket: &VerifiedUploadTicket,
+    attempt: &Attempt,
+    access: &WriteAccess,
+    staging: StagingPayload,
+) -> Result<WorkerOutcome, Response> {
+    let metadata = staging.summary();
+    let id = attempt.attempt_id.clone();
+    let t = ticket.clone();
+    let access = access.clone();
+    let coordinator = state.coordinator.clone();
+    let prepared = state.workers.transact(move |tx| {
+        if let Err(response) = check_transfer_authority(tx, &t, &access, &coordinator)? {
+            return Ok(Err(response));
+        }
+        let changed = tx.execute("UPDATE mutation SET state='publishing',completed_length=?2,completed_sha256=?3 WHERE mutation_id=?1 AND state='admitted'", params![t.mutation_id, metadata.length as i64, metadata.sha256.as_slice()])?;
+        if changed != 1 { return Ok(Ok(false)); }
+        let checkpoint = tx.execute("UPDATE upload_attempt SET bytes_received=?2,completed_length=?2,completed_sha256=?3 WHERE attempt_id=?1 AND writer_active=1", params![id, metadata.length as i64, metadata.sha256.as_slice()])?;
+        if checkpoint != 1 { return Err(rusqlite::Error::InvalidQuery); }
+        Ok(Ok(true))
+    }).await;
+    if !matches!(prepared, Ok(Ok(true))) {
+        release_staging_writer(state, &attempt.attempt_id).await?;
+        if let Ok(Err(response)) = prepared {
+            return Err(response);
+        }
+        return Err(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "publication_preparation_unconfirmed",
+        ));
+    }
+    let published = tokio::task::spawn_blocking(move || publish_staged_bytes(staging)).await;
+    Ok(published.unwrap_or(WorkerOutcome::Failed(PayloadError::Io(
+        "payload_worker_failed",
+    ))))
+}
+
+fn publish_staged_bytes(staging: StagingPayload) -> WorkerOutcome {
+    let digest = staging.summary().sha256;
+    match staging.publish(digest) {
+        Ok(published) => WorkerOutcome::Published(published),
+        Err(error) => WorkerOutcome::Failed(error),
+    }
+}
+
+async fn release_staging_writer(state: &AuthState, attempt_id: &str) -> Result<(), Response> {
     let id = attempt_id.to_owned();
     state
         .workers

@@ -148,8 +148,7 @@ impl PayloadStore {
         self.unlink_final(blob_id, None)
     }
 
-    /// Unlink a canceled upload's final payload. A body still in staging never
-    /// finished publication and is left in place.
+    /// Unlink a canceled upload's final payload or its verified delegated staging body.
     pub(crate) fn unlink_canceled(
         &self,
         payload: &CanceledPayload,
@@ -160,9 +159,38 @@ impl PayloadStore {
             payload.staging_name.as_str(),
             fs::AtFlags::SYMLINK_NOFOLLOW,
         ) {
-            Ok(_) => return Ok(CanceledUnlink::Unpublished),
+            Ok(_) => {
+                let Some(digest) = payload.direct_digest else {
+                    return Ok(CanceledUnlink::Unpublished);
+                };
+                match open_directory(&self.payloads, &payload.blob_id[..2]) {
+                    Ok(shard) => match fs::statat(
+                        &shard,
+                        payload.blob_id.as_str(),
+                        fs::AtFlags::SYMLINK_NOFOLLOW,
+                    ) {
+                        Err(rustix::io::Errno::NOENT) => {}
+                        _ => return Err(PayloadError::Integrity),
+                    },
+                    Err(PayloadError::Missing) => {}
+                    Err(error) => return Err(error),
+                }
+                self.prepare_partial(&payload.staging_name, payload.length, Some(digest), || {
+                    false
+                })?;
+                self.remove_partial(&payload.staging_name)?;
+                return Ok(CanceledUnlink::Removed);
+            }
             Err(rustix::io::Errno::NOENT) => {}
             Err(_) => return Err(PayloadError::Io("staging_stat_failed")),
+        }
+        if let Some(digest) = payload.direct_digest {
+            fs::fsync(&self.staging)
+                .map_err(|_| PayloadError::Io("staging_directory_sync_failed"))?;
+            match self.open_verified(&payload.blob_id, payload.length, digest) {
+                Ok(_) | Err(PayloadError::Missing) => {}
+                Err(failure) => return Err(failure),
+            }
         }
         self.unlink_final(&payload.blob_id, Some(payload.length))?;
         Ok(CanceledUnlink::Removed)
@@ -446,6 +474,7 @@ pub(crate) struct CanceledPayload {
     staging_name: String,
     blob_id: String,
     length: u64,
+    direct_digest: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Default)]
@@ -470,7 +499,10 @@ impl CanceledPayload {
     pub fn page(db: &Connection, after: &str, limit: i64) -> rusqlite::Result<CanceledPage> {
         // nosemgrep: sylux.rust.sql-built-with-format -- interpolates a constant SQL fragment
         let mut statement = db.prepare(&format!(
-            "SELECT a.attempt_id,a.mutation_id,a.staging_path,a.completed_length {CANCELED_PAYLOAD_RULE} AND a.attempt_id>?1 ORDER BY a.attempt_id LIMIT ?2"
+            "SELECT a.attempt_id,a.mutation_id,a.staging_path,a.completed_length,
+                    CASE WHEN EXISTS(SELECT 1 FROM direct_upload_binding b WHERE b.mutation_id=m.mutation_id)
+                         THEN a.completed_sha256 END
+             {CANCELED_PAYLOAD_RULE} AND a.attempt_id>?1 ORDER BY a.attempt_id LIMIT ?2"
         ))?;
         let rows = statement.query_map(params![after, limit], |row| {
             Ok((
@@ -478,16 +510,19 @@ impl CanceledPayload {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
+                row.get::<_, Option<Vec<u8>>>(4)?,
             ))
         })?;
         let mut page = CanceledPage::default();
         for row in rows {
-            let (attempt_id, mutation_id, staging_name, length) = row?;
+            let (attempt_id, mutation_id, staging_name, length, direct_digest) = row?;
             page.last = Some(attempt_id.clone());
             // Reconciliation refuses these rows; never guess a path to unlink.
-            let (Ok((_, blob_id)), Ok(length)) =
-                (staging_ids(&staging_name), u64::try_from(length))
-            else {
+            let (Ok((_, blob_id)), Ok(length), Ok(direct_digest)) = (
+                staging_ids(&staging_name),
+                u64::try_from(length),
+                direct_digest.map(<[u8; 32]>::try_from).transpose(),
+            ) else {
                 page.malformed += 1;
                 continue;
             };
@@ -498,6 +533,7 @@ impl CanceledPayload {
                 staging_name,
                 blob_id,
                 length,
+                direct_digest,
             });
         }
         Ok(page)
@@ -1128,6 +1164,7 @@ mod tests {
             staging_name: format!("{attempt}-{blob}"),
             blob_id: blob.to_owned(),
             length,
+            direct_digest: None,
         };
         let length = bytes.len() as u64;
         let mut staging = store.start(&format!("{attempt}-{blob}"), length).unwrap();

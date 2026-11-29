@@ -31,7 +31,7 @@ enum WriteFailure {
 fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(serde_json::json!({"code":code}))).into_response()
 }
-fn entry_response(status: StatusCode, entry: namespace::Entry) -> Response {
+pub(super) fn entry_response(status: StatusCode, entry: namespace::Entry) -> Response {
     let mut response = (status, Json(&entry)).into_response();
     if let Ok(value) = axum::http::HeaderValue::from_str(&entry.etag) {
         response
@@ -256,6 +256,8 @@ struct SearchCursor {
     version: u8,
     actor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     folder_id: Option<String>,
     query: String,
     sort: namespace::ResultSort,
@@ -295,7 +297,7 @@ pub async fn search(
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    read_search(s, headers, q, None).await
+    read_search(s, headers, q, SearchScope::Owner).await
 }
 
 pub async fn shared_search(
@@ -303,7 +305,15 @@ pub async fn shared_search(
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    private(read_search(s, headers, q, Some(direct_grants::IncomingScope::Direct)).await)
+    private(
+        read_search(
+            s,
+            headers,
+            q,
+            SearchScope::Shared(direct_grants::IncomingScope::Direct),
+        )
+        .await,
+    )
 }
 
 pub async fn published_search(
@@ -311,14 +321,37 @@ pub async fn published_search(
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    private(read_search(s, headers, q, Some(direct_grants::IncomingScope::Published)).await)
+    private(
+        read_search(
+            s,
+            headers,
+            q,
+            SearchScope::Shared(direct_grants::IncomingScope::Published),
+        )
+        .await,
+    )
+}
+
+pub(super) async fn selected_search(
+    State(s): State<AuthState>,
+    Path(grant): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    private(read_search(s, headers, q, SearchScope::Grant(grant)).await)
+}
+
+enum SearchScope {
+    Owner,
+    Shared(direct_grants::IncomingScope),
+    Grant(String),
 }
 
 async fn read_search(
     s: AuthState,
     headers: HeaderMap,
     q: SearchQuery,
-    shared: Option<direct_grants::IncomingScope>,
+    shared: SearchScope,
 ) -> Response {
     if q.q.is_empty() || q.q.len() > 255 || q.q.chars().any(char::is_control) {
         return error(StatusCode::BAD_REQUEST, "invalid_query");
@@ -358,7 +391,7 @@ fn build_search(
     q: SearchQuery,
     limit: usize,
     key: [u8; 32],
-    shared: Option<direct_grants::IncomingScope>,
+    shared: SearchScope,
 ) -> Result<serde_json::Value, Response> {
     let Some((current, _, _)) = authz::validate_session(
         db,
@@ -373,19 +406,25 @@ fn build_search(
     }
     let sort = result_sort(q.sort.as_deref())?;
     let folder = q.folder_id.as_deref();
-    let found = match shared {
-        Some(scope) => domain_search::find_shared(db, &account, scope, folder, &q.q, sort),
-        None => domain_search::find_sorted(db, &account, folder, &q.q, sort),
+    let found = match &shared {
+        SearchScope::Shared(scope) => {
+            domain_search::find_shared(db, &account, *scope, folder, &q.q, sort)
+        }
+        SearchScope::Grant(grant) => {
+            domain_search::find_selected(db, &account, grant, folder, &q.q, sort)
+        }
+        SearchScope::Owner => domain_search::find_sorted(db, &account, folder, &q.q, sort),
     }
     .map_err(|failure| match failure {
         NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     })?;
-    let version = match shared {
-        Some(direct_grants::IncomingScope::Published) => 5,
-        Some(direct_grants::IncomingScope::Direct) => 4,
-        None if found.folder_id.is_some() => 3,
-        None => 2,
+    let (version, grant) = match shared {
+        SearchScope::Grant(grant) => (6, Some(grant)),
+        SearchScope::Shared(direct_grants::IncomingScope::Published) => (5, None),
+        SearchScope::Shared(direct_grants::IncomingScope::Direct) => (4, None),
+        SearchScope::Owner if found.folder_id.is_some() => (3, None),
+        SearchScope::Owner => (2, None),
     };
     let offset = if let Some(token) = q.cursor {
         let Some(cursor) = search_cursor_decode(&key, &token) else {
@@ -394,6 +433,7 @@ fn build_search(
         if cursor.version != version
             || cursor.sort != sort
             || cursor.actor != account
+            || cursor.grant != grant
             || cursor.folder_id != found.folder_id
             || cursor.query != q.q
             || cursor.offset == 0
@@ -418,6 +458,7 @@ fn build_search(
                 version,
                 sort,
                 actor: account,
+                grant,
                 folder_id: found.folder_id,
                 query: q.q,
                 fingerprint: found.fingerprint,
@@ -439,6 +480,8 @@ struct Cursor {
     version: u8,
     actor: String,
     root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
     folder: String,
     generation: i64,
     filter: String,
@@ -513,7 +556,17 @@ pub async fn shared_listing_folder(
     Query(mut query): Query<Listing>,
 ) -> Response {
     query.folder_id = Some(folder_id);
-    private(read_listing(state, headers, query, true).await)
+    private(read_listing(state, headers, query, ListingScope::Shared).await)
+}
+
+pub(super) async fn selected_listing_folder(
+    State(state): State<AuthState>,
+    Path((grant, folder_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(mut query): Query<Listing>,
+) -> Response {
+    query.folder_id = Some(folder_id);
+    private(read_listing(state, headers, query, ListingScope::Grant(grant)).await)
 }
 pub async fn create(
     State(s): State<AuthState>,
@@ -662,10 +715,21 @@ pub async fn listing(
     headers: HeaderMap,
     Query(q): Query<Listing>,
 ) -> Response {
-    read_listing(s, headers, q, false).await
+    read_listing(s, headers, q, ListingScope::Owner).await
 }
 
-async fn read_listing(s: AuthState, headers: HeaderMap, q: Listing, shared: bool) -> Response {
+enum ListingScope {
+    Owner,
+    Shared,
+    Grant(String),
+}
+
+async fn read_listing(
+    s: AuthState,
+    headers: HeaderMap,
+    q: Listing,
+    scope: ListingScope,
+) -> Response {
     let (account, _) = match principal(&s, &headers).await {
         Ok(x) => x,
         Err(r) => return error(r.0, r.1),
@@ -702,7 +766,7 @@ async fn read_listing(s: AuthState, headers: HeaderMap, q: Listing, shared: bool
             if current != account {
                 return Ok(Err(error(StatusCode::UNAUTHORIZED, "unauthorized")));
             }
-            let result = build_listing(&snapshot, &account, q, sort, limit, key, shared);
+            let result = build_listing(&snapshot, &account, q, sort, limit, key, scope);
             snapshot.commit()?;
             Ok(result)
         })
@@ -721,7 +785,7 @@ fn build_listing(
     sort: namespace::ListingSort,
     limit: usize,
     key: [u8; 32],
-    shared: bool,
+    scope: ListingScope,
 ) -> Result<ListingReply, Response> {
     let Listing {
         folder_id, cursor, ..
@@ -733,12 +797,21 @@ fn build_listing(
         .map_err(folder_read_error)?;
     let folder =
         folder_id.unwrap_or_else(|| root.as_ref().expect("default root resolved").id.clone());
-    let (owner, path, version) = if shared {
-        let path = direct_grants::path(db, account, &folder).map_err(folder_read_error)?;
-        (path.owner, path.folders, 4)
-    } else {
-        let path = namespace::folder_path(db, account, &folder).map_err(folder_read_error)?;
-        (account.to_owned(), path, 3)
+    let (owner, path, version, grant) = match scope {
+        ListingScope::Owner => {
+            let path = namespace::folder_path(db, account, &folder).map_err(folder_read_error)?;
+            (account.to_owned(), path, 3, None)
+        }
+        ListingScope::Shared => {
+            let path = direct_grants::path(db, account, &folder).map_err(folder_read_error)?;
+            (path.owner, path.folders, 4, None)
+        }
+        ListingScope::Grant(grant) => {
+            let path = direct_grants::SelectedGrant::resolve(db, account, &grant)
+                .and_then(|selected| selected.path(db, &folder))
+                .map_err(folder_read_error)?;
+            (path.owner, path.folders, 5, Some(grant))
+        }
     };
     let root_id = path.first().expect("validated folder path").id.clone();
     let generation = path.last().expect("validated folder path").generation;
@@ -749,6 +822,7 @@ fn build_listing(
         if decoded.version != version
             || decoded.actor != account
             || decoded.root != root_id
+            || decoded.grant != grant
             || decoded.folder != folder
             || decoded.filter != "all"
             || decoded.sort != sort
@@ -802,6 +876,7 @@ fn build_listing(
                     version,
                     actor: account.to_owned(),
                     root: root_id,
+                    grant,
                     folder: folder.clone(),
                     generation,
                     filter: "all".to_owned(),

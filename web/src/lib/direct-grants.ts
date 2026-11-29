@@ -6,8 +6,11 @@ export function sharingTitle(destination: SharingDestination): string {
   return destination === 'published' ? 'Shared with all' : 'Shared with me';
 }
 
-export type SharedRoot = { entry: Folder; owner: string };
-export type DirectGrant = { id: string; handle: string };
+export type GrantPermission = 'read' | 'write';
+export type WriteGrant = { id: string; version: number };
+export type SharedRoot = { entry: Folder; owner: string; grant_id?: string; permission?: GrantPermission };
+export type DirectGrant = { id: string; handle: string; permission: GrantPermission; permission_version: number };
+type SharedPath = { items: Folder[]; permission?: GrantPermission; permission_version?: number };
 export type SharingConfirmation = {
   token: string;
   new_recipients: string[];
@@ -36,29 +39,61 @@ export class DirectSharingApi {
     return this.client.request(`/${destination}`, { signal });
   }
 
-  path(id: string, signal: AbortSignal): Promise<{ items: Folder[] }> {
-    return this.client.request(`/shared/folders/${encodeURIComponent(id)}/path`, { signal });
+  private base(grant?: string): string {
+    return grant ? `/shared/grants/${encodeURIComponent(grant)}` : '/shared';
   }
 
-  children(id: string, cursor: string | null, signal: AbortSignal): Promise<Listing> {
+  path(id: string, signal: AbortSignal | undefined, grant?: string): Promise<SharedPath> {
+    return this.client.request(`${this.base(grant)}/folders/${encodeURIComponent(id)}/path`, { signal });
+  }
+
+  children(id: string, cursor: string | null, signal: AbortSignal, grant?: string): Promise<Listing> {
     const params = new URLSearchParams({ limit: '100' });
     if (cursor) params.set('cursor', cursor);
-    return this.client.request(`/shared/folders/${encodeURIComponent(id)}/children?${params}`, { signal });
+    return this.client.request(`${this.base(grant)}/folders/${encodeURIComponent(id)}/children?${params}`, { signal });
   }
 
-  search(destination: SharingDestination, query: string, folder: string, cursor: string | null, signal: AbortSignal): Promise<SearchListing> {
+  search(destination: SharingDestination, query: string, folder: string, cursor: string | null, signal: AbortSignal, grant?: string): Promise<SearchListing> {
     const params = new URLSearchParams({ q: query, limit: '100' });
     if (folder) params.set('folder_id', folder);
     if (cursor) params.set('cursor', cursor);
-    return this.client.request(`/${destination}/search?${params}`, { signal });
+    return this.client.request(`${grant ? this.base(grant) : `/${destination}`}/search?${params}`, { signal });
   }
 
-  file(id: string, signal: AbortSignal): Promise<{ entry: FileEntry; location: Folder[] }> {
-    return this.client.request(`/shared/entries/${encodeURIComponent(id)}`, { signal });
+  file(id: string, signal: AbortSignal, grant?: string): Promise<{ entry: FileEntry; location: Folder[] }> {
+    return this.client.request(`${this.base(grant)}/entries/${encodeURIComponent(id)}`, { signal });
   }
 
-  content(id: string): string {
-    return `/shared/entries/${encodeURIComponent(id)}/content`;
+  content(id: string, grant?: string): string {
+    return `${this.base(grant)}/entries/${encodeURIComponent(id)}/content`;
+  }
+
+  createFolder(grant: WriteGrant, parent: string, name: string): Promise<Folder> {
+    return this.client.request(`${this.base(grant.id)}/folders/${encodeURIComponent(parent)}/children`, {
+      method: 'POST', headers: { 'X-Direct-Grant-Version': String(grant.version) }, body: { name },
+    });
+  }
+
+  rename(grant: WriteGrant, entry: Folder | FileEntry, name: string): Promise<Folder | FileEntry> {
+    return this.client.request(`${this.base(grant.id)}/entries/${encodeURIComponent(entry.id)}`, {
+      method: 'PATCH', headers: this.conditions(grant, entry), body: { name },
+    });
+  }
+
+  move(grant: WriteGrant, entry: Folder | FileEntry, parent: string): Promise<Folder | FileEntry> {
+    return this.client.request(`${this.base(grant.id)}/entries/${encodeURIComponent(entry.id)}/move`, {
+      method: 'POST', headers: this.conditions(grant, entry), body: { parent_id: parent },
+    });
+  }
+
+  trash(grant: WriteGrant, entry: Folder | FileEntry): Promise<void> {
+    return this.client.request(`${this.base(grant.id)}/entries/${encodeURIComponent(entry.id)}`, {
+      method: 'DELETE', headers: this.conditions(grant, entry),
+    });
+  }
+
+  private conditions(grant: WriteGrant, entry: Folder | FileEntry): Record<string, string> {
+    return { 'X-Direct-Grant-Version': String(grant.version), 'If-Match': entry.etag };
   }
 
   grants(id: string, signal: AbortSignal): Promise<{ items: DirectGrant[]; publication_id: string | null }> {
@@ -78,8 +113,14 @@ export class DirectSharingApi {
     return this.client.request(`/library-publications/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
   }
 
-  grant(id: string, handle: string, signal: AbortSignal): Promise<DirectGrant> {
-    return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { method: 'POST', body: { handle }, signal });
+  grant(id: string, handle: string, signal: AbortSignal, permission?: GrantPermission): Promise<DirectGrant> {
+    return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { method: 'POST', body: { handle, ...(permission ? { permission } : {}) }, signal });
+  }
+
+  setPermission(id: string, permission: GrantPermission, expectedVersion: number, signal: AbortSignal): Promise<DirectGrant> {
+    return this.client.request(`/direct-grants/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: { permission, expected_version: expectedVersion }, signal,
+    });
   }
 
   revoke(id: string, signal: AbortSignal): Promise<void> {

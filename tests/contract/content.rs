@@ -487,6 +487,39 @@ const GRANT_ADMIN_ACTOR: ShareActor = (GRANT_ADMIN_SESSION, GRANT_ADMIN_SECRET, 
 type ShareActor = (&'static str, &'static [u8; 32], &'static [u8; 32]);
 
 impl Fixture {
+    async fn direct_change(
+        &self,
+        method: &str,
+        path: &str,
+        version: i64,
+        body: serde_json::Value,
+        etag: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        let actor = GRANT_RECIPIENT_ACTOR;
+        let mut headers = mutation_headers(actor.2).to_vec();
+        headers.push(("X-Direct-Grant-Version", version.to_string()));
+        if let Some(etag) = etag {
+            headers.push(("If-Match", etag.to_owned()));
+        }
+        let (status, _, bytes) = self
+            .request_with_body(
+                method,
+                path,
+                Some((actor.0, actor.1)),
+                &headers,
+                body.to_string().as_bytes(),
+            )
+            .await;
+        (
+            status,
+            if bytes.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            },
+        )
+    }
+
     async fn share_request(
         &self,
         method: &str,
@@ -608,6 +641,263 @@ impl Fixture {
                 .unwrap();
         }
     }
+}
+
+#[tokio::test]
+async fn direct_write_is_bound_to_one_current_library_grant() {
+    use serde_json::json;
+    let f = Fixture::new("direct-write-library").await;
+    let outside = f
+        .share_request(
+            "POST",
+            "/libraries",
+            GRANT_OWNER_ACTOR,
+            json!({"name":"Outside"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(outside.0, 201, "{}", outside.1);
+    let outside = outside.1["id"].as_str().unwrap();
+    let outside_grant = f
+        .share_request(
+            "POST",
+            &format!("/entries/{outside}/direct-grants"),
+            GRANT_OWNER_ACTOR,
+            json!({"handle":"other", "permission":"write"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(outside_grant.0, 200);
+    let outside_grant = outside_grant.1["id"].as_str().unwrap();
+    let foreign_source = f.share_folder(outside, "Independently writable").await;
+    let destination = f.share_folder(ROOT, "Destination").await;
+    let grant = f.share_grant(ROOT, "other").await;
+    let grant_url = format!("/direct-grants/{grant}");
+    let base = format!("/shared/grants/{grant}");
+    let children = format!("{base}/folders/{ROOT}/children");
+    let path = format!("{base}/folders/{destination}/path");
+    let folder_body = json!({"name":"Created"});
+    let selected = f.share_get(&path, GRANT_RECIPIENT_ACTOR).await.1;
+    assert_eq!(selected["permission"], "read");
+    assert_eq!(selected["permission_version"], 1);
+    assert_eq!(
+        f.direct_change("POST", &children, 1, folder_body.clone(), None)
+            .await
+            .0,
+        404
+    );
+    let denied = f
+        .share_request(
+            "POST",
+            &format!("/entries/{destination}/direct-grants"),
+            GRANT_OWNER_ACTOR,
+            json!({"handle":"other", "permission":"write"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(denied.0, 422);
+    let duplicate = f
+        .share_request(
+            "POST",
+            &format!("/entries/{ROOT}/direct-grants"),
+            GRANT_OWNER_ACTOR,
+            json!({"handle":"other", "permission":"write"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(duplicate.0, 200);
+    assert_eq!(duplicate.1["permission"], "read");
+    let upgrade = json!({"permission":"write", "expected_version":1});
+    assert_eq!(
+        f.share_request(
+            "PATCH",
+            &grant_url,
+            GRANT_RECIPIENT_ACTOR,
+            upgrade.clone(),
+            None,
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    let (status, reply) = f
+        .share_request(
+            "PATCH",
+            &grant_url,
+            GRANT_OWNER_ACTOR,
+            upgrade.clone(),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["permission_version"], 2);
+    let nested_grant = f.share_grant(&destination, "other").await;
+    let nested_child = f.share_folder(&destination, "Nested child").await;
+    let scoped = f
+        .share_get(
+            &format!("/shared/grants/{nested_grant}/folders/{nested_child}/path"),
+            GRANT_RECIPIENT_ACTOR,
+        )
+        .await;
+    assert_eq!(scoped.1["items"][0]["id"], destination);
+    assert_eq!(scoped.1["permission"], "read");
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &format!("/shared/grants/{nested_grant}/folders/{destination}/children"),
+            1,
+            folder_body.clone(),
+            None,
+        )
+        .await
+        .0,
+        404
+    );
+    let independent_path = format!("/shared/grants/{outside_grant}/folders/{outside}/path");
+    assert_eq!(
+        f.share_get(&independent_path, GRANT_RECIPIENT_ACTOR)
+            .await
+            .1["permission"],
+        "write"
+    );
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &format!("{base}/entries/{foreign_source}/move"),
+            2,
+            json!({"parent_id":ROOT}),
+            Some(&sylux::domain::upload::folder_etag(&foreign_source, 1)),
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        f.share_request("PATCH", &grant_url, GRANT_OWNER_ACTOR, upgrade, None, None)
+            .await
+            .0,
+        409
+    );
+    let (status, created) = f
+        .direct_change("POST", &children, 2, folder_body.clone(), None)
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let created_id = created["id"].as_str().unwrap();
+    let created_etag = created["etag"].as_str().unwrap();
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &format!("{base}/folders/{outside}/children"),
+            2,
+            folder_body.clone(),
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        f.direct_change(
+            "DELETE",
+            &format!("{base}/entries/{ROOT}"),
+            2,
+            json!(null),
+            Some(created_etag)
+        )
+        .await
+        .0,
+        404
+    );
+    let item = format!("{base}/entries/{created_id}");
+    let (status, renamed) = f
+        .direct_change(
+            "PATCH",
+            &item,
+            2,
+            json!({"name":"Renamed"}),
+            Some(created_etag),
+        )
+        .await;
+    assert_eq!(status, 200, "{renamed}");
+    let renamed_etag = renamed["etag"].as_str().unwrap();
+    let move_path = format!("{item}/move");
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &move_path,
+            2,
+            json!({"parent_id":outside}),
+            Some(renamed_etag)
+        )
+        .await
+        .0,
+        404
+    );
+    let (status, moved) = f
+        .direct_change(
+            "POST",
+            &move_path,
+            2,
+            json!({"parent_id":destination}),
+            Some(renamed_etag),
+        )
+        .await;
+    assert_eq!(status, 200, "{moved}");
+    let moved_etag = moved["etag"].as_str().unwrap();
+    assert_eq!(
+        f.direct_change("DELETE", &item, 2, json!(null), Some(moved_etag))
+            .await
+            .0,
+        204
+    );
+    let owner_trash = f.share_get("/trash", GRANT_OWNER_ACTOR).await.1;
+    assert!(
+        owner_trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == created_id)
+    );
+    assert_eq!(
+        f.share_get("/trash", GRANT_RECIPIENT_ACTOR).await.1["items"],
+        json!([])
+    );
+    for (permission, version) in [("read", 2), ("write", 3)] {
+        assert_eq!(
+            f.share_request(
+                "PATCH",
+                &grant_url,
+                GRANT_OWNER_ACTOR,
+                json!({"permission":permission,"expected_version":version}),
+                None,
+                None,
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            f.direct_change("POST", &children, 2, folder_body.clone(), None)
+                .await
+                .0,
+            404
+        );
+    }
+    f.share_revoke(&grant).await;
+    assert_eq!(f.share_get(&path, GRANT_RECIPIENT_ACTOR).await.0, 404);
+    assert_eq!(
+        f.direct_change("POST", &children, 4, folder_body, None)
+            .await
+            .0,
+        404
+    );
+    f.close().await;
 }
 
 fn fresh_grant_session(db: &Connection, account: &str, actor: ShareActor) -> rusqlite::Result<()> {

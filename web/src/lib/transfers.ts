@@ -1,4 +1,5 @@
 import { HttpError, type ApiClient, type MutationApi } from './api';
+import type { WriteGrant } from './direct-grants';
 
 export type UploadStatus = {
   upload_id: string;
@@ -10,6 +11,7 @@ export type UploadStatus = {
   writer_active: boolean;
   sha256?: string | null;
   expires_at?: number;
+  scope_active?: boolean;
 };
 export type UploadContentResult = { upload_id: string; mutation_id: string; status: 'staged'; length: number; sha256: string; published: false };
 export type Replacement = { entry_id: string; etag: string };
@@ -19,7 +21,7 @@ const IDENTITY_CHUNK = 8 * 1024 * 1024;
 const digestHex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 export type FileIdentity = { name: string; size: number; fingerprint: string };
 type AdmissionBody = { parent_id: string; parent_etag: string; name: string; length: number; replacement?: Replacement };
-export type UploadJournal = { version: 1; owner: string; id: string; ticket: string; body: AdmissionBody; identity: FileIdentity; expires: number; chunkSize: number; commitStarted?: boolean; stagedSha256?: string };
+export type UploadJournal = { version: 1; owner: string; id: string; ticket: string; body: AdmissionBody; grant?: WriteGrant; identity: FileIdentity; expires: number; chunkSize: number; commitStarted?: boolean; stagedSha256?: string };
 
 // Every byte participates, using at most one file slice and a bounded list of digests.
 export async function identifyFile(file: File, signal?: AbortSignal, progress?: (read: number, total: number) => void): Promise<FileIdentity> {
@@ -54,6 +56,7 @@ export class TransferApi {
     if (value.version !== 1 || value.owner !== owner || !/^[a-f0-9]{32}$/.test(value.id) || typeof value.ticket !== 'string' ||
       !value.body || !value.identity || value.identity.name !== value.body.name || value.identity.size !== value.body.length ||
       !Number.isSafeInteger(value.body.length) || value.body.length < 0 || !/^[a-f0-9]{64}$/.test(value.identity.fingerprint) ||
+      (value.grant !== undefined && (!value.grant || !/^[a-f0-9]{32}$/.test(value.grant.id) || !Number.isSafeInteger(value.grant.version) || value.grant.version <= 0)) ||
       (value.commitStarted !== undefined && typeof value.commitStarted !== 'boolean') ||
       (value.stagedSha256 !== undefined && !/^[a-f0-9]{64}$/.test(value.stagedSha256)) || !Number.isSafeInteger(value.expires) || !Number.isSafeInteger(value.chunkSize) || value.chunkSize <= 0 || value.chunkSize > IDENTITY_CHUNK) {
       throw new Error('The retained upload record is invalid.');
@@ -92,18 +95,18 @@ export class TransferApi {
   }
   private readonly tickets = new Map<string, string>();
   private readonly stagedDigests = new Map<string, string>();
-  private readonly admissions = new Map<string, { body: { parent_id: string; parent_etag: string; name: string; length: number; replacement?: Replacement }; ticket: string }>();
+  private readonly admissions = new Map<string, { body: AdmissionBody; ticket: string }>();
   constructor(private readonly client: ApiClient, private readonly mutations: MutationApi) {}
 
-  async admit(parentId: string, name: string, size: number, etag: string, onIssued?: (uploadId: string) => void, replacement?: Replacement, identity?: FileIdentity): Promise<UploadAdmission> {
+  async admit(parentId: string, name: string, size: number, etag: string, onIssued?: (uploadId: string) => void, replacement?: Replacement, identity?: FileIdentity, grant?: WriteGrant): Promise<UploadAdmission> {
     this.ensureActive();
     const body = { parent_id: parentId, parent_etag: etag, name, length: size, ...(replacement ? { replacement } : {}) };
-    const ticket = await this.mutations.issue(body);
+    const ticket = await this.mutations.issue(body, grant);
     this.ensureActive();
     this.tickets.set(ticket.mutation_id, ticket.ticket);
     this.parentEtags.set(ticket.mutation_id, etag);
     this.admissions.set(ticket.mutation_id, { body, ticket: ticket.ticket });
-    if (identity) this.retain({ version: 1, owner: this.owner, id: ticket.mutation_id, ticket: ticket.ticket, body, identity, expires: ticket.expires_at, chunkSize: ticket.max_chunk_length });
+    if (identity) this.retain({ version: 1, owner: this.owner, id: ticket.mutation_id, ticket: ticket.ticket, body, ...(grant ? { grant } : {}), identity, expires: ticket.expires_at, chunkSize: ticket.max_chunk_length });
     onIssued?.(ticket.mutation_id);
     await this.client.request('/uploads', {
       method: 'POST', headers: { ...this.precondition(body.replacement), 'X-Mutation-ID': ticket.ticket }, body,
@@ -117,7 +120,7 @@ export class TransferApi {
     if (!ticket) throw new Error('No active mutation ticket for this upload');
     this.assertUnexpired(uploadId);
     let state = await this.waitForWriter(uploadId, signal, onPending);
-    if (state.state === 'committed' || state.state === 'rejected') throw new Error('This upload is already finished. Check its status.');
+    if (state.scope_active === false || state.state === 'committed' || state.state === 'rejected') throw new Error('The upload cannot continue. Check its status.');
     let offset = state.bytes_received;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.size) throw new Error('Invalid upload offset');
     onProgress?.(offset, bytes.size);
@@ -204,7 +207,7 @@ export class TransferApi {
   finishable(uploadId: string, state: UploadStatus): boolean {
     const length = this.admissions.get(uploadId)?.body.length;
     const known = this.journal?.id === uploadId ? this.journal.stagedSha256 : this.stagedDigests.get(uploadId);
-    return length !== undefined && state.upload_id === uploadId && state.mutation_id === uploadId &&
+    return length !== undefined && state.scope_active !== false && state.upload_id === uploadId && state.mutation_id === uploadId &&
       state.state === 'publishing' && state.status === 'staged' && !state.writer_active &&
       state.length === length && state.bytes_received === length && !!state.sha256 && /^[a-f0-9]{64}$/.test(state.sha256) &&
       (!known || known === state.sha256);

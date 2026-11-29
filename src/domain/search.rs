@@ -146,6 +146,30 @@ pub(crate) fn find_shared(
         Some(folder) => vec![direct_grants::path(db, recipient, folder)?],
         None => direct_grants::roots(db, recipient, scope)?,
     };
+    collect_shared(db, &paths, folder_id, query, sort)
+}
+
+pub(crate) fn find_selected(
+    db: &Connection,
+    recipient: &str,
+    grant: &str,
+    folder_id: Option<&str>,
+    query: &str,
+    sort: ResultSort,
+) -> Result<SearchResults, NamespaceError> {
+    let selected = direct_grants::SelectedGrant::resolve(db, recipient, grant)?;
+    let folder = folder_id.unwrap_or(&selected.root);
+    let path = selected.path(db, folder)?;
+    collect_shared(db, &[path], Some(folder), query, sort)
+}
+
+fn collect_shared(
+    db: &Connection,
+    paths: &[direct_grants::SharedPath],
+    folder_id: Option<&str>,
+    query: &str,
+    sort: ResultSort,
+) -> Result<SearchResults, NamespaceError> {
     let scopes = paths.iter().map(|path| {
         let (anchor, ancestors) = path.folders.split_last().expect("authorized shared path");
         Scope {

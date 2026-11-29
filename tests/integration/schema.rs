@@ -924,7 +924,29 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             if version >= 8 {
                 schema::migrate_external_identity(&db, None).unwrap();
             }
-            let saved_file_link = if version == 8 {
+            if version >= 9 {
+                schema::migrate_folder_links(&db, None).unwrap();
+                db.execute(
+                    "INSERT INTO library_publication(root_id,publication_id,owner_account_id) VALUES (?1,?2,?3)",
+                    params![id(20), id(54), id(10)],
+                ).unwrap();
+                let tx = db.transaction().unwrap();
+                let child =
+                    namespace::create_folder(&tx, &id(10), &id(30), "Retained folder").unwrap();
+                namespace::trash(&tx, &id(10), &child.id, &child.etag).unwrap();
+                tx.commit().unwrap();
+                db.execute(
+                    "INSERT INTO mutation(mutation_id,principal_account_id,scope,ticket_key_id,ticket_epoch,issued_at,expires_at,admission_fingerprint,state)
+                     VALUES (?1,?2,'upload_create','poc-v1',0,1,2,?3,'admitted')",
+                    params![id(55), id(10), digest()],
+                ).unwrap();
+                db.execute(
+                    "INSERT INTO upload_attempt(attempt_id,mutation_id,attempt_no,staging_path,writer_active,bytes_received)
+                     VALUES(?1,?2,1,?3,0,0)",
+                    params![id(56), id(55), format!("{}-{}", id(56), id(57))],
+                ).unwrap();
+            }
+            let saved_file_link = if version >= 8 {
                 let (file, revision) = seed_share_file(&mut db);
                 let created = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -961,6 +983,7 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     6 => schema::migrate_library_publication,
                     7 => schema::migrate_external_identity,
                     8 => schema::migrate_folder_links,
+                    9 => schema::migrate_direct_grant_permission,
                     _ => unreachable!(),
                 };
                 migrate(&db, Some(hash.as_slice())).unwrap();
@@ -973,7 +996,9 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     5 => ("direct_grant_trash", "TRIGGER"),
                     6 => ("library_publication_trash", "TRIGGER"),
                     7 => ("external_identity_pending_handle", "INDEX"),
-                    _ => ("share_link_identity", "TRIGGER"),
+                    8 => ("share_link_identity", "TRIGGER"),
+                    9 => ("mutation_pending_upload", "INDEX"),
+                    _ => unreachable!(),
                 };
                 let create_sql: String = bound
                     .connection
@@ -1022,7 +1047,8 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             let grants: i64 = bound
                 .connection
                 .query_row(
-                    "SELECT count(*) FROM direct_grant WHERE grant_id=?1 AND root_id=?2",
+                    "SELECT count(*) FROM direct_grant WHERE grant_id=?1 AND root_id=?2
+                      AND permission='read' AND permission_version=1",
                     params![id(41), id(30)],
                     |r| r.get(0),
                 )
@@ -1032,7 +1058,25 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 .connection
                 .query_row("SELECT count(*) FROM library_publication", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(publications, 0);
+            assert_eq!(publications, i64::from(version >= 9));
+            if version >= 9 {
+                let trash = namespace::trashed(&bound.connection, &id(10)).unwrap();
+                assert_eq!(trash.len(), 1);
+                assert_eq!(trash[0].entry.name, "Retained folder");
+                let legacy_attempts: i64 = bound.connection.query_row(
+                    "SELECT count(*) FROM mutation m JOIN upload_attempt a USING(mutation_id)
+                     WHERE a.attempt_id=?1 AND m.ticket_key_id='poc-v1' AND m.state='admitted'
+                       AND NOT EXISTS(SELECT 1 FROM direct_upload_binding b WHERE b.mutation_id=m.mutation_id)",
+                    [id(56)], |row| row.get(0),
+                ).unwrap();
+                assert_eq!(legacy_attempts, 1);
+                for sql in [
+                    "UPDATE direct_grant SET permission='admin'",
+                    "UPDATE direct_grant SET permission_version=0",
+                ] {
+                    assert!(bound.connection.execute(sql, []).is_err());
+                }
+            }
             if version >= 5 {
                 let credential: (String, String, Vec<u8>, i64, i64) = bound.connection.query_row(
                     "SELECT account_id, name, verifier, credential_epoch, read_only FROM dav_credential WHERE credential_id=?1",
@@ -1117,6 +1161,7 @@ fn library_migration_rolls_back_schema_and_version_on_failure() {
     schema::migrate_library_publication(&db, None).unwrap();
     schema::migrate_external_identity(&db, None).unwrap();
     schema::migrate_folder_links(&db, None).unwrap();
+    schema::migrate_direct_grant_permission(&db, None).unwrap();
     assert_eq!(
         schema::apply_migrations(&db).unwrap(),
         schema::MigrationOutcome::AlreadyCurrent

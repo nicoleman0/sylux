@@ -5,7 +5,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
-  import { DirectSharingApi, type DirectGrant } from './direct-grants';
+  import { DirectSharingApi, type DirectGrant, type GrantPermission } from './direct-grants';
   import type { Folder } from './listing';
 
   let { client, folder, busy = $bindable(''), onclose }: {
@@ -15,6 +15,7 @@
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
   let selected = $state('');
+  let permission = $state<GrantPermission>('read');
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
   let lookupAttempt = $state(0);
   let accountInput = $state<HTMLInputElement | null>(null);
@@ -89,12 +90,16 @@
   async function add(): Promise<void> {
     if (busy || !loaded || !selected || handle !== selected) return;
     const target = selected;
+    const requestedPermission = folder.parent_id === null ? permission : 'read';
     busy = 'add'; error = ''; notice = '';
     try {
-      const saved = await sharing.grant(folder.id, target, controller.signal);
+      const saved = await sharing.grant(folder.id, target, controller.signal, requestedPermission === 'write' ? 'write' : undefined);
       if (controller.signal.aborted) return;
       grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-      handle = ''; selected = ''; notice = `Shared with ${saved.handle}.`;
+      handle = ''; selected = '';
+      notice = saved.permission && saved.permission !== requestedPermission
+        ? `${saved.handle} already has ${saved.permission === 'write' ? 'write' : 'read-only'} access.`
+        : `Shared with ${saved.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof HttpError && failure.status === 404) {
@@ -108,6 +113,37 @@
     if (!controller.signal.aborted && document.activeElement === document.body) {
       if (loaded) accountInput?.focus();
       else document.getElementById('direct-share-refresh')?.focus();
+    }
+  }
+
+  async function changePermission(grant: DirectGrant): Promise<void> {
+    if (busy || !loaded || folder.parent_id !== null) return;
+    const next = grant.permission === 'write' ? 'read' : 'write';
+    busy = `permission-${grant.id}`; error = ''; notice = '';
+    const label = next === 'write' ? 'write' : 'read-only';
+    try {
+      const saved = await sharing.setPermission(grant.id, next, grant.permission_version, controller.signal);
+      if (controller.signal.aborted) return;
+      grants = grants.map(item => item.id === saved.id ? saved : item);
+      notice = `${saved.handle} now has ${label} access.`;
+    } catch {
+      if (controller.signal.aborted) return;
+      try {
+        const latest = await sharing.grants(folder.id, controller.signal);
+        if (controller.signal.aborted) return;
+        grants = latest.items; publicationId = latest.publication_id;
+        if (grants.find(item => item.id === grant.id)?.permission === next) notice = `${grant.handle} has ${label} access.`;
+        else error = 'Access changed or the request did not complete. Review the current access.';
+      } catch {
+        if (controller.signal.aborted) return;
+        loaded = false; error = 'Could not confirm the permission. Refresh access before trying again.';
+      }
+    } finally { busy = ''; }
+    if (!controller.signal.aborted && (!loaded || !grants.some(item => item.id === grant.id))) {
+      await tick();
+      if (document.activeElement === document.body) {
+        document.getElementById(loaded ? 'direct-share-handle' : 'direct-share-refresh')?.focus();
+      }
     }
   }
 
@@ -221,7 +257,11 @@
             Everyone signed in now or in the future can browse, search, preview PDFs and download individual files in this library, including files added later. WebDAV cannot upload files, create folders or move new content into this published library.
           {/if}
         {:else}
-          Accounts you add can browse, search and download files in this {folder.parent_id === null ? 'library' : 'folder'}. They cannot change anything.
+          {#if folder.parent_id === null}
+            Write access lets recipients add, replace, rename, move and send items to your Trash.
+          {:else}
+            Accounts you add can browse, search and download files in this folder.
+          {/if}
         {/if}
       </Dialog.Description>
     </Dialog.Header>
@@ -266,16 +306,34 @@
             {/each}
           </ul>
         {/if}
-        <Button class="justify-self-start" disabled={!!busy || !selected} aria-busy={busy === 'add'} onclick={add}>
-          {busy === 'add' ? 'Sharing…' : 'Share'}
-        </Button>
+        <div class="flex flex-wrap items-end gap-2">
+          {#if folder.parent_id === null}
+            <div class="grid gap-1">
+              <Label for="direct-share-permission">Permission</Label>
+              <select id="direct-share-permission" class="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" bind:value={permission} disabled={!!busy}>
+                <option value="read">Read only</option>
+                <option value="write">Write</option>
+              </select>
+            </div>
+          {/if}
+          <Button disabled={!!busy || !selected} aria-busy={busy === 'add'} onclick={add}>
+            {busy === 'add' ? 'Sharing…' : 'Share'}
+          </Button>
+        </div>
       </div>
       {#if grants.length}
         <ul aria-label="Accounts with direct access" class="max-h-48 divide-y overflow-auto">
           {#each grants as item (item.id)}
             <li class="flex min-h-11 items-center justify-between gap-3 py-1">
-              <span class="min-w-0 [overflow-wrap:anywhere]">{item.handle}<span class="block text-xs text-muted-foreground">Read only</span></span>
-              <Button variant="ghost" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
+              <span class="min-w-0 [overflow-wrap:anywhere]">{item.handle}<span class="block text-xs text-muted-foreground">{item.permission === 'write' ? 'Write' : 'Read only'}</span></span>
+              <div class="flex flex-wrap justify-end gap-1">
+                {#if folder.parent_id === null && item.permission_version}
+                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`Change permission for ${item.handle}`} onclick={() => changePermission(item)}>
+                    {busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
+                  </Button>
+                {/if}
+                <Button variant="ghost" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
+              </div>
             </li>
           {/each}
         </ul>

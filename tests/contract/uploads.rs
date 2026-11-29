@@ -65,6 +65,456 @@ fn other_auth() -> Auth {
     auth(OTHER_SESSION, OTHER_SECRET, OTHER_CSRF)
 }
 
+async fn direct_grant(f: &Fixture) -> String {
+    let response = f
+        .mutate(
+            "POST",
+            &format!("/entries/{OWNER_ROOT}/direct-grants"),
+            &owner_auth(),
+            None,
+            &[("Content-Type", "application/json".into())],
+            serde_json::to_vec(&serde_json::json!({"handle":"other","permission":"write"}))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    response.json()["id"].as_str().unwrap().to_owned()
+}
+
+async fn direct_permission(f: &Fixture, grant: &str, permission: &str, version: i64) {
+    let response = f
+        .mutate(
+            "PATCH",
+            &format!("/direct-grants/{grant}"),
+            &owner_auth(),
+            None,
+            &[("Content-Type", "application/json".into())],
+            serde_json::to_vec(
+                &serde_json::json!({"permission":permission,"expected_version":version}),
+            )
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["permission_version"], version + 1);
+}
+
+struct DirectUpload {
+    id: String,
+    ticket: String,
+    parent_etag: String,
+    bytes: &'static [u8],
+    replacement_etag: Option<String>,
+}
+
+impl DirectUpload {
+    async fn admit(
+        f: &Fixture,
+        grant: &str,
+        generation: u64,
+        bytes: &'static [u8],
+        replace: Option<(&str, &str)>,
+    ) -> Self {
+        use serde_json::json;
+        let parent_etag = folder_etag(OWNER_ROOT, generation);
+        let mut body = json!({
+            "parent_id":OWNER_ROOT, "parent_etag":parent_etag,
+            "name":"delegated.bin", "length":bytes.len(), "sha256":hex(&Sha256::digest(bytes)),
+        });
+        if let Some((entry, tag)) = replace {
+            body["replacement"] = json!({"entry_id":entry,"etag":tag});
+        }
+        let mut request = body.clone();
+        request["scope"] = json!("upload_create");
+        request["grant"] = json!({"id":grant,"version":1});
+        let issued = f
+            .mutate(
+                "POST",
+                "/mutation-tickets",
+                &other_auth(),
+                None,
+                &[("Content-Type", "application/json".into())],
+                serde_json::to_vec(&request).unwrap(),
+            )
+            .await;
+        assert_eq!(issued.status, 201, "{}", issued.text());
+        let ticket = issued.header("x-mutation-id").unwrap().to_owned();
+        assert!(ticket.starts_with("v2."));
+        let condition = replace.map_or(("If-None-Match", "*"), |(_, tag)| ("If-Match", tag));
+        let admitted = f
+            .mutate(
+                "POST",
+                "/uploads",
+                &other_auth(),
+                Some(&ticket),
+                &[
+                    ("Content-Type", "application/json".into()),
+                    (condition.0, condition.1.into()),
+                ],
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .await;
+        assert_eq!(admitted.status, 201, "{}", admitted.text());
+        Self {
+            id: admitted.json()["upload_id"].as_str().unwrap().to_owned(),
+            ticket,
+            parent_etag,
+            bytes,
+            replacement_etag: replace.map(|(_, tag)| tag.to_owned()),
+        }
+    }
+
+    async fn full(&self, f: &Fixture) -> Response {
+        f.mutate(
+            "PUT",
+            &format!("/uploads/{}/content", self.id),
+            &other_auth(),
+            Some(&self.ticket),
+            &[("Content-Type", "application/octet-stream".into())],
+            self.bytes.to_vec(),
+        )
+        .await
+    }
+
+    async fn chunk(&self, f: &Fixture, offset: usize, chunk: &[u8]) -> Response {
+        f.mutate(
+            "PATCH",
+            &format!("/uploads/{}/content", self.id),
+            &other_auth(),
+            Some(&self.ticket),
+            &[
+                ("Content-Type", "application/octet-stream".into()),
+                ("Upload-Offset", offset.to_string()),
+                ("Upload-Checksum", hex(&Sha256::digest(chunk))),
+            ],
+            chunk.to_vec(),
+        )
+        .await
+    }
+
+    async fn commit(&self, f: &Fixture) -> Response {
+        let condition = self
+            .replacement_etag
+            .as_deref()
+            .map_or(("If-None-Match", "*"), |tag| ("If-Match", tag));
+        f.mutate(
+            "POST",
+            &format!("/uploads/{}/commit", self.id),
+            &other_auth(),
+            Some(&self.ticket),
+            &[
+                ("Content-Type", "application/json".into()),
+                (condition.0, condition.1.into()),
+            ],
+            serde_json::to_vec(&serde_json::json!({
+                "sha256":hex(&Sha256::digest(self.bytes)), "parent_etag":self.parent_etag,
+            }))
+            .unwrap(),
+        )
+        .await
+    }
+
+    async fn status(&self, f: &Fixture) -> Value {
+        let response = f
+            .request(
+                "GET",
+                &format!("/uploads/{}", self.id),
+                Some(&other_auth()),
+                &[],
+                vec![],
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.json()
+    }
+}
+
+#[tokio::test]
+async fn direct_upload_and_replacement_keep_owner_storage_and_recipient_attribution() {
+    use serde_json::json;
+    let f = Fixture::new("direct-uploads").await;
+    let grant = direct_grant(&f).await;
+    let old = DirectUpload::admit(&f, &grant, 1, b"original bytes", None).await;
+    let staged = old.full(&f).await;
+    assert_eq!(staged.status, 200, "{}", staged.text());
+    let committed = old.commit(&f).await;
+    assert_eq!(committed.status, 201, "{}", committed.text());
+    let old_id = committed.json()["entry_id"].as_str().unwrap().to_owned();
+    let old_tag = folder_etag(&old_id, 1);
+    let new = DirectUpload::admit(
+        &f,
+        &grant,
+        2,
+        b"replacement bytes",
+        Some((&old_id, &old_tag)),
+    )
+    .await;
+    assert_eq!(new.chunk(&f, 0, &new.bytes[..4]).await.status, 200);
+    assert_eq!(new.status(&f).await["bytes_received"], 4);
+    let staged = new.chunk(&f, 4, &new.bytes[4..]).await;
+    assert_eq!(staged.status, 200, "{}", staged.text());
+    let replaced = new.commit(&f).await;
+    assert_eq!(replaced.status, 201, "{}", replaced.text());
+    let committed = replaced.json();
+    assert_eq!(committed["owner_id"], OWNER_ID);
+    assert_eq!(committed["replaced_entry_id"], old_id);
+    let new_id = committed["entry_id"].as_str().unwrap();
+    let exact = f
+        .request(
+            "GET",
+            &format!("/shared/grants/{grant}/entries/{new_id}/content"),
+            Some(&other_auth()),
+            &[],
+            vec![],
+        )
+        .await;
+    assert_eq!(exact.status, 200);
+    assert_eq!(exact.body, new.bytes);
+    for (actor, expected) in [
+        (
+            owner_auth(),
+            json!({"files_bytes":new.bytes.len(),"trash_bytes":old.bytes.len()}),
+        ),
+        (other_auth(), json!({"files_bytes":0,"trash_bytes":0})),
+    ] {
+        let response = f
+            .request("GET", "/me/usage", Some(&actor), &[], vec![])
+            .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json(), expected);
+    }
+    {
+        let db = f.db();
+        let db = db.lock().unwrap();
+        let identity: (String, String, String, String, i64) = db.query_row(
+            "SELECT e.owner_account_id,r.actor_account_id,m.principal_account_id,b.grant_id,b.permission_version
+             FROM mutation m JOIN revision r ON r.revision_id=m.result_revision_id
+             JOIN entry e USING(entry_id) JOIN direct_upload_binding b USING(mutation_id)
+             WHERE m.mutation_id=?1",
+            [&new.id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+        ).unwrap();
+        assert_eq!(
+            identity,
+            (OWNER_ID.into(), OTHER_ID.into(), OTHER_ID.into(), grant, 1)
+        );
+        let previous: (String, Vec<u8>) = db.query_row(
+            "SELECT e.state,r.sha256 FROM entry e JOIN revision r ON r.revision_id=e.current_revision_id WHERE e.entry_id=?1",
+            [&old_id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(
+            previous,
+            ("deleted".into(), Sha256::digest(old.bytes).to_vec())
+        );
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+async fn direct_upload_grant_loss_rejects_partial_and_staged_attempts_after_reupgrade() {
+    let mut f = Fixture::new("direct-grant-loss").await;
+    let barrier = Arc::new(sylux::http::uploads::UploadCommitTestBarrier::default());
+    f.commit_barrier = Some(barrier.clone());
+    f.restart().await;
+    let grant = direct_grant(&f).await;
+    let partial = DirectUpload::admit(&f, &grant, 1, b"uncommitted partial", None).await;
+    assert_eq!(partial.chunk(&f, 0, &partial.bytes[..5]).await.status, 200);
+    let full = DirectUpload::admit(&f, &grant, 1, b"uncommitted full", None).await;
+    assert_eq!(full.full(&f).await.status, 200);
+    barrier.arm();
+    let downgrade = async {
+        tokio::time::timeout(Duration::from_secs(5), barrier.wait_paused())
+            .await
+            .unwrap();
+        direct_permission(&f, &grant, "read", 1).await;
+        direct_permission(&f, &grant, "write", 2).await;
+        assert_eq!(full.status(&f).await["scope_active"], false);
+        assert_eq!(partial.status(&f).await["scope_active"], false);
+        barrier.release();
+    };
+    let (commit, ()) = tokio::join!(full.commit(&f), downgrade);
+    assert_eq!(commit.status, 404);
+    assert_eq!(partial.chunk(&f, 5, &partial.bytes[5..]).await.status, 404);
+    assert_eq!(full.status(&f).await["state"], "rejected");
+    assert_eq!(partial.status(&f).await["state"], "rejected");
+    f.restart().await;
+    let workers = f.workers.as_ref().unwrap();
+    let recovered = sylux::persistence::reconcile::reconcile(workers, &f.product)
+        .await
+        .unwrap();
+    assert!(recovered.ready);
+    let runner = sylux::domain::upload::PartialCleanup::start(
+        workers.clone(),
+        f.storage.clone().unwrap(),
+        Duration::from_millis(25),
+    );
+    for _ in 0..250 {
+        if f.count("SELECT count(*) FROM upload_attempt WHERE staging_path IN ('partial-cleaned','payload-reclaimed')") == 2 { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    runner.shutdown().await.unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM upload_attempt WHERE staging_path IN ('partial-cleaned','payload-reclaimed')"), 2);
+    assert_eq!(f.count("SELECT count(*) FROM entry WHERE kind='file'"), 0);
+    assert_eq!(
+        f.count("SELECT count(*) FROM upload_attempt WHERE writer_active=1"),
+        0
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+async fn direct_upload_revocation_wins_after_publish_and_a_new_grant_cannot_resume_it() {
+    let barrier = Arc::new(UploadCancelTestBarrier::default());
+    let f = Fixture::new_with_cancel_barrier("direct-revoke-after-publish", Some(barrier.clone()))
+        .await;
+    let grant = direct_grant(&f).await;
+    let upload = DirectUpload::admit(&f, &grant, 1, b"late publication", None).await;
+    barrier.arm_publish_pause();
+    let revoke = async {
+        tokio::time::timeout(Duration::from_secs(5), barrier.wait_publish_paused())
+            .await
+            .unwrap();
+        let response = f
+            .mutate(
+                "DELETE",
+                &format!("/direct-grants/{grant}"),
+                &owner_auth(),
+                None,
+                &[],
+                vec![],
+            )
+            .await;
+        assert_eq!(response.status, 204, "{}", response.text());
+        assert_ne!(direct_grant(&f).await, grant);
+        barrier.release_publish();
+    };
+    let (staged, ()) = tokio::join!(upload.full(&f), revoke);
+    assert_eq!(staged.status, 404, "{}", staged.text());
+    assert_eq!(upload.status(&f).await["state"], "rejected");
+    assert_eq!(
+        f.count("SELECT count(*) FROM upload_attempt WHERE writer_active=1"),
+        0
+    );
+    assert_eq!(f.count("SELECT count(*) FROM entry WHERE kind='file'"), 0);
+    let cleanup = sylux::domain::upload::reclaim_canceled_payloads(
+        f.workers.as_ref().unwrap(),
+        f.storage.clone().unwrap(),
+        &mut String::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleanup, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn direct_upload_recovers_a_lost_commit_and_reclaims_a_canceled_prepared_body() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut f = Fixture::new("direct-prepared-fault").await;
+    let fault = Arc::new(AtomicBool::new(true));
+    f.cleanup_fault = Some(Arc::new(move |boundary| {
+        if boundary == "publish.before_noreplace" && fault.swap(false, Ordering::SeqCst) {
+            return Err(sylux::persistence::payload::PayloadError::Io(
+                "synthetic_publish_failure",
+            ));
+        }
+        Ok(())
+    }));
+    let barrier = Arc::new(sylux::http::uploads::UploadCommitTestBarrier::default());
+    f.commit_barrier = Some(barrier.clone());
+    f.restart().await;
+    let grant = direct_grant(&f).await;
+    let failed = DirectUpload::admit(&f, &grant, 1, b"prepared before rename", None).await;
+    assert_eq!(failed.full(&f).await.status, 500);
+    assert_eq!(failed.status(&f).await["status"], "recovery_required");
+    assert_eq!(f.staging_files(), 1);
+    assert_eq!(
+        f.mutate(
+            "DELETE",
+            &format!("/uploads/{}", failed.id),
+            &other_auth(),
+            Some(&failed.ticket),
+            &[],
+            vec![]
+        )
+        .await
+        .status,
+        204
+    );
+    let reclaimed = sylux::domain::upload::reclaim_canceled_payloads(
+        f.workers.as_ref().unwrap(),
+        f.storage.clone().unwrap(),
+        &mut String::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reclaimed, 1);
+    assert_eq!(f.staging_files(), 0);
+
+    let upload = DirectUpload::admit(&f, &grant, 1, b"confirmed after status", None).await;
+    assert_eq!(upload.full(&f).await.status, 200);
+    barrier.lose_next_committed_result();
+    assert_eq!(upload.commit(&f).await.status, 500);
+    direct_permission(&f, &grant, "read", 1).await;
+    assert_eq!(upload.status(&f).await["state"], "committed");
+    assert_eq!(upload.commit(&f).await.status, 409);
+    f.restart().await;
+    let report = sylux::persistence::reconcile::reconcile(f.workers.as_ref().unwrap(), &f.product)
+        .await
+        .unwrap();
+    assert!(report.ready);
+    assert_eq!(upload.status(&f).await["state"], "committed");
+    assert_eq!(f.count("SELECT count(*) FROM entry WHERE kind='file'"), 1);
+    assert_eq!(f.count("SELECT count(*) FROM revision WHERE actor_account_id='00000000000000000000000000000002'"), 1);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn direct_upload_cannot_commit_after_either_account_is_disabled() {
+    for (account, response_status) in [(OWNER_ID, 404), (OTHER_ID, 401)] {
+        let f = Fixture::new("direct-disabled-account").await;
+        let grant = direct_grant(&f).await;
+        let upload =
+            DirectUpload::admit(&f, &grant, 1, b"private bytes awaiting commit", None).await;
+        assert_eq!(upload.full(&f).await.status, 200);
+        f.workers
+            .as_ref()
+            .unwrap()
+            .transact(move |tx| {
+                tx.execute(
+                    "UPDATE account SET enabled=0 WHERE account_id=?1",
+                    [account],
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(upload.commit(&f).await.status, response_status);
+        let runner = sylux::domain::upload::PartialCleanup::start(
+            f.workers.clone().unwrap(),
+            f.storage.clone().unwrap(),
+            Duration::from_millis(25),
+        );
+        for _ in 0..250 {
+            if f.count("SELECT count(*) FROM upload_attempt WHERE staging_path='payload-reclaimed'")
+                == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        runner.shutdown().await.unwrap();
+        assert_eq!(
+            f.count("SELECT count(*) FROM upload_attempt WHERE staging_path='payload-reclaimed'"),
+            1
+        );
+        assert_eq!(
+            f.count("SELECT count(*) FROM mutation WHERE state='rejected'"),
+            1
+        );
+        assert_eq!(f.count("SELECT count(*) FROM entry WHERE kind='file'"), 0);
+        f.close().await;
+    }
+}
+
 struct Fixture {
     owner: FixtureRoot,
     product: PathBuf,
