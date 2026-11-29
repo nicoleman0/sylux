@@ -75,7 +75,8 @@ test('a tall image can be scrolled at fit width and on both axes after zooming',
 
 test('whole image keeps small images at intrinsic size while fit width and zoom can enlarge them', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
-  const bytes = await page.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = 48; canvas.height = 32; return fetch(canvas.toDataURL()).then(response => response.arrayBuffer()); });
+  const png = await page.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = 48; canvas.height = 32; return canvas.toDataURL().split(',')[1]; });
+  const bytes = Buffer.from(png, 'base64');
   const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '"root:1"' };
   const image = { id: 'image', parent_id: root.id, name: 'small.png', kind: 'file', size: bytes.byteLength, etag: '"1"' };
   await page.route('**/*', async route => {
