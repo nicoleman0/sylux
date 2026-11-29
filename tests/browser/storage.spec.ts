@@ -842,6 +842,8 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
 
 test('a named writer works in the selected library and the owner keeps recovery', { annotation: { type: 'harness_case', description: 'storage_direct_write' } }, async () => {
   test.setTimeout(120_000);
+  const actionTimeout = 10_000;
+  context.setDefaultTimeout(actionTimeout);
   const owner = `write-owner-${phase}`;
   const recipient = `write-recipient-${phase}`;
   const pass = 'Disposable direct write password';
@@ -903,6 +905,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
   await page.setViewportSize({ width: 1440, height: 900 });
 
   const reader = await storageContext();
+  reader.setDefaultTimeout(actionTimeout);
   try {
     const tab = await reader.newPage();
     await tab.goto(origin);
@@ -918,27 +921,36 @@ test('a named writer works in the selected library and the owner keeps recovery'
       await expect(button(tab, 'Choose files')).toBeVisible();
       expect(await tab.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
-    await button(tab, 'New folder').press('Enter');
+    const newFolder = button(tab, 'New folder');
+    await expect(newFolder).toBeEnabled();
+    await newFolder.press('Enter');
     const folderDialog = tab.getByRole('dialog', { name: 'Create folder', exact: true });
     await expect(folderDialog.getByLabel('Folder name')).toBeFocused();
     await folderDialog.getByLabel('Folder name').fill('Destination');
     await folderDialog.getByLabel('Folder name').press('Enter');
     await expect(tab.getByRole('link', { name: 'Destination', exact: true })).toBeVisible();
-    const file = (name: string, bytes: string) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
     const input = tab.getByLabel('Choose shared files to upload');
-    await input.setInputFiles(file('added.bin', 'first bytes'));
+    async function uploadFile(name: string, bytes: string) {
+      await expect(input).toBeEnabled();
+      await input.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+    }
+    await uploadFile('added.bin', 'first bytes');
     await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
-    await input.setInputFiles(file('added.bin', 'replacement bytes'));
+    await uploadFile('added.bin', 'replacement bytes');
     const replace = tab.getByRole('dialog', { name: 'Replace added.bin?', exact: true });
     await replace.getByRole('button', { name: 'Replace file' }).press('Enter');
     await expect.poll(() => tab.evaluate(() => document.activeElement?.id)).toMatch(/^shared-(title|choose-file)$/);
     await expect(tab.getByText('The previous file is in the owner’s Trash.', { exact: true })).toBeVisible();
 
     async function entryAction(name: string, action: string) {
-      await button(tab, `Options for ${name}`).press('Enter');
+      const options = button(tab, `Options for ${name}`);
+      await expect(options).toBeEnabled();
+      await options.press('Enter');
       await expect(tab.getByRole('menuitem', { name: 'Share', exact: true })).toHaveCount(0);
       await expect(tab.getByRole('menuitem', { name: 'Copy', exact: true })).toHaveCount(0);
-      await tab.getByRole('menuitem', { name: action, exact: true }).press('Enter');
+      const item = tab.getByRole('menuitem', { name: action, exact: true });
+      await expect(item).toBeEnabled();
+      await item.press('Enter');
     }
     await entryAction('added.bin', 'Rename');
     const rename = tab.getByRole('dialog', { name: 'Rename added.bin', exact: true });
@@ -1000,8 +1012,8 @@ test('a named writer works in the selected library and the owner keeps recovery'
         await route.continue();
       }, { times: 1 });
       try {
-        await input.setInputFiles(file(filename, 'never committed'));
-        await expect.poll(() => reached, { timeout: 10_000 }).toBe(true);
+        await uploadFile(filename, 'never committed');
+        await expect.poll(() => reached, { timeout: actionTimeout }).toBe(true);
         await change();
       } finally { gate.resolve(); }
     }
@@ -1028,9 +1040,13 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(button(page, 'Restore added.bin')).toHaveCount(0);
     await button(tab, 'Refresh shared files').press('Enter');
     await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
-    const saved = tab.waitForEvent('download');
-    await button(tab, 'Download added.bin').press('Enter');
-    expect(fs.readFileSync((await (await saved).path())!)).toEqual(Buffer.from('first bytes'));
+    const restoredDownload = button(tab, 'Download added.bin');
+    await expect(restoredDownload).toBeEnabled();
+    const [saved] = await Promise.all([
+      tab.waitForEvent('download', { timeout: actionTimeout }),
+      restoredDownload.press('Enter'),
+    ]);
+    expect(fs.readFileSync((await saved.path())!)).toEqual(Buffer.from('first bytes'));
 
     await button(page, 'Libraries').click();
     await button(page, `Share ${library}`).press('Enter');
@@ -1043,8 +1059,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await closeShare.click();
 
     await button(tab, 'Refresh shared files').press('Enter');
-    await expect(input).toBeEnabled();
-    await input.setInputFiles(file('published.bin', 'signed-in publication'));
+    await uploadFile('published.bin', 'signed-in publication');
     await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
     await tab.setViewportSize({ width: 1440, height: 900 });
     await button(tab, 'Shared with all').press('Enter');
@@ -1062,8 +1077,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(publicField).toBeFocused();
     const publicUrl = await publicField.inputValue();
     await publicDialog.getByRole('button', { name: 'Done', exact: true }).press('Enter');
-    await expect(input).toBeEnabled();
-    await input.setInputFiles(file('public-denied.bin', 'owner approval required'));
+    await uploadFile('public-denied.bin', 'owner approval required');
     await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
     await expect(tab.getByRole('link', { name: 'public-denied.bin', exact: true })).toHaveCount(0);
 
@@ -1075,8 +1089,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(blockPublic).toBeFocused();
     await closeShare.click();
     await button(tab, 'Refresh shared files').press('Enter');
-    await expect(input).toBeEnabled();
-    await input.setInputFiles(file('public-allowed.bin', 'public contribution'));
+    await uploadFile('public-allowed.bin', 'public contribution');
     await expect(tab.getByRole('link', { name: 'public-allowed.bin', exact: true })).toBeVisible();
 
     await changeBeforeCommit('public-stale.bin', async () => {
@@ -1090,17 +1103,19 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(tab.getByRole('link', { name: 'public-stale.bin', exact: true })).toHaveCount(0);
     await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
     await button(tab, 'Refresh shared files').press('Enter');
-    await expect(input).toBeEnabled();
-    await input.setInputFiles(file('public-denied-again.bin', 'owner approval removed'));
+    await uploadFile('public-denied-again.bin', 'owner approval removed');
     await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
 
     const signedOut = await storageContext();
+    signedOut.setDefaultTimeout(actionTimeout);
     try {
       const publicTab = await signedOut.newPage();
       expect((await publicTab.goto(publicUrl))?.status()).toBe(200);
-      const download = publicTab.waitForEvent('download');
-      await publicTab.getByRole('link', { name: 'public-allowed.bin Download', exact: true }).press('Enter');
-      expect(fs.readFileSync((await (await download).path())!)).toEqual(Buffer.from('public contribution'));
+      const [download] = await Promise.all([
+        publicTab.waitForEvent('download', { timeout: actionTimeout }),
+        publicTab.getByRole('link', { name: 'public-allowed.bin Download', exact: true }).press('Enter'),
+      ]);
+      expect(fs.readFileSync((await download.path())!)).toEqual(Buffer.from('public contribution'));
       await expect(publicTab.getByRole('link', { name: /^public-(denied|stale)/ })).toHaveCount(0);
     } finally { await signedOut.close(); }
 
