@@ -15,7 +15,7 @@
   let customScale = $state(1);
 
   const widthScale = $derived(naturalWidth && width ? width / naturalWidth : 1);
-  const wholeScale = $derived(naturalHeight && height ? Math.min(widthScale, height / naturalHeight) : 1);
+  const wholeScale = $derived(naturalHeight && height ? Math.min(1, widthScale, height / naturalHeight) : 1);
   const scale = $derived(mode === 'whole' ? wholeScale : mode === 'width' ? widthScale : mode === 'actual' ? 1 : customScale);
   const minScale = $derived(Math.min(0.05, wholeScale));
   const maxScale = $derived(Math.max(8, widthScale));

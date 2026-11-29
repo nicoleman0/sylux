@@ -10,7 +10,7 @@ test('a tall image can be scrolled at fit width and on both axes after zooming',
   });
   const bytes = Buffer.from(png, 'base64');
   const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '"root:1"' };
-  const image = { id: 'image', parent_id: root.id, name: 'tall.png', kind: 'file', size: bytes.length, etag: '"1"' };
+  const image = { id: 'image', parent_id: root.id, name: 'tall.png', kind: 'file', size: bytes.byteLength, etag: '"1"' };
   await page.route('**/*', async route => {
     switch (new URL(route.request().url()).pathname) {
       case '/auth/csrf': return route.fulfill({ json: { csrf_token: 'csrf' } });
@@ -18,7 +18,7 @@ test('a tall image can be scrolled at fit width and on both axes after zooming',
       case '/libraries': return route.fulfill({ json: { items: [root] } });
       case '/folders/root/path': return route.fulfill({ json: { items: [root] } });
       case '/folders/root/children': return route.fulfill({ json: { items: [image], next_cursor: null, has_more: false } });
-      case '/entries/image/content': return route.fulfill({ contentType: 'image/png', body: bytes });
+      case '/entries/image/content': return route.fulfill({ contentType: 'image/png', body: Buffer.from(bytes) });
       default: return route.continue();
     }
   });
@@ -70,4 +70,39 @@ test('a tall image can be scrolled at fit width and on both axes after zooming',
   await expect(dialog.getByRole('button', { name: 'Close preview' })).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(file).toBeFocused();
+});
+
+
+test('whole image keeps small images at intrinsic size while fit width and zoom can enlarge them', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  const bytes = await page.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = 48; canvas.height = 32; return fetch(canvas.toDataURL()).then(response => response.arrayBuffer()); });
+  const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '"root:1"' };
+  const image = { id: 'image', parent_id: root.id, name: 'small.png', kind: 'file', size: bytes.byteLength, etag: '"1"' };
+  await page.route('**/*', async route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/auth/csrf': return route.fulfill({ json: { csrf_token: 'csrf' } });
+      case '/auth/local': return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
+      case '/libraries': return route.fulfill({ json: { items: [root] } });
+      case '/folders/root/path': return route.fulfill({ json: { items: [root] } });
+      case '/folders/root/children': return route.fulfill({ json: { items: [image], next_cursor: null, has_more: false } });
+      case '/entries/image/content': return route.fulfill({ contentType: 'image/png', body: Buffer.from(bytes) });
+      default: return route.continue();
+    }
+  });
+  await page.goto('/#files/root');
+  await page.getByLabel('Account name').fill('owner');
+  await page.getByLabel('Password', { exact: true }).fill('password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Preview small.png', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Preview small.png' });
+  const img = dialog.locator('img');
+  await expect(img).toHaveJSProperty('naturalWidth', 48);
+  await expect(img).toHaveJSProperty('naturalHeight', 32);
+  await expect.poll(() => img.evaluate(el => [el.clientWidth, el.clientHeight])).toEqual([48, 32]);
+  await dialog.getByRole('button', { name: 'Fit width' }).click();
+  await expect.poll(() => img.evaluate(el => el.clientWidth)).toBeGreaterThan(48);
+  await dialog.getByRole('button', { name: '100% (actual size)' }).click();
+  await expect.poll(() => img.evaluate(el => el.clientWidth)).toBe(48);
+  await dialog.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => img.evaluate(el => el.clientWidth)).toBeGreaterThan(48);
 });
