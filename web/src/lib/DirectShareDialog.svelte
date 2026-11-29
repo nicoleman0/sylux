@@ -28,6 +28,7 @@
   };
   const outcomes = new SvelteMap<string, { kind: keyof typeof outcomeMessages; requested: GrantSettings }>();
   const mismatches = new SvelteMap<string, GrantSettings>();
+  let pendingAccessChange: { id: string; requested: GrantSettings } | null = null;
   let pickerOpen = $state(false);
   let selectionAnnouncement = $state('');
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
@@ -127,12 +128,28 @@
     return false;
   }
 
+  function reconcileAccessChange(observed: DirectGrant, requested: GrantSettings): boolean {
+    if (accessMatches(observed, requested)) {
+      mismatches.delete(observed.id);
+      return true;
+    }
+    const earlier = mismatches.get(observed.id);
+    if (!earlier || accessMatches(observed, earlier)) mismatches.set(observed.id, requested);
+    return false;
+  }
+
   function observeAccess(response: Awaited<ReturnType<DirectSharingApi['grants']>>): number {
     grants = response.items;
     publicationId = response.publication_id;
     for (const [id, requested] of mismatches) {
       const grant = grants.find(item => item.id === id);
       if (!grant || accessMatches(grant, requested)) mismatches.delete(id);
+    }
+    if (pendingAccessChange) {
+      const { id, requested } = pendingAccessChange;
+      const observed = grants.find(grant => grant.id === id);
+      if (observed) reconcileAccessChange(observed, requested);
+      pendingAccessChange = null;
     }
     let confirmed = 0;
     for (const account of selected) {
@@ -221,12 +238,9 @@
       : `Contributions to folders with public links ${requested.allow_public_link_writes ? 'allowed' : 'blocked'} for ${grant.handle}.`;
 
     function report(observed: DirectGrant | undefined): void {
-      if (observed && accessMatches(observed, requested)) {
-        const earlier = mismatches.get(observed.id);
-        if (earlier && accessMatches(observed, earlier)) mismatches.delete(observed.id);
+      if (observed && reconcileAccessChange(observed, requested)) {
         notice = confirmation;
       } else if (observed) {
-        mismatches.set(observed.id, requested);
         error = 'Access differs from your request. Review the current access.';
       } else {
         error = 'The grant is no longer available. Review the current access.';
@@ -247,7 +261,7 @@
         report(grants.find(item => item.id === grant.id));
       } catch {
         if (controller.signal.aborted) return;
-        mismatches.set(grant.id, requested);
+        pendingAccessChange = { id: grant.id, requested };
         loaded = false; error = 'Could not confirm the change. Refresh access before trying again.';
       }
     } finally { busy = ''; }

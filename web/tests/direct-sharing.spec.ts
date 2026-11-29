@@ -477,3 +477,66 @@ test('shows different access after POST, readback and retry until the owner expl
   await expect(dialog.getByText('Contributions to folders with public links allowed for alex.')).toBeVisible();
   expect(changes).toEqual([3, 4].map(expected_version => ({ permission: 'write', allow_public_link_writes: true, expected_version })));
 });
+
+for (const scenario of [
+  { name: 'PATCH response', saved: true, lostResponse: false, failedReadback: false },
+  { name: 'immediate readback', saved: true, lostResponse: true, failedReadback: false },
+  { name: 'manual refresh', saved: true, lostResponse: true, failedReadback: true },
+  { name: 'unconfirmed readback', saved: false, lostResponse: true, failedReadback: false },
+  { name: 'unconfirmed manual refresh', saved: false, lostResponse: true, failedReadback: true },
+]) {
+  test(`reconciles a different explicit access choice after ${scenario.name}`, async ({ page }) => {
+    let grant = { id: 'alex', handle: 'alex', permission: 'write', allow_public_link_writes: false, permission_version: 3 };
+    let shared = false;
+    let failNextRead = false;
+    await mockPrivateLibraries(page);
+    await page.route('**/entries/field-work/direct-grants*', route => {
+      if (new URL(route.request().url()).searchParams.has('q')) return route.fulfill({ json: { items: ['alex'] } });
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({ handle: 'alex', permission: 'write', allow_public_link_writes: true });
+        shared = true;
+        return route.fulfill({ json: grant });
+      }
+      if (failNextRead) {
+        failNextRead = false;
+        return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+      }
+      return route.fulfill({ json: { items: shared ? [grant] : [], publication_id: null } });
+    });
+    await page.route('**/direct-grants/alex', route => {
+      expect(route.request().method()).toBe('PATCH');
+      expect(route.request().postDataJSON()).toEqual({ permission: 'read', allow_public_link_writes: false, expected_version: 3 });
+      if (scenario.saved) grant = { ...grant, permission: 'read', permission_version: 4 };
+      failNextRead = scenario.failedReadback;
+      return scenario.lostResponse ? route.abort('connectionreset') : route.fulfill({ json: grant });
+    });
+
+    await page.goto('/#libraries');
+    await signInLibraryOwner(page);
+    await page.getByRole('button', { name: 'Share Field work', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Share Field work' });
+    await dialog.getByRole('combobox', { name: 'Account name' }).fill('alex');
+    await dialog.getByRole('option', { name: 'alex', exact: true }).click();
+    await dialog.getByLabel('Permission').selectOption('write');
+    await dialog.getByRole('checkbox', { name: 'Allow contributions to folders with public links' }).check();
+    await dialog.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+
+    const row = dialog.getByRole('list', { name: 'Accounts with direct access' }).getByRole('listitem');
+    const priorNote = 'Existing access kept. Requested permission: Write with public contributions.';
+    await expect(row.getByRole('status')).toHaveText(priorNote);
+    await row.getByRole('button', { name: 'Make read-only for alex' }).press('Enter');
+    if (scenario.failedReadback) {
+      await expect(dialog.getByRole('alert')).toHaveText('Could not confirm the change. Refresh access before trying again.');
+      await dialog.getByRole('button', { name: 'Refresh access' }).press('Enter');
+    } else if (!scenario.saved) {
+      await expect(dialog.getByRole('alert')).toHaveText('Access differs from your request. Review the current access.');
+    }
+    if (scenario.saved) {
+      await expect(row.getByText('Read only', { exact: true })).toBeVisible();
+      await expect(row.getByRole('status')).toHaveCount(0);
+    } else {
+      await expect(row.getByText('Write with public contributions blocked', { exact: true })).toBeVisible();
+      await expect(row.getByRole('status')).toHaveText(priorNote);
+    }
+  });
+}
