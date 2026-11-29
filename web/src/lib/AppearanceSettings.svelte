@@ -94,7 +94,6 @@
 </script>
 
 <section class="settings-section appearance-section" aria-labelledby="settings-title">
-  <h1 id="settings-title" tabindex="-1">Appearance</h1>
   {#if loading}<p role="status">Loading appearance…</p>{/if}
   <form onsubmit={save} class="appearance-layout" aria-busy={busy}>
     <div class="appearance-fields">
@@ -127,7 +126,6 @@
 <style>
   .appearance-section { container-type: inline-size; }
   .appearance-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 24px; }
-  #settings-title:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
   @container (min-width: 640px) {
     .appearance-layout { grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); column-gap: 32px; }
   }

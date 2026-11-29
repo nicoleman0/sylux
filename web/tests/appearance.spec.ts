@@ -144,6 +144,31 @@ test('appearance form fits both themes and narrow layout with keyboard focus', a
   }
 });
 
+test('settings tabs stay in place when switching appearance', async ({ page }) => {
+  await fixture(page);
+  await settings(page);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+    const before = (await nav.boundingBox())!;
+    for (const name of ['Accounts', 'Appearance', 'Instance', 'Appearance']) {
+      const tab = page.getByRole('button', { name, exact: true });
+      await tab.focus();
+      await page.keyboard.press('Enter');
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute('aria-current', 'page');
+      const after = (await nav.boundingBox())!;
+      expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+      expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+      expect(Math.abs(after.width - before.width)).toBeLessThan(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await expect(page.getByRole('region', { name: 'Appearance', exact: true })).toBeVisible();
+    if (width === 1440) expect((await page.locator('.appearance-section').boundingBox())!.width).toBeGreaterThan(before.width);
+    await page.screenshot({ path: test.info().outputPath(`tabs-${width}.png`), fullPage: true, animations: 'disabled' });
+  }
+});
+
 test('custom accents have readable foreground pairs against rendered surfaces', async ({ page }) => {
   await fixture(page);
   await page.goto('/#files/root');
