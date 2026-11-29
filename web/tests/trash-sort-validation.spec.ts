@@ -9,7 +9,7 @@ class ResponseTransport implements ApiTransport {
 }
 
 const entry = (id: string, name: string, fields: Partial<DeletedEntry> = {}): DeletedEntry => ({
-  id, name, kind: 'file', parent_id: 'parent', size: 1, original_path: [], etag: `${id}:1`, ...fields,
+  id, name, kind: 'file', parent_id: 'parent', size: 1, library_name: 'Files', original_path: [], etag: `${id}:1`, ...fields,
 });
 const response = (items: DeletedEntry[]) => ({ items, next_cursor: null, has_more: false });
 const sorts: ResultSort[] = ['name_asc', 'name_desc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc', 'location_asc', 'location_desc'];

@@ -11,10 +11,11 @@ async function workspace(page: Page, fileNames: readonly string[] = longNames) {
     if (path === '/setup') return route.fulfill({ json: { setupRequired: false, user: null } });
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
-    if (path === '/folders/children' || path === '/folders/root/children') return route.fulfill({ json: { root, items: entries, has_more: false, next_cursor: null } });
+    if (path === '/folders/root/path' || path === '/libraries') return route.fulfill({ json: { items: [root] } });
+    if (path === '/folders/root/children') return route.fulfill({ json: { items: entries, has_more: false, next_cursor: null } });
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

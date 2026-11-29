@@ -599,7 +599,7 @@ async fn offline_recovery_preserves_setup_private_inventory_and_downloads_after_
                 .unwrap();
             staged.write_chunk(bytes).unwrap();
             let published = staged.publish(digest).unwrap();
-            db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','',x'',1)",params![root_id,account]).unwrap();
+            db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,'Files',x'46696c6573')",params![root_id,account]).unwrap();
             db.execute(
                 "INSERT INTO blob(blob_id,shard,length,sha256) VALUES(?1,?2,?3,?4)",
                 params![
@@ -626,12 +626,27 @@ async fn offline_recovery_preserves_setup_private_inventory_and_downloads_after_
     assert_eq!(other.status, 200);
     let other_auth = Authenticated::from_response(&other);
     let mut listings = Vec::new();
-    for (cookie, file_id) in [
-        (&old_auth.cookie, owner_file),
-        (&other_auth.cookie, other_file),
+    for (cookie, file_id, root_id) in [
+        (
+            &old_auth.cookie,
+            owner_file,
+            "00000000000000000000000000000101",
+        ),
+        (
+            &other_auth.cookie,
+            other_file,
+            "00000000000000000000000000000102",
+        ),
     ] {
         let listing = fixture
-            .request("GET", "/folders/children", Some(cookie), None, None, None)
+            .request(
+                "GET",
+                &format!("/folders/{root_id}/children"),
+                Some(cookie),
+                None,
+                None,
+                None,
+            )
             .await;
         assert_eq!(listing.status, 200);
         listings.push(listing.body);
@@ -681,15 +696,32 @@ async fn offline_recovery_preserves_setup_private_inventory_and_downloads_after_
     let response = fixture.login(&pre, "owner", NEW).await;
     assert_eq!(response.status, 200);
     let new_auth = Authenticated::from_response(&response);
-    for (index, (cookie, file_id, foreign_id)) in [
-        (&new_auth.cookie, owner_file, other_file),
-        (&other_auth.cookie, other_file, owner_file),
+    for (index, (cookie, file_id, foreign_id, root_id)) in [
+        (
+            &new_auth.cookie,
+            owner_file,
+            other_file,
+            "00000000000000000000000000000101",
+        ),
+        (
+            &other_auth.cookie,
+            other_file,
+            owner_file,
+            "00000000000000000000000000000102",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let listing = fixture
-            .request("GET", "/folders/children", Some(cookie), None, None, None)
+            .request(
+                "GET",
+                &format!("/folders/{root_id}/children"),
+                Some(cookie),
+                None,
+                None,
+                None,
+            )
             .await;
         assert_eq!(listing.status, 200);
         assert_eq!(listing.body, listings[index]);
@@ -1061,11 +1093,38 @@ impl TestFixture {
 }
 
 #[tokio::test]
+async fn administrator_created_local_account_starts_without_libraries() {
+    let fixture = TestFixture::new("local-account-libraries").await;
+    let admin = fixture.authenticated().await;
+    let response = fixture
+        .request(
+            "POST",
+            "/accounts",
+            Some(&admin.cookie),
+            Some(&fixture.origin),
+            Some(&admin.csrf),
+            Some(serde_json::json!({"handle": "member", "password": PASSWORD}).to_string()),
+        )
+        .await;
+    assert_eq!(response.status, 204);
+    let member = fixture.sign_in("member").await;
+    let response = fixture
+        .request("GET", "/libraries", Some(&member.cookie), None, None, None)
+        .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&response.body).unwrap(),
+        serde_json::json!({"items": []})
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn account_authority_changes_revoke_sessions_preserve_passwords_and_private_files() {
     let fixture = TestFixture::new("account-authority").await;
     fixture.seed_account(SECOND_ACCOUNT, "second", "user", true);
     fixture.db().lock().unwrap().execute(
-        "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','',x'',1)",
+        "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,'Files',x'46696c6573')",
         params![PRIVATE_ROOT,ACCOUNT_ID],
     ).unwrap();
     let bytes = b"synthetic private content";

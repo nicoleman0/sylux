@@ -102,8 +102,8 @@ impl Fixture {
                 params![actor.account, actor.handle],
             )
             .unwrap();
-            db.execute("INSERT INTO entry(entry_id,owner_account_id,kind,original_name,name_key,name_key_version)
-                VALUES(?1,?2,'folder','',x'',1)", params![actor.root, actor.account]).unwrap();
+            db.execute("INSERT INTO entry(entry_id,owner_account_id,kind,original_name,name_key,name_key_version,library_name,library_name_key)
+                VALUES(?1,?2,'folder','',x'',1,'Files',x'46696c6573')", params![actor.root, actor.account]).unwrap();
             db.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at)
                 VALUES(?1,?2,0,?3,?4,?5,?6,?7)",
                 params![actor.session,actor.account,verifier(&actor.secret).as_slice(),verifier(&actor.csrf).as_slice(),now,now+3600,now+7200]).unwrap();
@@ -256,10 +256,10 @@ impl Fixture {
     async fn folder(&self, parent: &str, name: &str) -> Value {
         self.json(
             "POST",
-            "/folders/children",
+            &format!("/folders/{parent}/children"),
             &ALICE,
             "",
-            json!({"parent_id":parent,"name":name}),
+            json!({"name":name}),
             201,
         )
         .await

@@ -44,9 +44,9 @@ async function backend(page: Page, fault?: { name: string; outcome: 'failed' | '
       while (entry) { items.unshift(entry); entry = entry.parent_id ? folder(entry.parent_id) : undefined; }
       return items[0]?.id === root.id ? json({ items }) : json({ code: 'not_found' }, 404);
     }
-    if (path === '/folders/children' && request.method() === 'GET') return json({ root, items: entries.filter(entry => entry.parent_id === 'root'), next_cursor: null, has_more: false });
-    if (path === '/folders/children' && request.method() === 'POST') {
-      const body = request.postDataJSON() as { parent_id: string; name: string };
+    if (path === '/libraries') return json({ items: [root] });
+    if (/^\/folders\/[^/]+\/children$/.test(path) && request.method() === 'POST') {
+      const body = { ...request.postDataJSON() as { name: string }, parent_id: decodeURIComponent(path.split("/")[2]!) };
       events.push({ kind: 'folder', name: body.name, parent: body.parent_id });
       if (entries.some(entry => entry.parent_id === body.parent_id && entry.name === body.name)) return json({ code: 'name_conflict' }, 409);
       const entry: TestEntry = { id: `folder-${++sequence}`, parent_id: body.parent_id, name: body.name, kind: 'folder', etag: '"folder:1"' };
@@ -104,7 +104,7 @@ async function backend(page: Page, fault?: { name: string; outcome: 'failed' | '
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -857,7 +857,7 @@ test('all bytes sent never implies completion when the final save outcome is unk
 test('confirmed save counts update while final batch revalidation is held', async ({ page }) => {
   const store = await backend(page);
   const gate = deferred();
-  await page.route('**/folders/children*', async route => {
+  await page.route('**/folders/root/children*', async route => {
     if (route.request().method() === 'GET' && store.entries.some(entry => entry.name === 'confirmed.txt')) await gate.promise;
     return route.fallback();
   });
@@ -1033,7 +1033,7 @@ for (const boundary of ['files', 'back']) {
       if (holdFirst) { holdFirst = false; navigationStarted.resolve(); await navigation.promise; }
       await route.fallback();
     });
-    if (boundary === 'files') await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+    if (boundary === 'files') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
     else await page.goBack();
     await navigationStarted.promise;
     saving.resolve();
@@ -1067,7 +1067,7 @@ for (const failure of ['unavailable', 'changed-session']) {
       await page.getByLabel('Account name').fill('owner');
       await page.getByLabel('Password', { exact: true }).fill('password');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-      await expect(page.getByRole('row', { name: 'Destination', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Account', exact: true }).click();
     }
     inspection.resolve();
@@ -1115,7 +1115,7 @@ for (const width of [1280, 390]) {
     expect(store.sent).toHaveLength(60);
     expect(requests.filter(path => path === '/folders/root/path?public_links=true')).toHaveLength(1);
     expect(requests.filter(path => path === '/folders/root/path')).toHaveLength(60);
-    expect(requests.filter(path => path.endsWith('/children'))).toEqual(['/folders/children', '/folders/root/children']);
+    expect(requests.filter(path => path.endsWith('/children'))).toEqual(['/folders/root/children']);
     await expect(page.getByRole('row', { name: 'batch-59.txt', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
     await expect(completed(page)).toHaveCount(0);

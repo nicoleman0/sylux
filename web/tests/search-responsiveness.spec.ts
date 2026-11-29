@@ -13,7 +13,7 @@ async function login(page: Page, includeProjects = false) {
     if (path === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'administrator', csrf_token: 'csrf' });
     if (path === '/accounts') return json([{ account_id: 'owner', handle: 'owner', role: 'administrator', enabled: true }]);
-    if (path === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/path') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: [file('notes.txt'), ...(includeProjects ? [projects] : [])], next_cursor: null, has_more: false });
     if (path === '/folders/projects/path') return json({ items: [root, projects] });
@@ -21,7 +21,7 @@ async function login(page: Page, includeProjects = false) {
     if (path === '/trash') return json({ items: [], next_cursor: null, has_more: false });
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

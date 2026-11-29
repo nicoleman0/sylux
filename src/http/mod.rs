@@ -190,10 +190,6 @@ pub fn router(state: AuthState) -> Router {
             get(entries::listing_folder).post(entries::create_in_folder),
         )
         .route(
-            "/folders/children",
-            get(entries::listing).post(entries::create),
-        )
-        .route(
             "/entries/{id}",
             axum::routing::patch(entries::rename).delete(entries::trash),
         )

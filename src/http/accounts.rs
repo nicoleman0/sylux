@@ -5,7 +5,7 @@ use super::{
         SessionCookie, decode_secret, origin_absent_or_matches, origin_matches, session_cookie,
     },
 };
-use crate::domain::{authz, names::NAME_KEY_VERSION};
+use crate::domain::authz;
 use axum::{
     Json,
     extract::{Path, State},
@@ -168,7 +168,7 @@ pub async fn create(
     else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let (Ok(account), Ok(root)) = (random_id(), random_id()) else {
+    let Ok(account) = random_id() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     response(state.workers.transact_result(move |tx| {
@@ -176,7 +176,6 @@ pub async fn create(
         let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE handle=?1)", [&input.handle], |r| r.get(0)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         if exists { return Err(StatusCode::CONFLICT); }
         tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier) VALUES(?1,?2,'user',1,0,?3)", params![account,input.handle,verifier]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','','',?3)", params![root,account,NAME_KEY_VERSION]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(())
     }).await)
 }

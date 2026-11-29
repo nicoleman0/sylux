@@ -25,7 +25,9 @@ for (const scenario of [
       if (pathname === '/instance') return json({ name: 'Sylux' });
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
       if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-      if (pathname === '/folders/children' || pathname === '/folders/root/children') {
+      if (pathname === '/libraries') return json({ items: [root] });
+      if (pathname === '/folders/root/path') return json({ items: [root] });
+      if (pathname === '/folders/root/children') {
         return json({ root, items: [folder], next_cursor: null, has_more: false });
       }
       if (pathname === '/entries/project/direct-grants') {
@@ -45,7 +47,7 @@ for (const scenario of [
       return route.continue();
     });
 
-    await page.goto('/');
+    await page.goto('/#files/root');
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -98,7 +100,9 @@ test('recipient lookup recovers from failure and ignores older results', async (
     if (pathname === '/instance') return json({ name: 'Sylux' });
     if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-    if (pathname === '/folders/children' || pathname === '/folders/root/children') {
+    if (pathname === '/libraries') return json({ items: [root] });
+    if (pathname === '/folders/root/path') return json({ items: [root] });
+    if (pathname === '/folders/root/children') {
       return json({ root, items: [folder], next_cursor: null, has_more: false });
     }
     if (pathname === '/entries/project/direct-grants') {
@@ -125,6 +129,13 @@ test('recipient lookup recovers from failure and ignores older results', async (
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeFocused();
+  const storage = page.getByRole('navigation', { name: 'Storage', exact: true });
+  await expect(storage.getByRole('button', { name: 'Shared with me', exact: true })).toBeVisible();
+  await expect(storage.getByRole('button', { name: 'Shared with all', exact: true })).toBeVisible();
+  await storage.getByRole('button', { name: 'Files', exact: true }).press('Enter');
+  await expect(page).toHaveURL(/#files\/root$/);
+  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeFocused();
   await page.getByRole('button', { name: 'Options for Project' }).click();
   await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
 

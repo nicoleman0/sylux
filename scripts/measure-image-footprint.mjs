@@ -94,7 +94,8 @@ async function setup(pid, cgroup, authorizationPath, idleSeconds) {
 
 async function workload(session, { files, fileMiB, workers, pid, cgroup }) {
   const length = fileMiB * 1024 ** 2;
-  const root = json(await request('GET', '/folders/children', { session, expect: 200 })).root;
+  const { items } = json(await request('GET', '/libraries', { session, expect: 200 }));
+  const root = items[0] ?? json(await request('POST', '/libraries', { session, body: { name: 'Files' }, expect: 201 }));
   const peak = { rssKiB: 0, cgroupBytes: 0 };
   const sampler = setInterval(() => {
     const s = snapshot(pid, cgroup);
@@ -124,7 +125,7 @@ async function workload(session, { files, fileMiB, workers, pid, cgroup }) {
   };
   const browser = async () => {
     while (running) {
-      await request('GET', '/folders/children?sort=name_asc&limit=100', { session, expect: 200 });
+      await request('GET', `/folders/${root.id}/children?sort=name_asc&limit=100`, { session, expect: 200 });
       listings++;
       await sleep(50);
     }

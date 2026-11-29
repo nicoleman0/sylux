@@ -760,8 +760,8 @@ mod tests {
         let committed = db.coordinator.commit(permit, SESSION, SECRET, NOW, move |tx| {
             observed.fetch_add(1, Ordering::SeqCst);
             tx.execute(
-                "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version)
-                 VALUES('22222222222222222222222222222222',?1,NULL,'folder','','',1)", [PRINCIPAL])?;
+                "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key)
+                 VALUES('22222222222222222222222222222222',?1,NULL,'folder','','',1,'Files',x'46696c6573')", [PRINCIPAL])?;
             tx.execute(
                 "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version)
                  VALUES('33333333333333333333333333333333',?1,'22222222222222222222222222222222','file','file',x'66696c65',1)", [PRINCIPAL])?;
@@ -980,8 +980,8 @@ mod tests {
                     [],
                 )?;
                 tx.execute(
-                    "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version)
-                     VALUES('66666666666666666666666666666666','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',NULL,'folder','','',1)",
+                    "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key)
+                     VALUES('66666666666666666666666666666666','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',NULL,'folder','','',1,'Files',x'46696c6573')",
                     [],
                 )?;
                 tx.execute(

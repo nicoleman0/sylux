@@ -59,6 +59,29 @@ async fn public_default_root_has_accessible_name() {
     let (status, _, body) = f.request("GET", &path, None, &[]).await;
     assert_eq!(status, 200);
     assert!(String::from_utf8(body).unwrap().contains(">Files</a>"));
+    let tag = folder_tag(&f, ROOT).await;
+    let (status, renamed) = f
+        .share_request(
+            "PATCH",
+            &format!("/entries/{ROOT}"),
+            GRANT_OWNER_ACTOR,
+            serde_json::json!({"name": "Archive"}),
+            Some(&tag),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(renamed["id"], ROOT);
+    let (status, _, body) = f.request("GET", public_path(&link), None, &[]).await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("<h1>Archive</h1>")
+    );
+    let (status, _, body) = f.request("GET", &path, None, &[]).await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8(body).unwrap().contains(">Archive</a>"));
 }
 
 #[tokio::test]

@@ -13,7 +13,9 @@ async function workspace(page: Page) {
     if (path === '/setup') return json({ setupRequired: false, user: null });
     if (path === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-    if (path === '/folders/children' || path === '/folders/root/children') {
+    if (path === '/libraries') return json({ items: [root] });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (path === '/folders/root/children') {
       await pending;
       return json({ root, items: [
         { id: 'known', parent_id: 'root', name: longName, kind: 'folder', size: bytes, etag: '"known:1"' },
@@ -26,7 +28,7 @@ async function workspace(page: Page) {
     if (path === '/entries/search') return json({ items: [{ entry: { id: 'known', parent_id: 'root', name: longName, kind: 'folder', etag: '"known:1"' }, location: [root] }], next_cursor: null, has_more: false });
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

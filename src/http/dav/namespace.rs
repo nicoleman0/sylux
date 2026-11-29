@@ -11,7 +11,7 @@ const MAX_CHILDREN: i64 = 2048;
 macro_rules! select_entries {
     ($filter:literal) => {
         concat!(
-            "SELECT e.entry_id,e.parent_id,coalesce(e.library_display_name,e.original_name), ",
+            "SELECT e.entry_id,e.parent_id,coalesce(e.library_name,e.original_name), ",
             "e.kind,e.generation,r.revision_id,b.blob_id,b.length,b.sha256,r.committed_at ",
             "FROM entry e LEFT JOIN revision r ON r.revision_id=e.current_revision_id AND r.entry_id=e.entry_id ",
             "LEFT JOIN blob b ON b.blob_id=r.blob_id AND b.lifecycle='live' ",
@@ -134,9 +134,7 @@ pub(super) fn child(
     let query = if parent.is_some() {
         select_entries!("e.parent_id=?2 AND e.name_key=?3")
     } else {
-        select_entries!(
-            "e.parent_id IS ?2 AND e.kind='folder' AND coalesce(e.library_name_key,CAST(e.library_display_name AS BLOB))=?3"
-        )
+        select_entries!("e.parent_id IS ?2 AND e.kind='folder' AND e.library_name_key=?3")
     };
     db.query_row(query, params![owner, parent, name.key], Entry::from_row)
         .optional()

@@ -76,7 +76,7 @@ const users = [
   },
 ];
 async function upload(user) {
-  let root = ok(await req("GET", "/folders/children"), 200).json().root;
+  const root = ok(await req("POST", "/libraries", { name: "Files" }), 201).json();
   let bytes = Buffer.from(user.content);
   let sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   let input = {
@@ -121,9 +121,9 @@ async function verify(state) {
       own = state[i],
       other = state[1 - i];
     await login(u.handle, u.password);
-    let list = ok(await req("GET", "/folders/children"), 200).json();
+    const list = ok(await req("GET", `/folders/${own.root}/children`), 200).json();
     if (
-      list.root.id !== own.root ||
+      list.items[0]?.parent_id !== own.root ||
       list.items.length !== 1 ||
       list.items[0].id !== own.file ||
       list.items[0].name !== u.name

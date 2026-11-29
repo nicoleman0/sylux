@@ -105,6 +105,133 @@ async fn webdav_option_credentials_read_only_and_owner_isolation() {
             .2,
         b"synthetic isolation payload"
     );
+    let (status, _, body) = fixture
+        .request("GET", "/libraries", cookie(0), &[], "")
+        .await;
+    assert_eq!(status, 200);
+    let libraries: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let library_id = libraries["items"][0]["id"].as_str().unwrap();
+    let mut rename = fixture.mutation_headers(CSRF).to_vec();
+    rename.push((
+        "If-Match",
+        libraries["items"][0]["etag"].as_str().unwrap().into(),
+    ));
+    for (actor, name, expected) in [
+        (1, "Archive", 404),
+        (0, "bad/name", 422),
+        (0, "Archive", 200),
+    ] {
+        let mut headers = rename.clone();
+        if actor == 1 {
+            headers = fixture.mutation_headers(super::OTHER_CSRF).to_vec();
+            headers.push(rename.last().unwrap().clone());
+        }
+        let (status, _, body) = fixture
+            .request(
+                "PATCH",
+                &format!("/entries/{library_id}"),
+                cookie(actor),
+                &headers,
+                &serde_json::json!({"name": name}).to_string(),
+            )
+            .await;
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&body));
+        if status == 200 {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"],
+                library_id
+            );
+        }
+    }
+    let canonical_file = "/dav/Archive/private-file.bin";
+    assert_eq!(
+        fixture
+            .request("GET", source, None, std::slice::from_ref(&owner), "")
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        fixture
+            .request(
+                "GET",
+                canonical_file,
+                None,
+                std::slice::from_ref(&owner),
+                ""
+            )
+            .await
+            .2,
+        b"synthetic isolation payload"
+    );
+    for credential in [&other, &admin] {
+        assert_eq!(
+            fixture
+                .request(
+                    "GET",
+                    canonical_file,
+                    None,
+                    std::slice::from_ref(credential),
+                    ""
+                )
+                .await
+                .0,
+            404
+        );
+    }
+    for (path, expected) in [("/dav/", 207), ("/dav/Archive/", 207), ("/dav/Files/", 404)] {
+        let (status, _, body) = fixture
+            .request("PROPFIND", path, None, &[owner.clone(), depth.clone()], "")
+            .await;
+        assert_eq!(status, expected);
+        if expected == 207 {
+            let xml = std::str::from_utf8(&body).unwrap();
+            assert!(xml.contains(">/dav/Archive/</"));
+            assert!(!xml.contains(">/dav/Files/"));
+        }
+    }
+    for method in ["GET", "POST"] {
+        assert_eq!(
+            fixture
+                .request(method, "/folders/children", cookie(0), &rename, "")
+                .await
+                .0,
+            404
+        );
+    }
+    let (status, _, body) = fixture
+        .request(
+            "GET",
+            &format!("/folders/{library_id}/path"),
+            cookie(0),
+            &[],
+            "",
+        )
+        .await;
+    assert_eq!(status, 200);
+    let path: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(path["items"][0]["id"], library_id);
+    assert_eq!(path["items"][0]["name"], "Archive");
+    assert_eq!(
+        fixture
+            .request(
+                "POST",
+                "/libraries",
+                cookie(0),
+                &rename,
+                r#"{"name":"Files"}"#
+            )
+            .await
+            .0,
+        201
+    );
+    assert_eq!(
+        fixture
+            .request("GET", source, None, std::slice::from_ref(&owner), "")
+            .await
+            .0,
+        404
+    );
     let (_, _, listed) = fixture
         .request("GET", "/me/webdav", cookie(0), &[], "")
         .await;
@@ -142,9 +269,33 @@ async fn webdav_option_credentials_read_only_and_owner_isolation() {
         204
     );
     assert_eq!(
-        fixture.request("GET", source, None, &[owner], "").await.0,
+        fixture
+            .request("GET", canonical_file, None, &[owner], "")
+            .await
+            .0,
         401
     );
+
+    let (_, writer) = fixture.credential(0, "Writer", false).await;
+    let destination = "/dav/Files/moved.bin";
+    assert_eq!(
+        fixture
+            .request(
+                "MOVE",
+                "/dav/Archive/private-file.bin",
+                None,
+                &[writer.clone(), ("Destination", destination.into())],
+                "",
+            )
+            .await
+            .0,
+        201
+    );
+    let (status, _, bytes) = fixture
+        .request("GET", destination, None, std::slice::from_ref(&writer), "")
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(bytes, b"synthetic isolation payload");
 
     let admin_headers = fixture.mutation_headers(ADMIN_CSRF);
     assert_eq!(
