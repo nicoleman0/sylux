@@ -38,8 +38,10 @@ async function open(page: Page, links?: (route: Route) => Promise<void>) {
     if (url.pathname === '/instance') return json({ name: 'Sylux' });
     if (url.pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (url.pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user' });
-    if (url.pathname === '/folders/children' || url.pathname === '/folders/root/children') {
-      return json({ ...(url.pathname === '/folders/children' ? { root } : {}), items: entries.filter(entry => !trashed.includes(entry.id)), next_cursor: null, has_more: false });
+    if (url.pathname === '/libraries') return json({ items: [root] });
+    if (url.pathname === '/folders/root/path') return json({ items: [root] });
+    if (url.pathname === '/folders/root/children') {
+      return json({ items: entries.filter(entry => !trashed.includes(entry.id)), next_cursor: null, has_more: false });
     }
     if (url.pathname === '/share-links' && request.method() === 'GET') return links ? links(route) : json([]);
     if (url.pathname === '/entries/search') return json({ items: [], next_cursor: null, has_more: false });
@@ -53,7 +55,7 @@ async function open(page: Page, links?: (route: Route) => Promise<void>) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

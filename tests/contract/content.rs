@@ -86,7 +86,7 @@ impl Fixture {
             schema::migrate_v2(&connection, None).unwrap();
             schema::insert_installation_row(&connection, identity, [0; 32]).unwrap();
         }
-        seed(&connection);
+        seed(&connection, legacy.is_some());
         seed_file(&connection, &product, file);
         let connection = if let Some(links) = legacy {
             links.seed(&connection);
@@ -204,7 +204,7 @@ impl Fixture {
         (status, hs, bytes[split + 4..].to_vec())
     }
 }
-fn seed(c: &Connection) {
+fn seed(c: &Connection, older_schema: bool) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -221,7 +221,11 @@ fn seed(c: &Connection) {
         ),
     ] {
         c.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,?2,'user',1,0)",params![account,handle]).unwrap();
-        c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",params![root,account]).unwrap();
+        if older_schema {
+            c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",params![root,account]).unwrap();
+        } else {
+            c.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')",params![root,account]).unwrap();
+        }
         c.execute("INSERT INTO session(session_id,account_id,credential_epoch,verifier,csrf_verifier,created_at,idle_expires_at,absolute_expires_at,revoked) VALUES(?1,?2,0,?3,?4,?5,?6,?7,0)",params![sid,account,verifier(secret).as_slice(),verifier(csrf).as_slice(),now,now+3600,now+7200]).unwrap();
     }
 }

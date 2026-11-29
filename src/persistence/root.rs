@@ -795,7 +795,8 @@ fn upgrade_binding_step(
         6 => schema::migrate_library_publication,
         7 => schema::migrate_external_identity,
         8 => schema::migrate_folder_links,
-        9 => schema::migrate_direct_grant_permission,
+        9 => schema::migrate_named_libraries,
+        10 => schema::migrate_direct_grant_permission,
         _ => return Err(BindingError::UnsupportedVersion("schema_version")),
     };
     if row.schema_version == previous && version == previous {

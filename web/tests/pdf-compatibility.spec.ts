@@ -21,13 +21,14 @@ for (const capability of ['Map.getOrInsertComputed', 'WeakMap.getOrInsertCompute
       const path = new URL(route.request().url()).pathname;
       if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
       if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
-      if (path === '/folders/children') return route.fulfill({ json: { root, items: [{ id: 'pdf', parent_id: 'root', kind: 'file', name: 'document.pdf', size: 32, etag: '"1"' }], next_cursor: null, has_more: false } });
+      if (path === '/folders/root/path') return route.fulfill({ json: { items: [root] } });
+      if (path === '/libraries') return route.fulfill({ json: { items: [root] } });
       if (path === '/folders/root/children') return route.fulfill({ json: { items: [{ id: 'pdf', parent_id: 'root', kind: 'file', name: 'document.pdf', size: 32, etag: '"1"' }], next_cursor: null, has_more: false } });
       if (path === '/entries/pdf/content') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.7\nplaceholder' });
       await route.continue();
     });
 
-    await page.goto('/');
+    await page.goto('/#files/root');
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();

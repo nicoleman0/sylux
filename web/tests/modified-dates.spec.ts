@@ -20,7 +20,7 @@ async function installBackend(page: Page, paged = false) {
     if (url.pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
     if (url.pathname === '/share-links' && route.request().method() === 'GET') return json([]);
     if (url.pathname === '/folders/root/path') return json({ items: [root] });
-    if (url.pathname === '/folders/children') return json({ root, items: entries, next_cursor: null, has_more: false });
+    if (url.pathname === '/libraries') return json({ items: [root] });
     if (/^\/folders\/[^/]+\/children$/.test(url.pathname)) {
       requests.push(url);
       const sort = url.searchParams.get('sort') ?? 'name_asc';
@@ -32,7 +32,7 @@ async function installBackend(page: Page, paged = false) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

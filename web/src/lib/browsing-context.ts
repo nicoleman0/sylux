@@ -16,7 +16,7 @@ const destinations = ['files', 'libraries', 'shared', 'published', 'trash', 'acc
 const validQuery = (query: string) => new TextEncoder().encode(query).length <= 255 && !/\p{Cc}/u.test(query);
 
 export function parseLocation(hash: string): Location {
-  const fallback: Location = { destination: 'files', folder: '', query: '', sort: 'name_asc' };
+  const fallback: Location = { destination: 'libraries', folder: '', query: '', sort: 'name_asc' };
   if (hash.length > 4096) return fallback;
   try {
     const [path, query = ''] = hash.replace(/^#/, '').split('?');
@@ -29,7 +29,7 @@ export function parseLocation(hash: string): Location {
     const search = params.get('q') ?? '';
     const sort = params.get('sort') as FolderSort;
     const id = decodeURIComponent(isFile ? rest[0] : folder);
-    if (id.length > 256 || /[\p{Cc}/]/u.test(id)) return fallback;
+    if ((destination === 'files' && !id) || id.length > 256 || /[\p{Cc}/]/u.test(id)) return fallback;
     return { destination: destination as Destination, folder: !isFile && (destination === 'files' || isSharingDestination(destination)) ? id : '', ...(isFile ? { file: id } : {}), ...(grant && id ? { grant } : {}), query: destination === 'files' && validQuery(search) ? search : '', sort: sorts.includes(sort) ? sort : 'name_asc',
       ...(resultSorts.includes(params.get('searchSort') ?? '') ? { searchSort: params.get('searchSort') as ResultSort } : {}),
       ...(resultSorts.includes(params.get('trashSort') ?? '') ? { trashSort: params.get('trashSort') as ResultSort } : {}),

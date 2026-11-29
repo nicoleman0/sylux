@@ -51,25 +51,21 @@ fn library_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     })
 }
 
-/// An unqualified listing keeps resolving to the original account root.
-pub fn root_entry(db: &Connection, owner: &str) -> Result<Entry, NamespaceError> {
-    db.query_row(
-        "SELECT entry_id, original_name, generation FROM entry WHERE owner_account_id=?1
-         AND parent_id IS NULL AND library_name IS NULL AND kind='folder' AND state='active'",
-        [owner],
-        library_root,
-    )
-    .optional()
-    .map_err(|_| NamespaceError::Sql)?
-    .ok_or(NamespaceError::NotFound)
+fn library_name(name: &str) -> Result<EntryName, NamespaceError> {
+    if name.trim().is_empty() {
+        return Err(NamespaceError::InvalidName);
+    }
+    EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)
 }
 
 pub fn libraries(db: &Connection, owner: &str) -> Result<Vec<Entry>, NamespaceError> {
-    let mut statement = db.prepare(
-        "SELECT entry_id, library_display_name, generation FROM entry
+    let mut statement = db
+        .prepare(
+            "SELECT entry_id, library_name, generation FROM entry
          WHERE owner_account_id=?1 AND parent_id IS NULL AND kind='folder' AND state='active'
-         ORDER BY library_name IS NOT NULL, coalesce(library_name_key, CAST(library_display_name AS BLOB))",
-    ).map_err(|_| NamespaceError::Sql)?;
+         ORDER BY library_name_key",
+        )
+        .map_err(|_| NamespaceError::Sql)?;
     statement
         .query_map([owner], library_root)
         .map_err(|_| NamespaceError::Sql)?
@@ -82,17 +78,14 @@ pub fn create_library(
     owner: &str,
     name: &str,
 ) -> Result<Entry, NamespaceError> {
-    if name.trim().is_empty() {
-        return Err(NamespaceError::InvalidName);
-    }
-    let name = EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)?;
+    let name = library_name(name)?;
     let id = id()?;
     db.query_row(
         "INSERT INTO entry(entry_id, owner_account_id, kind, original_name, name_key,
                            name_key_version, library_name, library_name_key)
          VALUES(?1, ?2, 'folder', '', x'', ?3, ?4, ?5)
          ON CONFLICT DO NOTHING
-         RETURNING entry_id, library_display_name, generation",
+         RETURNING entry_id, library_name, generation",
         params![id, owner, NAME_KEY_VERSION, name.display, name.key],
         library_root,
     )
@@ -391,19 +384,51 @@ pub fn rename(
     new_name: &str,
     if_match: &str,
 ) -> Result<Entry, NamespaceError> {
-    let name = EntryName::parse(new_name).map_err(|_| NamespaceError::InvalidName)?;
     let row:Option<(Option<String>,String,i64)>=db.query_row("SELECT parent_id,kind,generation FROM entry WHERE entry_id=?1 AND owner_account_id=?2 AND state='active'",params![entry,owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|NamespaceError::Sql)?;
     let Some((parent, kind, generation)) = row else {
         return Err(NamespaceError::NotFound);
     };
-    let Some(parent_id) = &parent else {
+    let (name, update) = if let Some(parent_id) = &parent {
+        let name = EntryName::parse(new_name).map_err(|_| NamespaceError::InvalidName)?;
+        folder_path(db, owner, parent_id)?;
+        (
+            name,
+            "UPDATE entry SET original_name=?1,name_key=?2,name_key_version=?6,generation=generation+1
+                    WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
+        )
+    } else if kind == "folder" {
+        let name = library_name(new_name)?;
+        (
+            name,
+            "UPDATE entry SET library_name=?1,library_name_key=?2,name_key_version=?6,generation=generation+1
+                    WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
+        )
+    } else {
         return Err(NamespaceError::NotFound);
     };
-    folder_path(db, owner, parent_id)?;
     if if_match != folder_etag(entry, generation as u64) {
         return Err(NamespaceError::Stale);
     }
-    let changed=db.execute("UPDATE entry SET original_name=?1,name_key=?2,name_key_version=?3,generation=generation+1 WHERE entry_id=?4 AND owner_account_id=?5 AND generation=?6",params![name.display,name.key,NAME_KEY_VERSION,entry,owner,generation]).map_err(|e|if matches!(e,rusqlite::Error::SqliteFailure(ref x,_) if x.code==rusqlite::ErrorCode::ConstraintViolation){NamespaceError::Conflict}else{NamespaceError::Sql})?;
+    let changed = db
+        .execute(
+            update,
+            params![
+                name.display,
+                name.key,
+                entry,
+                owner,
+                generation,
+                NAME_KEY_VERSION
+            ],
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                NamespaceError::Conflict
+            }
+            _ => NamespaceError::Sql,
+        })?;
     if changed != 1 {
         return Err(NamespaceError::Stale);
     }
@@ -703,8 +728,7 @@ pub struct DeletedEntry {
     #[serde(flatten)]
     pub entry: Entry,
     pub original_path: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub library_name: Option<String>,
+    pub library_name: String,
     pub size: Option<i64>,
     pub modified_at: Option<i64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -843,7 +867,7 @@ pub fn trashed_page_sorted(
     };
     let paths = if location {
         format!("paths(entry_id,location_key,child_key,depth) AS (
-            SELECT entry_id,'',coalesce(CAST(library_name_key AS TEXT),library_display_name) || char(0),0
+            SELECT entry_id,'',CAST(library_name_key AS TEXT) || char(0),0
             FROM entry WHERE owner_account_id=?1 AND parent_id IS NULL
             UNION ALL
             SELECT e.entry_id,p.child_key,p.child_key || CAST(e.name_key AS TEXT) || char(0),p.depth+1
@@ -955,7 +979,7 @@ fn deleted_path(
     owner: &str,
     parent_id: Option<&str>,
     ancestors: &mut DeletedAncestors,
-) -> Result<(Option<String>, Vec<String>), NamespaceError> {
+) -> Result<(String, Vec<String>), NamespaceError> {
     let mut path = Vec::new();
     let mut current = parent_id.ok_or(NamespaceError::Sql)?.to_owned();
     let mut seen = std::collections::HashSet::new();
@@ -976,7 +1000,8 @@ fn deleted_path(
                 path.push(name.clone());
                 current = parent.clone();
             }
-            None => break (!name.is_empty()).then(|| name.clone()),
+            None if !name.is_empty() => break name.clone(),
+            None => return Err(NamespaceError::Sql),
         }
     };
     path.reverse();

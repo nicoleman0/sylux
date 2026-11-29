@@ -97,7 +97,7 @@ fn seed(db: &mut Connection, count: usize, password_hash: &str) -> io::Result<Va
         .as_secs() as i64;
     let tx = db.transaction().map_err(fail)?;
     tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier) VALUES(?1,'measure-owner','user',1,0,?2)", params![OWNER,password_hash]).map_err(fail)?;
-    tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![ROOT,OWNER]).map_err(fail)?;
+    tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![ROOT,OWNER]).map_err(fail)?;
     let mut sessions = Vec::new();
     let mut expected_root = Vec::new();
     let mut expected_deep = Vec::new();
@@ -256,8 +256,9 @@ fn search_plan(db: &Connection) -> io::Result<Vec<String>> {
         .join(" ");
     let depth = include_str!("../src/domain/namespace.rs")
         .lines()
-        .find(|line| line.starts_with("pub(super) const MAX_ENTRY_DEPTH:"))
-        .and_then(|line| line.split('=').nth(1))
+        .find_map(|line| line.split_once("const MAX_ENTRY_DEPTH:"))
+        .and_then(|(_, declaration)| declaration.split_once('='))
+        .map(|(_, value)| value)
         .ok_or_else(|| fail("depth constant source changed"))?
         .trim()
         .trim_end_matches(';')

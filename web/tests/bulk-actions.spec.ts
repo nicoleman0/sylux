@@ -29,15 +29,17 @@ async function installBulkBackend(page: Page, paginated = false) {
     }
     if (path === '/auth/logout') return route.fulfill({ status: 204 });
     if (path === '/entries/search') return json({ items: [], next_cursor: null, has_more: false });
-    if (path === '/trash') return json({ items: entries.filter(entry => deleted.has(entry.id)).map(entry => ({ ...entry, original_path: [] })), next_cursor: null, has_more: false });
-    if (path === '/folders/children' || /^\/folders\/[^/]+\/children$/.test(path)) {
-      const isRoot = path === '/folders/children' || path === '/folders/root/children';
+    if (path === '/trash') return json({ items: entries.filter(entry => deleted.has(entry.id)).map(entry => ({ ...entry, library_name: 'Files', original_path: [] })), next_cursor: null, has_more: false });
+    if (path === '/libraries') return json({ items: [root] });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (/^\/folders\/[^/]+\/children$/.test(path)) {
+      const isRoot = path === '/folders/root/children';
       if (isRoot) rootReads++;
       const parent = isRoot ? 'root' : path.split('/')[2];
       const visible = entries.filter(entry => entry.parent_id === parent && !deleted.has(entry.id));
       const nextPage = url.searchParams.has('cursor');
       const items = isRoot && paginated ? visible.filter(entry => nextPage ? entry.id === 'later' : entry.id !== 'later') : visible.filter(entry => entry.id !== 'later');
-      return json({ ...(path === '/folders/children' ? { root } : {}), items, next_cursor: isRoot && paginated && !nextPage ? 'second-page' : null, has_more: isRoot && paginated && !nextPage });
+      return json({ items, next_cursor: isRoot && paginated && !nextPage ? 'second-page' : null, has_more: isRoot && paginated && !nextPage });
     }
     if (/^\/entries\/[^/]+\/move$/.test(path) || (request.method() === 'DELETE' && /^\/entries\/[^/]+$/.test(path))) {
       const id = path.split('/')[2]!;
@@ -59,7 +61,7 @@ async function installBulkBackend(page: Page, paginated = false) {
     }
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await signIn(page, 'owner');
   return { mutations, failures, appliedFailures, entries, deleted, rootReads: () => rootReads };
 }
@@ -68,6 +70,7 @@ async function signIn(page: Page, handle: string) {
   await page.getByLabel('Account name').fill(handle);
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  if (new URL(page.url()).hash === '#libraries') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('row', { name: 'alpha.bin', exact: true })).toBeVisible();
 }
 
@@ -332,8 +335,8 @@ test('refresh reconciles committed trash beyond page one after its response fail
   await page.route('**/trash?*', route => {
     const offset = Number(new URL(route.request().url()).searchParams.get('cursor') ?? 0);
     trashReads.push(offset);
-    const padding = Array.from({ length: 100 }, (_, i) => ({ id: `old-${i}`, name: `A${String(i).padStart(3, '0')}`, parent_id: 'root', kind: 'file', size: 1, etag: '1', original_path: [] }));
-    const items = [...padding, ...backend.entries.filter(entry => backend.deleted.has(entry.id)).map(entry => ({ ...entry, original_path: [] }))];
+    const padding = Array.from({ length: 100 }, (_, i) => ({ id: `old-${i}`, name: `A${String(i).padStart(3, '0')}`, parent_id: 'root', kind: 'file', size: 1, etag: '1', library_name: 'Files', original_path: [] }));
+    const items = [...padding, ...backend.entries.filter(entry => backend.deleted.has(entry.id)).map(entry => ({ ...entry, library_name: 'Files', original_path: [] }))];
     return route.fulfill({ json: { items: items.slice(offset, offset + 100), next_cursor: offset ? null : '100', has_more: !offset } });
   });
   await page.getByRole('button', { name: 'Refresh before retry', exact: true }).click();
@@ -487,6 +490,7 @@ test('empty Files and Search tables have no selection toolbar row or cell', asyn
   await expect(filesTable.locator(':scope > [role="row"]')).toHaveCount(0);
   await expect(filesTable.locator(':scope > [role="row"] > [role="cell"]')).toHaveCount(0);
 
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await installSearchBulkBackend(page, 0);
   const results = page.getByRole('region', { name: 'Search results', exact: true });
   await expect(results).toHaveAttribute('aria-busy', 'false');

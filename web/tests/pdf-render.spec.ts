@@ -172,12 +172,13 @@ async function openPdf(page: Page, mode: Mode, zeroWidth = false) {
     if (path.includes('pdfjs-dist') && /pdf_+viewer/.test(path) && !path.endsWith('.css')) return route.fulfill({ contentType: 'application/javascript', body: viewerModule });
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
-    if (path === '/folders/children') return route.fulfill({ json: { root, items: [file], next_cursor: null, has_more: false } });
+    if (path === '/folders/root/path') return route.fulfill({ json: { items: [root] } });
+    if (path === '/libraries') return route.fulfill({ json: { items: [root] } });
     if (path === '/folders/root/children') return route.fulfill({ json: { items: [file], next_cursor: null, has_more: false } });
     if (path === '/entries/preview/content') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.7\nmock document\n%%EOF' });
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

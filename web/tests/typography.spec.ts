@@ -15,9 +15,10 @@ async function installFileWorkspace(page: import('@playwright/test').Page): Prom
     if (path === '/auth/csrf') return json({ csrf_token: 'typography-test-csrf' });
     if (path === '/auth/local') return json({ account_id: 'account-1', handle: 'owner', role: 'administrator', csrf_token: 'typography-test-session' });
     if (path === '/accounts') return json([{ account_id: 'account-1', handle: 'owner', role: 'administrator', enabled: true }]);
-    if (path === '/trash') return json({ items: [{ ...entries[0], original_path: [] }], next_cursor: null, has_more: false });
+    if (path === '/trash') return json({ items: [{ ...entries[0], library_name: 'Files', original_path: [] }], next_cursor: null, has_more: false });
     if (path === '/entries/search') return json({ items: [{ entry: entries[0], location: [root] }], next_cursor: null, has_more: false });
-    if (path === '/folders/children') return json({ items: [], root, next_cursor: null, has_more: false });
+    if (path === '/folders/root-1/path') return json({ items: [root] });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root-1/children') return json({ items: entries, next_cursor: null, has_more: false });
     return route.continue();
   });
@@ -61,7 +62,7 @@ test('catalogue documents the selected data type without experiment controls', a
 test('app metadata uses JetBrains Mono while column headings and interface text stay sans', async ({ page }, testInfo) => {
   await installFileWorkspace(page);
   await page.setViewportSize({ width: 1280, height: 844 });
-  await page.goto('/?typography=filenames');
+  await page.goto('/?typography=filenames#files/root-1');
   await expect(page.locator('html')).not.toHaveAttribute('data-typography-experiment');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('test-password');
@@ -97,7 +98,7 @@ test('app metadata uses JetBrains Mono while column headings and interface text 
 
 test('search, Trash and Accounts keep sans headings and monospace values', async ({ page }, testInfo) => {
   await installFileWorkspace(page);
-  await page.goto('/');
+  await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('test-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

@@ -9,6 +9,7 @@ async function signIn(page: Page, owner = 'owner') {
   await page.getByLabel('Account name').fill(owner);
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  if (owner !== 'owner' || new URL(page.url()).hash === '#libraries') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 }
 
@@ -29,7 +30,8 @@ async function fixture(page: Page) {
       const { handle } = request.postDataJSON();
       return route.fulfill({ json: { account_id: handle, handle, role: 'user', csrf_token: 'csrf' } });
     }
-    if (path === '/folders/children') return route.fulfill({ json: { root, ...listing(root.id) } });
+    if (path === '/folders/root/path') return route.fulfill({ json: { items: [root] } });
+    if (path === '/libraries') return route.fulfill({ json: { items: [root] } });
     if (/^\/folders\/[^/]+\/children$/.test(path)) return route.fulfill({ json: listing(path.split('/')[2]) });
     if (path === '/trash') return route.fulfill({ json: listing('trash') });
     if (path === '/auth/logout') return route.fulfill({ status: 204 });
@@ -57,7 +59,7 @@ async function fixture(page: Page) {
     }
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await signIn(page);
   return {
     requests,
@@ -137,7 +139,7 @@ test('lost response stays reachable and retries exactly the saved ticket across 
   await expect(page.getByRole('status').filter({ hasText: 'Copied to Destination' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(recovery).toBeVisible();
-  await page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(recovery).toBeVisible();
   await page.reload();
   await signIn(page, 'other');
@@ -157,7 +159,7 @@ test('lost response stays reachable and retries exactly the saved ticket across 
 
 test('browser navigation during preparation preserves the copy and does not revive completed feedback', async ({ page }) => {
   const backend = await fixture(page);
-  const menu = page.getByRole('navigation', { name: 'Files', exact: true });
+  const menu = page.getByRole('navigation', { name: 'Storage', exact: true });
   await menu.getByRole('button', { name: 'Trash', exact: true }).click();
   await menu.getByRole('button', { name: 'Files', exact: true }).click();
   const dialog = await chooser(page);

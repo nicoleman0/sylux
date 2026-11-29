@@ -17,7 +17,8 @@ async function installMoveBackend(page: Page) {
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
     if (path === '/share-links' && request.method() === 'GET') return json([]);
     if (path === '/entries/search') return json({ items: entries.filter(entry => entry.name.includes('notes')).map(entry => ({ entry, location: [root] })), next_cursor: null, has_more: false });
-    if (path === '/folders/children') return json({ root, items: entries.filter(entry => entry.parent_id === 'root'), next_cursor: null, has_more: false });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (path === '/libraries') return json({ items: [root] });
     if (/^\/folders\/[^/]+\/children$/.test(path)) return json({ items: entries.filter(entry => entry.parent_id === path.split('/')[2]), next_cursor: null, has_more: false });
     if (/^\/entries\/[^/]+\/move$/.test(path)) {
       const id = path.split('/')[2]!;
@@ -30,7 +31,7 @@ async function installMoveBackend(page: Page) {
     }
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -213,13 +214,13 @@ test('failed destination navigation blocks moving until that destination loads',
 });
 
 async function dragEntry(page: Page, sourceName: string, targetName: string) {
-  const source = page.getByRole('row', { name: sourceName, exact: true });
+  const source = await page.getByRole('row', { name: sourceName, exact: true }).elementHandle();
   const target = page.getByRole('row', { name: targetName, exact: true });
   const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
-  await source.dispatchEvent('dragstart', { dataTransfer });
+  await source!.dispatchEvent('dragstart', { dataTransfer });
   await target.dispatchEvent('dragover', { dataTransfer });
   await target.dispatchEvent('drop', { dataTransfer });
-  await source.dispatchEvent('dragend', { dataTransfer });
+  await source!.dispatchEvent('dragend', { dataTransfer });
   await dataTransfer.dispose();
 }
 
@@ -288,7 +289,7 @@ for (const boundary of ['dismiss', 'navigation']) {
     const held = new Promise<void>(resolve => { release = resolve; });
     let done!: () => void;
     const finished = new Promise<void>(resolve => { done = resolve; });
-    await page.route('**/folders/children?*', async route => { await held; await route.abort('failed'); done(); });
+    await page.route('**/folders/root/children?*', async route => { await held; await route.abort('failed'); done(); });
     await dialog.getByRole('button', { name: 'Move here', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Moved to Destination' })).toBeVisible();
     if (boundary === 'dismiss') {

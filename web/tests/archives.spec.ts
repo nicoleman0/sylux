@@ -23,7 +23,8 @@ async function workspace(page: Page) {
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
     if (path === '/auth/logout') return route.fulfill({ status: 204 });
     if (path === '/share-links' && request.method() === 'GET') return json([]);
-    if (path === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: entries, next_cursor: null, has_more: false });
     if (path === '/archives') {
       selections.push(request.postDataJSON().entry_ids);
@@ -36,7 +37,7 @@ async function workspace(page: Page) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

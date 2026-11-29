@@ -23,11 +23,12 @@ async function fixture(page: Page) {
         owner = route.request().postDataJSON().handle;
         return route.fulfill({ json: { account_id: owner, handle: owner, role: 'user', csrf_token: 'csrf' } });
       case '/auth/logout': return route.fulfill({ json: {} });
-      case '/folders/children': return route.fulfill({ json: { root, ...list([projects]) } });
+      case '/libraries': return route.fulfill({ json: { items: [root] } });
+      case '/folders/root/path': return route.fulfill({ json: { items: [root] } });
       case '/folders/root/children': return route.fulfill({ json: list([projects, entry('notes', `${owner}-notes.txt`)]) });
       case '/folders/projects/path': return route.fulfill({ json: { items: [root, projects] } });
       case '/folders/projects/children': return route.fulfill({ json: list([entry('project', 'project.txt', 'projects')]) });
-      case '/trash': return route.fulfill({ json: list([{ ...entry('deleted', 'deleted.txt'), original_path: ['Files'] }]) });
+      case '/trash': return route.fulfill({ json: list([{ ...entry('deleted', 'deleted.txt'), library_name: 'Files', original_path: [] }]) });
       case '/me/usage': return route.fulfill({ json: { files_bytes: owner === 'owner' ? 1536 : 2048, trash_bytes: 4 } });
       default: return route.continue();
     }
@@ -84,7 +85,7 @@ async function recordFast(page: Page, info: TestInfo, label: string, destination
 }
 
 const destinations = [
-  { hash: 'files', heading: 'Files', content: 'owner-notes.txt' },
+  { hash: 'files/root', heading: 'Files', content: 'owner-notes.txt' },
   { hash: 'files/projects', heading: 'Projects', content: 'project.txt' },
   { hash: 'trash', heading: 'Trash', content: 'deleted.txt' },
   { hash: 'account', heading: 'Account', content: '1.5 KB' },
@@ -132,7 +133,7 @@ for (const moveAway of [false, true]) {
   test(`queued heading arrow ${moveAway ? 'does not steal moved focus' : 'focuses the loaded row'}`, async ({ page }) => {
     await fixture(page);
     const deferred = await hold(page, '**/folders/root/children?*');
-    await page.goto('/'); await login(page);
+    await page.goto('/#files/root'); await login(page);
     const request = await deferred();
     const heading = page.getByRole('heading', { level: 1, name: 'Files', exact: true });
     await heading.focus();
@@ -151,7 +152,7 @@ for (const moveAway of [false, true]) {
 }
 
 test('slow route retains an inert view, reports pending once, and retries the failed destination', async ({ page }, info) => {
-  await fixture(page); await page.goto('/'); await login(page);
+  await fixture(page); await page.goto('/#files/root'); await login(page);
   const heading = page.getByRole('heading', { level: 1, name: 'Files', exact: true });
   await expect(heading).toBeFocused();
   const deferred = await hold(page, '**/trash?*');
@@ -180,7 +181,7 @@ test('slow route retains an inert view, reports pending once, and retries the fa
 
 for (const ending of ['sign-out', 'expired'] as const) {
   test(`late private navigation cannot survive ${ending} and a replacement account`, async ({ page }) => {
-    await fixture(page); await page.goto('/'); await login(page);
+    await fixture(page); await page.goto('/#files/root'); await login(page);
     await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
     const deferred = await hold(page, '**/trash?*');
     await sidebar(page, 'Trash');
@@ -196,8 +197,10 @@ for (const ending of ['sign-out', 'expired'] as const) {
     await expect(page.locator('.file-row, .trash-row')).toHaveCount(0);
     if (ending === 'expired') await expect(page.getByText('Your session ended. Sign in again to continue.')).toBeVisible();
     await login(page, 'other');
+    await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
+    await sidebar(page, 'Files');
     await expect(page.getByText('other-notes.txt', { exact: true })).toBeVisible();
-    await request.fulfill({ json: list([{ ...entry('private', 'private-trash.txt'), original_path: ['Files'] }]) });
+    await request.fulfill({ json: list([{ ...entry('private', 'private-trash.txt'), library_name: 'Files', original_path: [] }]) });
     await expect(page.getByText('private-trash.txt', { exact: true })).toHaveCount(0);
     await expect(page.getByText('owner-notes.txt', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
@@ -241,7 +244,7 @@ test('toolbar Refresh recovers a failed folder route and restores listing contro
     if (failures-- > 0) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
     return route.fulfill({ json: list([entry('project', 'project.txt', 'projects')]) });
   });
-  await page.goto('/'); await login(page);
+  await page.goto('/#files/root'); await login(page);
   await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('Could not load this folder. Check your connection and try again.');
@@ -276,7 +279,7 @@ test('failed toolbar Refresh keeps route feedback actionable for Try again', asy
     if (failures-- > 0) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
     return route.fulfill({ json: list([entry('project', 'project.txt', 'projects')]) });
   });
-  await page.goto('/'); await login(page);
+  await page.goto('/#files/root'); await login(page);
   await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();

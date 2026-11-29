@@ -12,7 +12,7 @@ async function accounts(page: Page) {
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'administrator', csrf_token: 'csrf' } });
     if (path === '/accounts') return route.fulfill({ json: list });
-    if (path === '/folders/children') return route.fulfill({ json: { root: { id: 'root', name: 'Files', kind: 'folder', etag: '1' }, items: [], next_cursor: null, has_more: false } });
+    if (path === '/libraries' || path === '/folders/root/path') return route.fulfill({ json: { items: [{ id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '1' }] } });
     if (path === '/folders/root/children') return route.fulfill({ json: { items: [], next_cursor: null, has_more: false } });
     return route.continue();
   });

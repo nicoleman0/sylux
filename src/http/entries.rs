@@ -187,19 +187,12 @@ pub async fn create_library(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateFolder {
-    parent_id: String,
-    name: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Rename {
     name: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
-    folder_id: Option<String>,
     sort: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
@@ -216,7 +209,6 @@ struct ListingItem {
 #[derive(Serialize)]
 struct ListingReply {
     items: Vec<ListingItem>,
-    root: Option<namespace::Entry>,
     next_cursor: Option<String>,
     has_more: bool,
 }
@@ -518,60 +510,44 @@ fn decode_cursor(key: &[u8; 32], value: &str) -> Option<Cursor> {
     mac.verify_slice(&sig).ok()?;
     serde_json::from_slice(&body).ok()
 }
-pub async fn create_in_folder(
-    State(state): State<AuthState>,
-    Path(parent): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<NewFolder>,
-) -> Response {
-    create(
-        State(state),
-        headers,
-        Json(CreateFolder {
-            parent_id: parent,
-            name: input.name,
-        }),
-    )
-    .await
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewFolder {
     name: String,
 }
+
 pub async fn listing_folder(
     State(state): State<AuthState>,
     Path(folder_id): Path<String>,
     headers: HeaderMap,
-    Query(mut query): Query<Listing>,
+    Query(query): Query<Listing>,
 ) -> Response {
-    query.folder_id = Some(folder_id);
-    listing(State(state), headers, Query(query)).await
+    read_listing(state, headers, folder_id, query, ListingScope::Owner).await
 }
 
 pub async fn shared_listing_folder(
     State(state): State<AuthState>,
     Path(folder_id): Path<String>,
     headers: HeaderMap,
-    Query(mut query): Query<Listing>,
+    Query(query): Query<Listing>,
 ) -> Response {
-    query.folder_id = Some(folder_id);
-    private(read_listing(state, headers, query, ListingScope::Shared).await)
+    private(read_listing(state, headers, folder_id, query, ListingScope::Shared).await)
 }
 
 pub(super) async fn selected_listing_folder(
     State(state): State<AuthState>,
     Path((grant, folder_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(mut query): Query<Listing>,
+    Query(query): Query<Listing>,
 ) -> Response {
-    query.folder_id = Some(folder_id);
-    private(read_listing(state, headers, query, ListingScope::Grant(grant)).await)
+    private(read_listing(state, headers, folder_id, query, ListingScope::Grant(grant)).await)
 }
-pub async fn create(
+
+pub async fn create_in_folder(
     State(s): State<AuthState>,
+    Path(parent_id): Path<String>,
     headers: HeaderMap,
-    Json(input): Json<CreateFolder>,
+    Json(input): Json<NewFolder>,
 ) -> Response {
     let Ok(_guard) = s.coordinator.serialize() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "mutation_unavailable");
@@ -597,7 +573,6 @@ pub async fn create(
     let sid_for_write = cookie.session_id;
     let secret = cookie.secret;
     let account_for_write = account.clone();
-    let parent_id = input.parent_id;
     let name = input.name;
     let result = s
         .workers
@@ -710,14 +685,6 @@ pub async fn folder_path(
     }
 }
 
-pub async fn listing(
-    State(s): State<AuthState>,
-    headers: HeaderMap,
-    Query(q): Query<Listing>,
-) -> Response {
-    read_listing(s, headers, q, ListingScope::Owner).await
-}
-
 enum ListingScope {
     Owner,
     Shared,
@@ -727,6 +694,7 @@ enum ListingScope {
 async fn read_listing(
     s: AuthState,
     headers: HeaderMap,
+    folder: String,
     q: Listing,
     scope: ListingScope,
 ) -> Response {
@@ -734,8 +702,7 @@ async fn read_listing(
         Ok(x) => x,
         Err(r) => return error(r.0, r.1),
     };
-    let limit = q.limit.unwrap_or(100);
-    if limit == 0 || limit > 500 {
+    if q.limit.is_some_and(|limit| !(1..=500).contains(&limit)) {
         return error(StatusCode::BAD_REQUEST, "invalid_limit");
     }
     let sort = match q.sort.as_deref().unwrap_or("name_asc") {
@@ -766,7 +733,7 @@ async fn read_listing(
             if current != account {
                 return Ok(Err(error(StatusCode::UNAUTHORIZED, "unauthorized")));
             }
-            let result = build_listing(&snapshot, &account, q, sort, limit, key, scope);
+            let result = build_listing(&snapshot, &account, &folder, q, sort, key, scope);
             snapshot.commit()?;
             Ok(result)
         })
@@ -781,34 +748,26 @@ async fn read_listing(
 fn build_listing(
     db: &rusqlite::Connection,
     account: &str,
+    folder: &str,
     query: Listing,
     sort: namespace::ListingSort,
-    limit: usize,
     key: [u8; 32],
     scope: ListingScope,
 ) -> Result<ListingReply, Response> {
-    let Listing {
-        folder_id, cursor, ..
-    } = query;
-    let root = folder_id
-        .is_none()
-        .then(|| namespace::root_entry(db, account))
-        .transpose()
-        .map_err(folder_read_error)?;
-    let folder =
-        folder_id.unwrap_or_else(|| root.as_ref().expect("default root resolved").id.clone());
+    let Listing { cursor, limit, .. } = query;
+    let limit = limit.unwrap_or(100);
     let (owner, path, version, grant) = match scope {
         ListingScope::Owner => {
-            let path = namespace::folder_path(db, account, &folder).map_err(folder_read_error)?;
+            let path = namespace::folder_path(db, account, folder).map_err(folder_read_error)?;
             (account.to_owned(), path, 3, None)
         }
         ListingScope::Shared => {
-            let path = direct_grants::path(db, account, &folder).map_err(folder_read_error)?;
+            let path = direct_grants::path(db, account, folder).map_err(folder_read_error)?;
             (path.owner, path.folders, 4, None)
         }
         ListingScope::Grant(grant) => {
             let path = direct_grants::SelectedGrant::resolve(db, account, &grant)
-                .and_then(|selected| selected.path(db, &folder))
+                .and_then(|selected| selected.path(db, folder))
                 .map_err(folder_read_error)?;
             (path.owner, path.folders, 5, Some(grant))
         }
@@ -861,7 +820,7 @@ fn build_listing(
     } else {
         None
     };
-    let mut rows = namespace::list_sorted(db, &owner, &folder, sort, after.as_ref(), limit)
+    let mut rows = namespace::list_sorted(db, &owner, folder, sort, after.as_ref(), limit)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?;
     let more = rows.len() > limit;
     if more {
@@ -877,7 +836,7 @@ fn build_listing(
                     actor: account.to_owned(),
                     root: root_id,
                     grant,
-                    folder: folder.clone(),
+                    folder: folder.to_owned(),
                     generation,
                     filter: "all".to_owned(),
                     sort,
@@ -903,7 +862,6 @@ fn build_listing(
                 entry: row.entry,
             })
             .collect(),
-        root,
         next_cursor,
         has_more: more,
     })

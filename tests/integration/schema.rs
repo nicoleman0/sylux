@@ -69,6 +69,16 @@ fn insert_account(connection: &Connection, account_id: &str, handle: &str, role:
 fn insert_root(connection: &Connection, entry_id: &str, owner: &str) {
     connection
         .execute(
+            "INSERT INTO entry (entry_id, owner_account_id, parent_id, kind, original_name, name_key, name_key_version, library_name, library_name_key)
+             VALUES (?1, ?2, NULL, 'folder', '', x'', 1, 'Files', x'46696c6573')",
+            params![entry_id, owner],
+        )
+        .unwrap();
+}
+
+fn insert_unnamed_root(connection: &Connection, entry_id: &str, owner: &str) {
+    connection
+        .execute(
             "INSERT INTO entry (entry_id, owner_account_id, parent_id, kind, original_name, name_key, name_key_version)
              VALUES (?1, ?2, NULL, 'folder', '', ?, 1)",
             params![entry_id, owner, &b""[..]],
@@ -400,7 +410,7 @@ fn constraint_current_pointer_belongs_to_same_file() {
 }
 
 #[test]
-fn constraint_unique_sibling_keys_across_kinds_and_one_root_per_account() {
+fn constraint_unique_sibling_keys_and_required_library_names() {
     let (owner, connection) = product_schema("sibling-keys");
     insert_account(&connection, &id(10), "owner-a", "user");
     insert_account(&connection, &id(11), "owner-b", "user");
@@ -878,9 +888,9 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             db.execute_batch(schema::MIGRATION_0001_S1).unwrap();
             schema::insert_installation_row(&db, &legacy, digest()).unwrap();
             insert_account(&db, &id(10), "owner-a", "user");
-            insert_root(&db, &id(20), &id(10));
+            insert_unnamed_root(&db, &id(20), &id(10));
             insert_account(&db, &id(11), "owner-b", "administrator");
-            insert_root(&db, &id(21), &id(11));
+            insert_unnamed_root(&db, &id(21), &id(11));
             for (account, library, folder) in [(10, 20, 30), (11, 21, 31)] {
                 insert_child(
                     &db,
@@ -924,28 +934,6 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             if version >= 8 {
                 schema::migrate_external_identity(&db, None).unwrap();
             }
-            if version >= 9 {
-                schema::migrate_folder_links(&db, None).unwrap();
-                db.execute(
-                    "INSERT INTO library_publication(root_id,publication_id,owner_account_id) VALUES (?1,?2,?3)",
-                    params![id(20), id(54), id(10)],
-                ).unwrap();
-                let tx = db.transaction().unwrap();
-                let child =
-                    namespace::create_folder(&tx, &id(10), &id(30), "Retained folder").unwrap();
-                namespace::trash(&tx, &id(10), &child.id, &child.etag).unwrap();
-                tx.commit().unwrap();
-                db.execute(
-                    "INSERT INTO mutation(mutation_id,principal_account_id,scope,ticket_key_id,ticket_epoch,issued_at,expires_at,admission_fingerprint,state)
-                     VALUES (?1,?2,'upload_create','poc-v1',0,1,2,?3,'admitted')",
-                    params![id(55), id(10), digest()],
-                ).unwrap();
-                db.execute(
-                    "INSERT INTO upload_attempt(attempt_id,mutation_id,attempt_no,staging_path,writer_active,bytes_received)
-                     VALUES(?1,?2,1,?3,0,0)",
-                    params![id(56), id(55), format!("{}-{}", id(56), id(57))],
-                ).unwrap();
-            }
             let saved_file_link = if version >= 8 {
                 let (file, revision) = seed_share_file(&mut db);
                 let created = SystemTime::now()
@@ -971,6 +959,91 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             } else {
                 None
             };
+            let payload = b"populated v9 library fixture";
+            let payload_digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(payload).into();
+            let mut studio = None;
+            if version >= 9 {
+                let store = sylux::persistence::payload::PayloadStore::open(&product).unwrap();
+                let mut staged = store
+                    .start(&format!("{}-{}", id(59), id(60)), payload.len() as u64)
+                    .unwrap();
+                staged.write_chunk(payload).unwrap();
+                staged.publish(payload_digest).unwrap();
+                schema::migrate_folder_links(&db, None).unwrap();
+                let tx = db.transaction().unwrap();
+                assert!(matches!(
+                    namespace::create_library(&tx, &id(10), "Files"),
+                    Err(namespace::NamespaceError::Conflict)
+                ));
+                // A named sibling and a deleted unnamed root can coexist in v9.
+                studio = Some(namespace::create_library(&tx, &id(10), "Studio").unwrap());
+                tx.execute(
+                    "INSERT INTO entry(entry_id,owner_account_id,kind,original_name,name_key,name_key_version,state)
+                     VALUES(?1,?2,'folder','',x'',1,'deleted')",
+                    params![id(22), id(11)],
+                ).unwrap();
+                insert_child(
+                    &tx,
+                    &id(54),
+                    &id(10),
+                    &id(20),
+                    "file",
+                    "trash.bin",
+                    b"trash.bin",
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO blob(blob_id,shard,length,sha256) VALUES(?1,?2,?3,?4)",
+                    params![id(60), &id(60)[..2], payload.len() as i64, payload_digest],
+                )
+                .unwrap();
+                for (revision, entry) in [(55, 54), (56, 54), (57, 51)] {
+                    tx.execute(
+                        "INSERT INTO revision(revision_id,entry_id,blob_id,length,sha256,committed_at,actor_account_id)
+                         VALUES(?1,?2,?3,?4,?5,0,?6)",
+                        params![id(revision), id(entry), id(60), payload.len() as i64, payload_digest, id(10)],
+                    ).unwrap();
+                }
+                tx.execute(
+                    "UPDATE entry SET current_revision_id=?1 WHERE entry_id=?2",
+                    params![id(56), id(54)],
+                )
+                .unwrap();
+                namespace::trash(
+                    &tx,
+                    &id(10),
+                    &id(54),
+                    &sylux::domain::upload::folder_etag(&id(54), 1),
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO library_publication VALUES(?1,?2,?3)",
+                    params![id(20), id(42), id(10)],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO share_link VALUES(?1,?2,?3,?4,NULL,1,86401)",
+                    params![id(58), [8u8; 32], id(10), id(30)],
+                )
+                .unwrap();
+                let folder =
+                    namespace::create_folder(&tx, &id(10), &id(30), "Retained folder").unwrap();
+                namespace::trash(&tx, &id(10), &folder.id, &folder.etag).unwrap();
+                tx.execute(
+                    "INSERT INTO mutation(mutation_id,principal_account_id,scope,ticket_key_id,ticket_epoch,issued_at,expires_at,admission_fingerprint,state)
+                     VALUES (?1,?2,'upload_create','poc-v1',0,1,2,?3,'admitted')",
+                    params![id(61), id(10), digest()],
+                ).unwrap();
+                tx.execute(
+                    "INSERT INTO upload_attempt(attempt_id,mutation_id,attempt_no,staging_path,writer_active,bytes_received)
+                     VALUES(?1,?2,1,?3,0,0)",
+                    params![id(62), id(61), format!("{}-{}", id(62), id(63))],
+                ).unwrap();
+                tx.commit().unwrap();
+            }
+            if version >= 10 {
+                schema::migrate_named_libraries(&db, None).unwrap();
+            }
             if interrupted {
                 use sha2::{Digest, Sha256};
                 let hash = Sha256::digest(serde_json::to_vec(&legacy).unwrap());
@@ -983,13 +1056,38 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     6 => schema::migrate_library_publication,
                     7 => schema::migrate_external_identity,
                     8 => schema::migrate_folder_links,
-                    9 => schema::migrate_direct_grant_permission,
+                    9 => schema::migrate_named_libraries,
+                    10 => schema::migrate_direct_grant_permission,
                     _ => unreachable!(),
                 };
                 migrate(&db, Some(hash.as_slice())).unwrap();
             }
             drop(db);
             let bound = root::open_bound_database(&product, BUSY).unwrap();
+            if version == 10 && !interrupted {
+                let db = &bound.connection;
+                db.execute_batch("CREATE INDEX mutation_pending_upload ON mutation(state)")
+                    .unwrap();
+                assert!(root::upgrade_binding(&bound, &product, &legacy).is_err());
+                assert_eq!(root::read_manifest(&product).unwrap(), legacy);
+                for sql in [
+                    "PRAGMA user_version",
+                    "SELECT schema_version FROM installation",
+                ] {
+                    assert_eq!(
+                        db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                        10
+                    );
+                }
+                assert!(db.prepare("SELECT library_name FROM entry").is_ok());
+                assert!(db.prepare("SELECT permission FROM direct_grant").is_err());
+                assert!(
+                    db.prepare("SELECT mutation_id FROM direct_upload_binding")
+                        .is_err()
+                );
+                db.execute_batch("DROP INDEX mutation_pending_upload")
+                    .unwrap();
+            }
             if interrupted && version >= 4 {
                 let (object, kind) = match version {
                     4 => ("dav_credential", "TABLE"),
@@ -997,7 +1095,8 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     6 => ("library_publication_trash", "TRIGGER"),
                     7 => ("external_identity_pending_handle", "INDEX"),
                     8 => ("share_link_identity", "TRIGGER"),
-                    9 => ("mutation_pending_upload", "INDEX"),
+                    9 => ("entry_insert_named_library", "TRIGGER"),
+                    10 => ("mutation_pending_upload", "INDEX"),
                     _ => unreachable!(),
                 };
                 let create_sql: String = bound
@@ -1026,8 +1125,8 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             if let Some(expected) = saved_file_link {
                 let actual = bound.connection.query_row(
                     "SELECT share_id,verifier,owner_account_id,entry_id,revision_id,created_at,expires_at
-                     FROM share_link",
-                    [],
+                     FROM share_link WHERE share_id=?1",
+                    [id(53)],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
                 ).unwrap();
                 assert_eq!(expected, actual);
@@ -1060,24 +1159,95 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 .unwrap();
             assert_eq!(publications, i64::from(version >= 9));
             if version >= 9 {
-                let trash = namespace::trashed(&bound.connection, &id(10)).unwrap();
-                assert_eq!(trash.len(), 1);
-                assert_eq!(trash[0].entry.name, "Retained folder");
-                let legacy_attempts: i64 = bound.connection.query_row(
+                let db = &bound.connection;
+                let publication: String = db.query_row(
+                    "SELECT publication_id FROM library_publication WHERE root_id=?1 AND owner_account_id=?2",
+                    params![id(20), id(10)],
+                    |r| r.get(0),
+                ).unwrap();
+                assert_eq!(publication, id(42));
+                let link: (String, String, Option<String>) = db.query_row(
+                    "SELECT owner_account_id,entry_id,revision_id FROM share_link WHERE share_id=?1",
+                    [id(58)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).unwrap();
+                assert_eq!(link, (id(10), id(30), None));
+                let revisions = db.prepare(
+                    "SELECT r.revision_id,e.entry_id,e.current_revision_id,r.blob_id,r.sha256,e.state
+                     FROM revision r JOIN entry e USING(entry_id) ORDER BY r.revision_id"
+                ).unwrap().query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,r.get::<_, Vec<u8>>(4)?,r.get::<_, String>(5)?))
+                }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+                assert_eq!(
+                    revisions,
+                    [
+                        (52, 51, 52, "active"),
+                        (55, 54, 56, "deleted"),
+                        (56, 54, 56, "deleted"),
+                        (57, 51, 52, "active")
+                    ]
+                    .map(|(revision, entry, current, state)| (
+                        id(revision),
+                        id(entry),
+                        id(current),
+                        id(if revision == 52 { 50 } else { 60 }),
+                        if revision == 52 {
+                            digest()
+                        } else {
+                            payload_digest
+                        }
+                        .to_vec(),
+                        state.to_owned()
+                    ))
+                );
+                let payload_file = sylux::persistence::payload::PayloadStore::open(&product)
+                    .unwrap()
+                    .open_verified(&id(60), payload.len() as u64, payload_digest)
+                    .unwrap();
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                payload_file
+                    .file
+                    .take(payload.len() as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .unwrap();
+                assert_eq!(bytes, payload);
+                let trash = namespace::trashed(db, &id(10)).unwrap();
+                let file = trash.iter().find(|item| item.entry.id == id(54)).unwrap();
+                assert_eq!(file.library_name, "Files");
+                let retained = trash
+                    .iter()
+                    .find(|item| item.entry.name == "Retained folder")
+                    .unwrap();
+                assert_eq!(retained.library_name, "Files");
+                let legacy_attempts: i64 = db.query_row(
                     "SELECT count(*) FROM mutation m JOIN upload_attempt a USING(mutation_id)
                      WHERE a.attempt_id=?1 AND m.ticket_key_id='poc-v1' AND m.state='admitted'
                        AND NOT EXISTS(SELECT 1 FROM direct_upload_binding b WHERE b.mutation_id=m.mutation_id)",
-                    [id(56)], |row| row.get(0),
+                    [id(62)], |row| row.get(0),
                 ).unwrap();
                 assert_eq!(legacy_attempts, 1);
                 for sql in [
                     "UPDATE direct_grant SET permission='admin'",
                     "UPDATE direct_grant SET permission_version=0",
                     "UPDATE direct_grant SET allow_public_link_writes=1",
-                    "UPDATE direct_grant SET allow_public_link_writes=2",
+                    "UPDATE direct_grant SET permission='write',allow_public_link_writes=2",
                 ] {
-                    assert!(bound.connection.execute(sql, []).is_err());
+                    assert!(db.execute(sql, []).is_err(), "{sql}");
                 }
+                let inactive: String = db
+                    .query_row(
+                        "SELECT library_name FROM entry WHERE entry_id=?1 AND state='deleted'",
+                        [id(22)],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(inactive, "Files");
+                assert!(
+                    db.prepare("SELECT library_display_name FROM entry")
+                        .is_err()
+                );
+                assert!(db.execute("UPDATE entry SET library_name=NULL,library_name_key=NULL WHERE entry_id=?1", [id(20)]).is_err());
             }
             if version >= 5 {
                 let credential: (String, String, Vec<u8>, i64, i64) = bound.connection.query_row(
@@ -1103,7 +1273,19 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             );
             for (account, library, folder, foreign) in [(10, 20, 30, 31), (11, 21, 31, 30)] {
                 let libraries = namespace::libraries(&bound.connection, &id(account)).unwrap();
-                assert_eq!(libraries.len(), 1);
+                assert_eq!(
+                    libraries.len(),
+                    1 + usize::from(version >= 9 && account == 10)
+                );
+                if account == 10
+                    && let Some(studio) = &studio
+                {
+                    assert!(
+                        libraries
+                            .iter()
+                            .any(|library| library.id == studio.id && library.name == "Studio")
+                    );
+                }
                 assert_eq!(libraries[0].id, id(library));
                 assert_eq!(libraries[0].name, "Files");
                 let ancestry =
@@ -1134,7 +1316,7 @@ fn library_migration_rolls_back_schema_and_version_on_failure() {
     schema::migrate_v1(&db, None).unwrap();
     schema::migrate_v2(&db, None).unwrap();
     insert_account(&db, &id(10), "owner-a", "user");
-    insert_root(&db, &id(20), &id(10));
+    insert_unnamed_root(&db, &id(20), &id(10));
     db.execute_batch("CREATE INDEX entry_library_name ON entry(generation)")
         .unwrap();
     assert!(schema::migrate_v3(&db, None).is_err());
@@ -1163,6 +1345,7 @@ fn library_migration_rolls_back_schema_and_version_on_failure() {
     schema::migrate_library_publication(&db, None).unwrap();
     schema::migrate_external_identity(&db, None).unwrap();
     schema::migrate_folder_links(&db, None).unwrap();
+    schema::migrate_named_libraries(&db, None).unwrap();
     schema::migrate_direct_grant_permission(&db, None).unwrap();
     assert_eq!(
         schema::apply_migrations(&db).unwrap(),

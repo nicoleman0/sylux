@@ -40,7 +40,7 @@ impl Case {
         )
         .unwrap();
         db.execute_batch(&format!(
-            "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES('{r}','{ACCOUNT}',NULL,'folder','',x'',1);
+            "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES('{r}','{ACCOUNT}',NULL,'folder','',x'',1,'Files',x'46696c6573');
              INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES('{f}','{ACCOUNT}','{r}','folder','{FILE_NAME}',x'01',1);",
             r = "22222222222222222222222222222222",
             f = "33333333333333333333333333333333",

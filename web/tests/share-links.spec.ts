@@ -27,7 +27,8 @@ for (const { colorScheme, width } of [
       if (pathname === '/instance') return json({ name: 'Sylux' });
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
       if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-      if (pathname === '/folders/children' || pathname === '/folders/root/children') return json({ root: folder, items: [nested, file], next_cursor: null, has_more: false });
+      if (pathname === '/folders/root/path' || pathname === '/libraries') return json({ items: [folder] });
+      if (pathname === '/folders/root/children') return json({ items: [nested, file], next_cursor: null, has_more: false });
       if (pathname === '/share-links' && route.request().method() === 'POST') {
         createRequests++;
         if (failure === 'network') { active = true; return route.abort(); }
@@ -45,7 +46,7 @@ for (const { colorScheme, width } of [
       }
       return route.continue();
     });
-    await page.goto('/');
+    await page.goto('/#files/root');
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();

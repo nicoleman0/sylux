@@ -24,7 +24,8 @@ async function installSortingBackend(page: Page) {
     if (url.pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (url.pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
     if (url.pathname === '/auth/logout') return json({});
-    if (url.pathname === '/folders/children') return json({ root, items: entries, next_cursor: null, has_more: false });
+    if (url.pathname === '/folders/root/path') return json({ items: [root] });
+    if (url.pathname === '/libraries') return json({ items: [root] });
     if (/^\/folders\/[^/]+\/children$/.test(url.pathname)) {
       requests.push(url);
       const sort = url.searchParams.get('sort') ?? 'name_asc';
@@ -39,7 +40,7 @@ async function installSortingBackend(page: Page) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await signIn(page);
   return requests;
 }
@@ -48,6 +49,7 @@ async function signIn(page: Page) {
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  if (new URL(page.url()).hash === '#libraries') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open Projects', exact: true })).toBeVisible();
 }
 
@@ -414,7 +416,7 @@ test('folder creation refresh carries a pending sort', async ({ page }) => {
     await held.gate;
     return route.fulfill({ json: { items: [], next_cursor: null, has_more: false } });
   });
-  await page.route('**/folders/children', route => route.request().method() === 'POST'
+  await page.route('**/folders/root/children', route => route.request().method() === 'POST'
     ? route.fulfill({ json: { id: 'new', parent_id: 'root', name: 'New', kind: 'folder', etag: '"new"' } }) : route.fallback());
   await folderSortHeader(page, 'Name').getByRole('button').click();
   await page.getByRole('button', { name: 'New folder' }).click();

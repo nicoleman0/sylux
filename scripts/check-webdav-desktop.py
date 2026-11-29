@@ -166,6 +166,8 @@ class Fixture:
         })
         self.cookies = get_header(headers, "set-cookie").split(";", 1)[0]
         self.csrf = json.loads(body)["csrf_token"]
+        self.expect("create-library", "POST", "/libraries", 201,
+                    b'{"name":"Files"}', self.browser_headers())
         _, body = self.expect("create-app-password", "POST", "/me/webdav", 201,
                               b'{"name":"Thunar fixture","read_only":false}', self.browser_headers())
         issued = json.loads(body)

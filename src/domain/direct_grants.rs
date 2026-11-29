@@ -264,7 +264,7 @@ impl SelectedGrant {
             .position(|entry| entry.id == self.root)
             .ok_or(NamespaceError::NotFound)?;
         folders.drain(..first);
-        set_visible_root(&mut folders[0]);
+        folders[0].parent_id = None;
         Ok(SharedPath {
             owner: self.owner.clone(),
             folders,
@@ -388,19 +388,19 @@ pub(crate) fn incoming(
     scope: IncomingScope,
 ) -> rusqlite::Result<Vec<Incoming>> {
     let mut stmt = db.prepare(match scope {
-        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_display_name,e.original_name),e.generation,a.handle,g.grant_id,g.permission='write'
+        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle,g.grant_id,g.permission='write'
             FROM direct_grant g
             JOIN account a ON a.account_id=g.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
             WHERE g.recipient_account_id=?1 AND e.state='active' AND e.kind='folder'
             ORDER BY 2,a.handle,e.entry_id",
-        IncomingScope::Published => "SELECT e.entry_id,e.library_display_name,e.generation,a.handle,NULL,NULL
+        IncomingScope::Published => "SELECT e.entry_id,e.library_name,e.generation,a.handle,NULL,NULL
             FROM library_publication p
             JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=?1 AND r.enabled=1
             JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
-            WHERE e.state='active' AND e.library_display_name IS NOT NULL
+            WHERE e.state='active' AND e.library_name IS NOT NULL
             ORDER BY 2,a.handle,e.entry_id",
     })?;
     stmt.query_map([recipient], |row| {
@@ -483,19 +483,12 @@ fn resolve_path(
         }
         folders.drain(..first.ok_or(NamespaceError::NotFound)?);
     }
-    set_visible_root(&mut folders[0]);
+    folders[0].parent_id = None;
     Ok(SharedPath {
         owner,
         folders,
         depth,
     })
-}
-
-fn set_visible_root(root: &mut Entry) {
-    root.parent_id = None;
-    if root.name.is_empty() {
-        root.name = "Files".into();
-    }
 }
 
 pub(crate) fn file(

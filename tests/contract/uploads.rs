@@ -953,6 +953,55 @@ async fn direct_upload_recovers_a_lost_commit_and_reclaims_a_canceled_prepared_b
 }
 
 #[tokio::test]
+async fn direct_upload_resumes_a_partial_with_its_current_binding_after_restart() {
+    let mut f = Fixture::new("direct-bound-restart").await;
+    let grant = direct_grant(&f).await;
+    direct_public_link_writes(&f, &grant, true, 1).await;
+    owner_link(&f, OWNER_ROOT).await;
+    let upload = DirectUpload::admit_with_version(&f, &grant, 2, 1, b"resumed bytes", None).await;
+    let offset = 5;
+    assert_eq!(
+        upload.chunk(&f, 0, &upload.bytes[..offset]).await.status,
+        200
+    );
+
+    f.restart().await;
+    let recovery =
+        sylux::persistence::reconcile::reconcile(f.workers.as_ref().unwrap(), &f.product)
+            .await
+            .unwrap();
+    assert!(recovery.ready);
+    let status = upload.status(&f).await;
+    assert_eq!(status["scope_active"], true);
+    assert_eq!(status["bytes_received"], offset);
+    assert_eq!(
+        upload
+            .chunk(&f, offset, &upload.bytes[offset..])
+            .await
+            .status,
+        200
+    );
+    let reply = upload.commit(&f).await;
+    assert_eq!(reply.status, 201, "{}", reply.text());
+    let committed = reply.json();
+    let content = f
+        .request(
+            "GET",
+            &format!(
+                "/entries/{}/content",
+                committed["entry_id"].as_str().unwrap()
+            ),
+            Some(&owner_auth()),
+            &[],
+            vec![],
+        )
+        .await;
+    assert_eq!(content.status, 200, "{}", content.text());
+    assert_eq!(content.body, upload.bytes);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn direct_upload_cannot_commit_after_either_account_is_disabled() {
     for (account, response_status) in [(OWNER_ID, 404), (OTHER_ID, 401)] {
         let f = Fixture::new("direct-disabled-account").await;
@@ -1514,7 +1563,7 @@ fn seed_inventory(connection: &Connection) {
             .unwrap();
         connection
             .execute(
-                "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",
+                "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')",
                 params![root, account],
             )
             .unwrap();
@@ -3086,7 +3135,7 @@ async fn explicit_replacement_preserves_prior_bytes_in_deleted_items_and_restore
     let before = fixture
         .request(
             "GET",
-            "/folders/children?sort=size_asc&limit=1",
+            &format!("/folders/{OWNER_ROOT}/children?sort=size_asc&limit=1"),
             Some(&owner_auth()),
             &[],
             Vec::new(),
@@ -3113,7 +3162,7 @@ async fn explicit_replacement_preserves_prior_bytes_in_deleted_items_and_restore
     let stale = fixture
         .request(
             "GET",
-            &format!("/folders/children?sort=size_asc&limit=1&cursor={cursor}"),
+            &format!("/folders/{OWNER_ROOT}/children?sort=size_asc&limit=1&cursor={cursor}"),
             Some(&owner_auth()),
             &[],
             Vec::new(),
@@ -3124,7 +3173,7 @@ async fn explicit_replacement_preserves_prior_bytes_in_deleted_items_and_restore
     let restarted = fixture
         .request(
             "GET",
-            "/folders/children?sort=size_asc",
+            &format!("/folders/{OWNER_ROOT}/children?sort=size_asc"),
             Some(&owner_auth()),
             &[],
             Vec::new(),
@@ -3304,14 +3353,11 @@ async fn replacement_revalidates_move_delete_and_target_generation() {
         let folder = fixture
             .mutate(
                 "POST",
-                "/folders/children",
+                &format!("/folders/{OWNER_ROOT}/children"),
                 &owner_auth(),
                 None,
                 &[("Content-Type", "application/json".to_owned())],
-                serde_json::to_vec(
-                    &serde_json::json!({"parent_id": OWNER_ROOT, "name": "destination"}),
-                )
-                .unwrap(),
+                serde_json::to_vec(&serde_json::json!({"name": "destination"})).unwrap(),
             )
             .await;
         assert_eq!(folder.status, 201);
@@ -3385,12 +3431,11 @@ async fn folder_total_tracks_real_upload_replacement_trash_and_restore() {
     let folder = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             &owner_auth(),
             None,
             &[("Content-Type", "application/json".to_owned())],
-            serde_json::to_vec(&serde_json::json!({"parent_id": OWNER_ROOT, "name": "Archive"}))
-                .unwrap(),
+            serde_json::to_vec(&serde_json::json!({"name": "Archive"})).unwrap(),
         )
         .await;
     assert_eq!(folder.status, 201, "{}", folder.text());
@@ -3466,7 +3511,7 @@ async fn assert_folder_total(fixture: &Fixture, folder: &Value, expected: usize)
     let listing = fixture
         .request(
             "GET",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             Some(&owner_auth()),
             &[],
             Vec::new(),
@@ -3491,7 +3536,7 @@ async fn assert_listing_modified_at(fixture: &Fixture, entry: &Value) -> i64 {
     let listing = fixture
         .request(
             "GET",
-            "/folders/children?sort=modified_desc",
+            &format!("/folders/{OWNER_ROOT}/children?sort=modified_desc"),
             Some(&owner_auth()),
             &[],
             Vec::new(),
@@ -3513,17 +3558,15 @@ async fn assert_listing_modified_at(fixture: &Fixture, entry: &Value) -> i64 {
 async fn folder_recovery_blocks_fresh_admission_and_body_attempts_but_keeps_status_and_cancel() {
     let fixture = Fixture::new("tree-admission-body").await;
     let auth = owner_auth();
-    let create = |parent: &str, name: &str| {
-        serde_json::to_vec(&serde_json::json!({"parent_id":parent,"name":name})).unwrap()
-    };
+    let create = |name: &str| serde_json::to_vec(&serde_json::json!({"name": name})).unwrap();
     let top = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(OWNER_ROOT, "Tree"),
+            create("Tree"),
         )
         .await
         .json();
@@ -3531,11 +3574,11 @@ async fn folder_recovery_blocks_fresh_admission_and_body_attempts_but_keeps_stat
     let nested = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{top_id}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(top_id, "Nested"),
+            create("Nested"),
         )
         .await
         .json();
@@ -3622,17 +3665,15 @@ async fn folder_recovery_blocks_fresh_admission_and_body_attempts_but_keeps_stat
 async fn folder_recovery_keeps_an_active_body_writer_bookkeeping_recoverable() {
     let mut fixture = Fixture::new("tree-active-writer").await;
     let auth = owner_auth();
-    let create = |parent: &str, name: &str| {
-        serde_json::to_vec(&serde_json::json!({"parent_id":parent,"name":name})).unwrap()
-    };
+    let create = |name: &str| serde_json::to_vec(&serde_json::json!({"name": name})).unwrap();
     let top = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(OWNER_ROOT, "Tree"),
+            create("Tree"),
         )
         .await
         .json();
@@ -3640,11 +3681,11 @@ async fn folder_recovery_keeps_an_active_body_writer_bookkeeping_recoverable() {
     let nested = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{top_id}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(top_id, "Nested"),
+            create("Nested"),
         )
         .await
         .json();
@@ -3796,17 +3837,15 @@ async fn folder_recovery_keeps_an_active_body_writer_bookkeeping_recoverable() {
 async fn folder_recovery_accepts_fresh_create_and_replacement_with_exact_bytes() {
     let fixture = Fixture::new("tree-fresh-uploads").await;
     let auth = owner_auth();
-    let create = |parent: &str, name: &str| {
-        serde_json::to_vec(&serde_json::json!({"parent_id":parent,"name":name})).unwrap()
-    };
+    let create = |name: &str| serde_json::to_vec(&serde_json::json!({"name": name})).unwrap();
     let top = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(OWNER_ROOT, "Tree"),
+            create("Tree"),
         )
         .await
         .json();
@@ -3814,11 +3853,11 @@ async fn folder_recovery_accepts_fresh_create_and_replacement_with_exact_bytes()
     let nested = fixture
         .mutate(
             "POST",
-            "/folders/children",
+            &format!("/folders/{top_id}/children"),
             &auth,
             None,
             &[("Content-Type", "application/json".into())],
-            create(top_id, "Nested"),
+            create("Nested"),
         )
         .await
         .json();
@@ -4134,8 +4173,8 @@ async fn permanent_removal_rejects_changed_namespace_and_unconfirmed_requests() 
     assert_eq!(missing_csrf.status, 403, "{}", missing_csrf.text());
     let changed = fixture
         .removal_json(
-            "/folders/children",
-            serde_json::json!({"parent_id":OWNER_ROOT,"name":"changed"}),
+            &format!("/folders/{OWNER_ROOT}/children"),
+            serde_json::json!({"name":"changed"}),
         )
         .await;
     assert_eq!(changed.status, 201, "{}", changed.text());
@@ -4347,16 +4386,16 @@ async fn permanent_removal_of_folder_preserves_independently_trashed_child_and_h
         .await;
     let top = fixture
         .removal_json(
-            "/folders/children",
-            serde_json::json!({"parent_id":OWNER_ROOT,"name":"top"}),
+            &format!("/folders/{OWNER_ROOT}/children"),
+            serde_json::json!({"name":"top"}),
         )
         .await
         .json();
     let top_id = top["id"].as_str().unwrap();
     let earlier = fixture
         .removal_json(
-            "/folders/children",
-            serde_json::json!({"parent_id":top_id,"name":"earlier"}),
+            &format!("/folders/{top_id}/children"),
+            serde_json::json!({"name":"earlier"}),
         )
         .await
         .json();
@@ -5004,15 +5043,15 @@ async fn permanent_removal_confirmation_rejects_changed_ancestor_path() {
     let fixture = Fixture::new("removal-ancestor-snapshot").await;
     let parent = fixture
         .removal_json(
-            "/folders/children",
-            serde_json::json!({"parent_id":OWNER_ROOT,"name":"Parent"}),
+            &format!("/folders/{OWNER_ROOT}/children"),
+            serde_json::json!({"name":"Parent"}),
         )
         .await
         .json();
     let child = fixture
         .removal_json(
-            "/folders/children",
-            serde_json::json!({"parent_id":parent["id"],"name":"Child"}),
+            &format!("/folders/{}/children", parent["id"].as_str().unwrap()),
+            serde_json::json!({"name":"Child"}),
         )
         .await
         .json();
@@ -6518,7 +6557,7 @@ async fn storage_usage_tracks_trash_restore_replacement_and_removal_exactly() {
     let listing = fixture
         .request(
             "GET",
-            "/folders/children",
+            &format!("/folders/{OWNER_ROOT}/children"),
             Some(&owner_auth()),
             &[],
             Vec::new(),

@@ -17,5 +17,5 @@ CREATE TABLE direct_upload_binding (
 CREATE INDEX mutation_pending_upload ON mutation(mutation_id)
     WHERE scope='upload_create' AND state IN ('admitted','publishing');
 
-UPDATE installation SET schema_version=10;
-PRAGMA user_version=10;
+UPDATE installation SET schema_version=11;
+PRAGMA user_version=11;

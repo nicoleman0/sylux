@@ -8,12 +8,12 @@ const longName = `Archive-${'long-project-name-'.repeat(8)}.txt`;
 const longPath = ['Projects', 'nested-folder-'.repeat(15)];
 function deletedItems() {
   return [
-    { id: 'folder', name: 'Projects', kind: 'folder', parent_id: 'root', original_path: [], etag: 'folder:1' },
-    { id: 'long', name: longName, kind: 'file', size: 3, parent_id: 'folder', original_path: longPath, etag: 'long:1' },
-    { id: 'a', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'a-folder', original_path: ['Work'], etag: 'a:1' },
-    { id: 'b', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'b-folder', original_path: ['Work'], etag: 'b:1' },
-    { id: 'c', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'c-folder', original_path: ['Home'], etag: 'c:1' },
-    ...Array.from({ length: 100 }, (_, i) => ({ id: `item-${i}`, name: `zReport ${String(i).padStart(3, '0')}.txt`, kind: 'file', size: 3, parent_id: 'root', original_path: [], etag: `${i}:1` })),
+    { id: 'folder', name: 'Projects', kind: 'folder', parent_id: 'root', library_name: 'Files', original_path: [], etag: 'folder:1' },
+    { id: 'long', name: longName, kind: 'file', size: 3, parent_id: 'folder', library_name: 'Files', original_path: longPath, etag: 'long:1' },
+    { id: 'a', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'a-folder', library_name: 'Files', original_path: ['Work'], etag: 'a:1' },
+    { id: 'b', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'b-folder', library_name: 'Files', original_path: ['Work'], etag: 'b:1' },
+    { id: 'c', name: 'notes.txt', kind: 'file', size: 3, parent_id: 'c-folder', library_name: 'Files', original_path: ['Home'], etag: 'c:1' },
+    ...Array.from({ length: 100 }, (_, i) => ({ id: `item-${i}`, name: `zReport ${String(i).padStart(3, '0')}.txt`, kind: 'file', size: 3, parent_id: 'root', library_name: 'Files', original_path: [], etag: `${i}:1` })),
   ].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.id.localeCompare(b.id));
 }
 async function openTrash(page: Page, width = 1280) {
@@ -25,7 +25,8 @@ async function openTrash(page: Page, width = 1280) {
     if (path === '/instance') return json({ name: 'Sylux' });
     if (path === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (path === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-    if (path === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (path === '/folders/root/path') return json({ items: [root] });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: [], next_cursor: null, has_more: false });
     if (path === '/trash') {
       const offset = Number(new URL(route.request().url()).searchParams.get('cursor') ?? 0);
@@ -38,7 +39,7 @@ async function openTrash(page: Page, width = 1280) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -155,8 +156,8 @@ test('refresh disables Restore until the updated Trash list arrives', async ({ p
 
 test('a child can be restored after recovering its deleted parent', async ({ page }) => {
   await openTrash(page);
-  const parent = { id: 'parent', name: 'Parent', kind: 'folder', parent_id: 'root', original_path: [], etag: 'parent:1' };
-  const child = { id: 'child', name: 'Child.txt', kind: 'file', size: 3, parent_id: 'parent', original_path: ['Parent'], etag: 'child:1' };
+  const parent = { id: 'parent', name: 'Parent', kind: 'folder', parent_id: 'root', library_name: 'Files', original_path: [], etag: 'parent:1' };
+  const child = { id: 'child', name: 'Child.txt', kind: 'file', size: 3, parent_id: 'parent', library_name: 'Files', original_path: ['Parent'], etag: 'child:1' };
   let parentDeleted = true;
   let childDeleted = true;
   await page.route('**/trash?*', route => route.fulfill({ json: { items: [...(childDeleted ? [child] : []), ...(parentDeleted ? [parent] : [])], next_cursor: null, has_more: false } }));
@@ -177,7 +178,7 @@ test('a child can be restored after recovering its deleted parent', async ({ pag
 
 async function pagedTrash(page: Page) {
   const controls = await openTrash(page);
-  let items = Array.from({ length: 201 }, (_, i) => ({ id: `deleted-${i}`, name: `Deleted ${String(i).padStart(3, '0')}.txt`, kind: 'file', parent_id: 'root', size: 1, etag: `deleted-${i}:1`, original_path: [] }));
+  let items = Array.from({ length: 201 }, (_, i) => ({ id: `deleted-${i}`, name: `Deleted ${String(i).padStart(3, '0')}.txt`, kind: 'file', parent_id: 'root', size: 1, etag: `deleted-${i}:1`, library_name: 'Files', original_path: [] }));
   const reads: number[] = [];
   const restores: string[] = [];
   let failure = 0;
@@ -311,7 +312,7 @@ test('historical duplicates retain their reference when their peer is on another
   await pagedTrash(page);
   await page.route('**/trash?*', route => {
     const last = new URL(route.request().url()).searchParams.has('cursor');
-    const items = Array.from({ length: last ? 1 : 100 }, (_, i) => ({ id: `history-${String(last ? 100 : i).padStart(3, '0')}`, name: 'notes.txt', kind: 'file', parent_id: 'root', etag: '1', size: 1, original_path: [], needs_reference: true }));
+    const items = Array.from({ length: last ? 1 : 100 }, (_, i) => ({ id: `history-${String(last ? 100 : i).padStart(3, '0')}`, name: 'notes.txt', kind: 'file', parent_id: 'root', etag: '1', size: 1, library_name: 'Files', original_path: [], needs_reference: true }));
     return route.fulfill({ json: { items, next_cursor: last ? null : '100', has_more: !last } });
   });
   await page.getByRole('button', { name: 'Refresh trash', exact: true }).click();
@@ -349,7 +350,7 @@ function inspection(pages: (TrashPage | Error)[], onRead?: (index: number) => vo
   const client = new ApiClient(transport);
   return { api: new ListingApi(client), client, paths };
 }
-const deletedFixture = (index: number) => ({ id: `id-${index}`, name: `Deleted ${String(index).padStart(3, '0')}`, parent_id: 'root', kind: 'file' as const, etag: '1', size: 1, original_path: [] });
+const deletedFixture = (index: number) => ({ id: `id-${index}`, name: `Deleted ${String(index).padStart(3, '0')}`, parent_id: 'root', kind: 'file' as const, etag: '1', size: 1, library_name: 'Files', original_path: [] });
 const deletedPage = (start: number, count: number, cursor: string | null): TrashPage => ({ items: Array.from({ length: count }, (_, i) => deletedFixture(start + i)), next_cursor: cursor, has_more: !!cursor });
 
 test('targeted Trash inspection retains requested IDs beyond page one and proves missing IDs at the end', async () => {
@@ -411,7 +412,7 @@ test('prototype Trash bounds pages, references historical peers, and rejects sta
   const mock = new MockTransport();
   await mock.request('/auth/local', { method: 'POST', body: { handle: 'owner' } });
   for (let i = 0; i < 101; i++) {
-    const entry = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: 'root', name: 'Same' } });
+    const entry = await mock.request<Folder>('/folders/root/children', { method: 'POST', body: { name: 'Same' } });
     await mock.request(`/entries/${entry.id}`, { method: 'DELETE', headers: { 'If-Match': entry.etag } });
   }
   const first = await mock.request<TrashPage>('/trash?limit=100');
@@ -428,7 +429,7 @@ test('prototype Trash bounds pages, references historical peers, and rejects sta
   for (const suffix of ['limit=201', 'limit=0', 'cursor=bad']) await expect(mock.request(`/trash?${suffix}`)).rejects.toMatchObject({ status: 400 });
   const foreign = JSON.parse(atob(first.next_cursor!)); foreign.account = 'other';
   await expect(mock.request(`/trash?cursor=${encodeURIComponent(btoa(JSON.stringify(foreign)))}`)).rejects.toMatchObject({ status: 400 });
-  await mock.request('/folders/children', { method: 'POST', body: { parent_id: 'root', name: 'New folder' } });
+  await mock.request('/folders/root/children', { method: 'POST', body: { name: 'New folder' } });
   await expect(mock.request(`/trash?cursor=${encodeURIComponent(first.next_cursor!)}`)).rejects.toMatchObject({ status: 409, code: 'listing_changed' });
 });
 
@@ -496,7 +497,7 @@ test('a malformed single Trash row uses retry feedback without crashing the exis
 test('Trash validates each consumed field even on a single-row page', async () => {
   for (const invalid of [
     { id: null }, { name: 1 }, { etag: '' }, { kind: 'link' }, { parent_id: null },
-    { original_path: undefined }, { original_path: [1] }, { needs_reference: 'yes' },
+    { original_path: undefined }, { original_path: [1] }, { library_name: undefined }, { needs_reference: 'yes' },
   ]) {
     const page = { items: [{ ...deletedFixture(0), ...invalid }], next_cursor: null, has_more: false } as unknown as TrashPage;
     const { api } = inspection([page]);
@@ -650,10 +651,10 @@ for (const theme of ['light', 'dark']) for (const width of [390, 1280]) {
 test('prototype permanent removal preserves independently trashed descendants and replays the original result', async () => {
   const mock = new MockTransport();
   await mock.request('/auth/local', { method: 'POST', body: { handle: 'owner' } });
-  const parent = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: 'root', name: 'Parent' } });
-  const child = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: parent.id, name: 'Child' } });
+  const parent = await mock.request<Folder>('/folders/root/children', { method: 'POST', body: { name: 'Parent' } });
+  const child = await mock.request<Folder>(`/folders/${parent.id}/children`, { method: 'POST', body: { name: 'Child' } });
   await mock.request(`/entries/${child.id}`, { method: 'DELETE', headers: { 'If-Match': child.etag } });
-  const rootPage = await mock.request<{ items: Folder[] }>('/folders/children');
+  const rootPage = await mock.request<{ items: Folder[] }>('/folders/root/children');
   const currentParent = rootPage.items.find(item => item.id === parent.id)!;
   await mock.request(`/entries/${parent.id}`, { method: 'DELETE', headers: { 'If-Match': currentParent.etag } });
   const deleted = await mock.request<TrashPage>('/trash');

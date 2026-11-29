@@ -126,7 +126,8 @@ test('closing previews releases image URLs and aborts pending content requests',
     const path = new URL(route.request().url()).pathname;
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
-    if (path === '/folders/children') return route.fulfill({ json: { root, items: [entry('photo.png')], next_cursor: null, has_more: false } });
+    if (path === '/folders/root/path') return route.fulfill({ json: { items: [root] } });
+    if (path === '/libraries') return route.fulfill({ json: { items: [root] } });
     if (path === '/folders/root/children') return route.fulfill({ json: { items: [entry('photo.png')], next_cursor: null, has_more: false } });
     if (path === '/entries/preview/content') {
       if (delay) return;
@@ -134,7 +135,7 @@ test('closing previews releases image URLs and aborts pending content requests',
     }
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -175,12 +176,13 @@ async function pdfHarness(page: import('@playwright/test').Page, contents: () =>
     }
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
-    if (path === '/folders/children') return route.fulfill({ json: { root, items: [entry('document.pdf')], next_cursor: null, has_more: false } });
+    if (path === '/folders/root/path') return route.fulfill({ json: { items: [root] } });
+    if (path === '/libraries') return route.fulfill({ json: { items: [root] } });
     if (path === '/folders/root/children') return route.fulfill({ json: { items: [entry('document.pdf')], next_cursor: null, has_more: false } });
     if (path === '/entries/preview/content') return route.fulfill({ contentType: 'application/pdf', body: contents() });
     await route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -498,6 +500,8 @@ async function signInForEdit(page: Page) {
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true })).toBeVisible();
+  if (await page.getByRole('heading', { name: 'Libraries', exact: true }).count()) await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toBeEnabled();
 }
 
@@ -512,7 +516,7 @@ async function openTextDraft(page: Page) {
       return json({ account_id: auth.accountId, handle: 'owner', role: 'user', csrf_token: `session-${++auth.sessions}` });
     }
     if (path === '/auth/logout') return route.fulfill({ status: 204 });
-    if (path === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') {
       if (auth.expired) return route.fulfill({ status: 401, json: { code: 'unauthorized' } });
       return json({ items: auth.accountId === 'original' ? [editFile] : [], next_cursor: null, has_more: false });
@@ -523,7 +527,7 @@ async function openTextDraft(page: Page) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await signInForEdit(page);
   await page.getByRole('button', { name: 'Preview private-notes.txt', exact: true }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();

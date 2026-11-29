@@ -32,7 +32,7 @@ async function fixture(page: Page, faults: Faults = {}) {
     if (path === '/auth/local') return json({ account_id: request.postDataJSON().handle, handle: 'owner', role: 'user' });
     if (path === '/auth/logout') return route.fulfill({ status: 204 });
     const entry = { id: 'file', parent_id: 'root', kind: 'file', name: 'video.bin', etag: '"file:1"', size: original.length };
-    if (path === '/folders/children') return json({ root, items: committed ? [entry] : [], next_cursor: null, has_more: false });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/path') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: committed ? [entry] : [], next_cursor: null, has_more: false });
     if (path === '/mutation-tickets') return json({ mutation_id: id, ticket: 'original-ticket', expires_at: faults.expiresAt ?? 1893456000, max_chunk_length: 4 }, 201);
@@ -81,9 +81,10 @@ async function fixture(page: Page, faults: Faults = {}) {
     await page.getByLabel('Account name').fill(owner);
     await page.getByLabel('Password').fill('password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    if (owner !== 'owner' || new URL(page.url()).hash === '#libraries') await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
   };
-  await page.goto('/'); await login();
+  await page.goto('/#files/root'); await login();
   return {
     original, login, offsets, faults, bytes: () => bytes, admissions: () => admissions, posts: () => posts, effects: () => effects,
     journal: () => page.evaluate(() => JSON.parse(sessionStorage.getItem('sylux-upload-v1:owner') ?? 'null')),

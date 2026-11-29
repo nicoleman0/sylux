@@ -380,8 +380,8 @@ mod tests {
             [attempt],
         ).unwrap();
         db.connection.execute(
-            "INSERT INTO entry(entry_id,owner_account_id,kind,original_name,name_key,name_key_version)
-             VALUES(?1,?1,'folder','',x'',1)", [attempt],
+            "INSERT INTO entry(entry_id,owner_account_id,kind,original_name,name_key,name_key_version,library_name,library_name_key)
+             VALUES(?1,?1,'folder','',x'',1,'Files',x'46696c6573')", [attempt],
         ).unwrap();
         for blob in [before_cut, after_cut] {
             let mut staging = store

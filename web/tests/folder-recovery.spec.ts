@@ -25,6 +25,7 @@ async function backend(page: Page, large = false) {
   let release: (() => void) | null = null;
   let readsFail = false;
   let rootReadFail = false;
+  let sourceReadsBeforeRefresh = 0;
   let rootReadBlock: Promise<void> | null = null;
   let releaseRootRead: (() => void) | null = null;
   let afterTrashRead: (() => void) | null = null;
@@ -61,7 +62,7 @@ async function backend(page: Page, large = false) {
       const items = entries.filter(entry => entry.deleted).map(entry => {
         const original_path: string[] = []; let parent = entries.find(item => item.id === entry.parent_id);
         while (parent) { original_path.unshift(parent.name); parent = entries.find(item => item.id === parent!.parent_id); }
-        return { ...entry, original_path };
+        return { ...entry, library_name: root.name, original_path };
       });
       const next = afterTrashRead; afterTrashRead = null; next?.();
       return json({ items: items.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.id.localeCompare(b.id)), next_cursor: null, has_more: false });
@@ -75,15 +76,17 @@ async function backend(page: Page, large = false) {
       });
       return json({ items: reverseSearch ? items.reverse() : items, next_cursor: null, has_more: false });
     }
-    if (path === '/folders/children' || /^\/folders\/[^/]+\/children$/.test(path)) {
-      const id = path === '/folders/children' ? 'root' : path.split('/')[2]!;
-      if (path === '/folders/children') {
+    if (path === '/libraries') return json({ items: [root] });
+    if (/^\/folders\/[^/]+\/children$/.test(path)) {
+      const id = path.split('/')[2]!;
+      if (id === 'root' && sourceReadsBeforeRefresh) sourceReadsBeforeRefresh--;
+      else if (id === 'root') {
         if (rootReadBlock) await rootReadBlock;
         if (rootReadFail) return json({ code: 'unavailable' }, 503);
       }
       if (readsFail) return json({ code: 'unavailable' }, 503);
       if (id !== 'root' && !entries.some(entry => entry.id === id && entry.kind === 'folder' && active(entry))) return json({ code: 'not_found' }, 404);
-      return json({ ...(id === 'root' ? { root } : {}), items: entries.filter(entry => entry.parent_id === id && active(entry)), next_cursor: null, has_more: false });
+      return json({ items: entries.filter(entry => entry.parent_id === id && active(entry)), next_cursor: null, has_more: false });
     }
     if (/^\/folders\/[^/]+\/path$/.test(path)) {
       const id = path.split('/')[2]!;
@@ -117,12 +120,12 @@ async function backend(page: Page, large = false) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open Tree', exact: true })).toBeVisible();
-  return { entries, mutations, trash, rootReadFail: (fail: boolean) => { rootReadFail = fail; }, holdRootRead: () => { rootReadBlock = new Promise<void>(resolve => { releaseRootRead = resolve; }); }, releaseRootRead: () => { releaseRootRead?.(); rootReadBlock = null; }, afterTrashRead: (callback: () => void) => { afterTrashRead = callback; }, reverseSearch: (reverse: boolean) => { reverseSearch = reverse; }, fail: (status: number, apply = false) => { failure = status; applied = apply; }, readsFail: (fail: boolean) => { readsFail = fail; }, hold: () => { block = new Promise<void>(resolve => { release = resolve; }); }, release: () => { release?.(); block = null; } };
+  return { entries, mutations, trash, rootReadFail: (fail: boolean) => { rootReadFail = fail; sourceReadsBeforeRefresh = fail ? 1 : 0; }, holdRootRead: () => { sourceReadsBeforeRefresh = 1; rootReadBlock = new Promise<void>(resolve => { releaseRootRead = resolve; }); }, releaseRootRead: () => { releaseRootRead?.(); rootReadBlock = null; }, afterTrashRead: (callback: () => void) => { afterTrashRead = callback; }, reverseSearch: (reverse: boolean) => { reverseSearch = reverse; }, fail: (status: number, apply = false) => { failure = status; applied = apply; }, readsFail: (fail: boolean) => { readsFail = fail; }, hold: () => { block = new Promise<void>(resolve => { release = resolve; }); }, release: () => { release?.(); block = null; } };
 }
 
 async function themeForScreenshot(page: Page, theme: 'light' | 'dark') {
@@ -266,10 +269,10 @@ test('1000-entry mock tree acknowledges one pending action before completion', a
 
 test('prototype root markers hide descendants and preserve earlier deletions', async () => {
   const mock = new MockTransport(); await mock.request('/auth/local', { method: 'POST', body: { handle: 'owner' } });
-  const initial = await mock.request<{ root: Folder }>('/folders/children');
-  const top = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: initial.root.id, name: 'Tree' } });
-  const child = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: top.id, name: 'Child' } });
-  const earlier = await mock.request<Folder>('/folders/children', { method: 'POST', body: { parent_id: child.id, name: 'Earlier' } });
+  const { items: [root] } = await mock.request<{ items: Folder[] }>('/libraries');
+  const top = await mock.request<Folder>(`/folders/${root.id}/children`, { method: 'POST', body: { name: 'Tree' } });
+  const child = await mock.request<Folder>(`/folders/${top.id}/children`, { method: 'POST', body: { name: 'Child' } });
+  const earlier = await mock.request<Folder>(`/folders/${child.id}/children`, { method: 'POST', body: { name: 'Earlier' } });
   await mock.request(`/entries/${earlier.id}`, { method: 'DELETE', headers: { 'If-Match': earlier.etag } });
   const path = await mock.request<{ items: Folder[] }>(`/folders/${top.id}/path`);
   await mock.request(`/entries/${top.id}`, { method: 'DELETE', headers: { 'If-Match': path.items.at(-1)!.etag } });
@@ -383,9 +386,9 @@ test('contradictory Trash and Files reads require another inspection', async ({ 
 
 test('prototype create and replacement commits replay stored results before namespace guards', async () => {
   const mock = new MockTransport(); await mock.request('/auth/local', { method: 'POST', body: { handle: 'owner' } });
-  const root = (await mock.request<{ root: Folder }>('/folders/children')).root;
+  const root = (await mock.request<{ items: Folder[] }>('/folders/root/path')).items[0];
   const upload = async (name: string, replacement?: { entry_id: string; etag: string }) => {
-    const parent = (await mock.request<{ root: Folder }>('/folders/children')).root;
+    const parent = (await mock.request<{ items: Folder[] }>('/folders/root/path')).items[0];
     const ticket = await mock.request<{ ticket: string }>('/mutation-tickets', { method: 'POST' });
     const admission = { parent_id: parent.id, parent_etag: parent.etag, name, length: 3, replacement };
     const headers = { 'X-Mutation-ID': ticket.ticket };

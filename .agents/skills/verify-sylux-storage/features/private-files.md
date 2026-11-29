@@ -2,7 +2,7 @@
 
 ## User paths and preconditions
 
-The owner browses `GET /folders/children` and reads `GET` or `HEAD /entries/{id}/content`. Upload and mutation routes are listed in [`src/http/mod.rs`](../../../../src/http/mod.rs). The isolation fixture seeds owner, unrelated-user, and administrator identities with synthetic private entries.
+The owner finds library IDs with `GET /libraries`, browses `GET /folders/{id}/children`, and reads `GET` or `HEAD /entries/{id}/content`. Upload and mutation routes are listed in [`src/http/mod.rs`](../../../../src/http/mod.rs). The isolation fixture seeds owner, unrelated-user, and administrator identities with synthetic private entries.
 
 ## Drive
 

@@ -41,7 +41,7 @@ const evidence = {
 const record = value => { samples.push(value); appendFileSync(rawFile, JSON.stringify(value) + '\n', { mode: 0o600 }); };
 const progress = text => console.log(`[syl-48] ${text}`);
 const webRequire = createRequire(resolve('web/package.json'));
-let chromium;
+let chromium, expect;
 evidence.browserChannel = 'installed Chrome; version recorded at run time';
 
 let child, buildChild, browser, agent, timer, fixture, currentScale, pending = [], lines = [], active = new Set();
@@ -241,7 +241,7 @@ async function searchMatrixSamples() {
     for (let i = 0; i < repetitions; i++) {
       const pairId = `${fixture.dimensions.metadata_entries}:${label}:${i}`;
       const searching = request(`search:${label}`, `/entries/search?q=${query}&limit=100`, { pairId });
-      const browsing = request(`during_search:${label}:browse`, '/folders/children?sort=name_asc&limit=100', { pairId });
+      const browsing = request(`during_search:${label}:browse`, `/folders/${fixture.expectations.path[0]}/children?sort=name_asc&limit=100`, { pairId });
       const [found, listed] = await Promise.all([searching, browsing]);
       validateSearch(found.data, fixture.expectations.search_ids[label], fixture.expectations.search_counts[label]);
       validatePage(listed.data, fixture.expectations.root.name_asc, fixture.dimensions.wide_root_live_children);
@@ -252,10 +252,10 @@ async function apiMatrix() {
   await deepMetadata();
   const sorts = ['name_asc', 'name_desc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc'];
   for (const sort of sorts) {
-    for (let i = 0; i < repetitions; i++) { const response = await request(`browse:${sort}`, `/folders/children?sort=${sort}&limit=100`); validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children); }
+    for (let i = 0; i < repetitions; i++) { const response = await request(`browse:${sort}`, `/folders/${fixture.expectations.path[0]}/children?sort=${sort}&limit=100`); validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children); }
     let cursor; const seen = new Set(), cursors = new Set();
     for (let page = 0; page < 10; page++) {
-      const response = await request(`pagination:${sort}:page-${page + 1}`, `/folders/children?sort=${sort}&limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`);
+      const response = await request(`pagination:${sort}:page-${page + 1}`, `/folders/${fixture.expectations.path[0]}/children?sort=${sort}&limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`);
       validatePage(response.data, fixture.expectations.root[sort], fixture.dimensions.wide_root_live_children, page * 100, seen);
       cursor = response.data.next_cursor; if (!cursor) break;
       if (cursors.has(cursor)) throw new Error('Listing cursor did not advance'); cursors.add(cursor);
@@ -285,7 +285,7 @@ async function transfers() {
     const all = Promise.all(workers).finally(() => { uploadWorkersFinishedAt = performance.now(); done = true; });
     all.catch(() => {});
     while (!done) {
-      await request(`during_batch:${sessions}:browse`, '/folders/children?sort=modified_desc');
+      await request(`during_batch:${sessions}:browse`, `/folders/${fixture.expectations.path[0]}/children?sort=modified_desc`);
       if (!done && !withoutSearch && searchObservations === 0) { await request(`during_batch:${sessions}:search`, '/entries/search?q=item-000099'); searchObservations++; } observations++;
       if (!done) await delay(50);
     }
@@ -311,6 +311,11 @@ async function browserMatrix() {
   evidence.browser = browser.version();
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage(); page.setDefaultTimeout(120000);
+  const libraryId = fixture.expectations.path[0];
+  const libraryChildren = `/folders/${libraryId}/children`;
+  const library = page.getByRole('navigation', { name: 'Storage', exact: true })
+    .locator(`button[data-drop-target="${libraryId}"]`);
+  const folderTable = page.getByRole('table', { name: 'Files in current folder', exact: true });
   let browserRequests = 0;
   const requestKinds = {};
   page.on('request', request => {
@@ -331,7 +336,8 @@ async function browserMatrix() {
   await page.goto(fixture.origin);
   await page.locator('#handle').fill('measure-owner'); await page.locator('#password').fill(fixture.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.locator('#folder-sort').waitFor();
+  await library.click();
+  await folderTable.getByRole('columnheader', { name: 'Name', exact: true }).waitFor();
   async function action(label, act, predicate, searchQuery) {
     const count = browserRequests, started = performance.now();
     const response = page.waitForResponse(r => predicate(new URL(r.url()).pathname, new URL(r.url()).searchParams) && r.status() === 200);
@@ -349,13 +355,22 @@ async function browserMatrix() {
     await paint(page);
     record({ kind: 'browser', scale: fixture.dimensions.metadata_entries, label, elapsedMs: performance.now() - started, requestCount: browserRequests - count });
   }
-  for (const sort of ['name_desc', 'name_asc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc']) {
-    await action(`sort:${sort}`, () => page.locator('#folder-sort').selectOption(sort), (path, q) => path.endsWith('/children') && q.get('sort') === sort);
+  for (const [column, key, direction] of [
+    ['Name', 'name', 'desc'], ['Name', 'name', 'asc'],
+    ['Size', 'size', 'asc'], ['Size', 'size', 'desc'],
+    ['Modified', 'modified', 'asc'], ['Modified', 'modified', 'desc'],
+  ]) {
+    const sort = `${key}_${direction}`;
+    const header = folderTable.getByRole('columnheader', { name: column, exact: true });
+    await action(`sort:${sort}`, async () => {
+      await header.getByRole('button').click();
+      await expect(header).toHaveAttribute('aria-sort', direction === 'asc' ? 'ascending' : 'descending');
+    }, (path, q) => path === libraryChildren && q.get('sort') === sort);
   }
   for (let n = 0; n < (quick ? 2 : 9); n++) await action(`page:${n + 2}`, () => page.getByRole('button', { name: 'Next page', exact: true }).click(), (path, q) => path.endsWith('/children') && q.has('cursor'));
   if (!withoutSearch) for (const query of ['item-000099', 'item', 'zzzz-no-match', 'i']) await action(`search:${query}`, () => page.locator('#file-search').fill(query), (path, q) => path === '/entries/search' && q.get('q') === query, query);
   if (!withoutSearch) await action('repeated_typing', () => page.locator('#file-search').pressSequentially('tem-000099', { delay: 35 }), (path, q) => path === '/entries/search' && q.get('q') === 'item-000099', 'item-000099');
-  await action('files', () => page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click(), path => path.endsWith('/children'));
+  await action('files', () => library.click(), path => path === libraryChildren);
   await action('real_upload_folder', () => page.getByRole('button', { name: 'Open uploads-00', exact: true }).click(), path => path.endsWith('/children'));
   const bytes = Buffer.alloc(quick ? 65536 : 262144, 97);
   const uploads = Array.from({ length: 60 }, (_, n) => ({ name: `browser-${n}.txt`, mimeType: 'text/plain', buffer: bytes }));
@@ -367,7 +382,7 @@ async function browserMatrix() {
   await page.locator('#upload-file').setInputFiles(uploads);
   await page.waitForFunction(() => window.__uploadProgress.length > 0);
   if (committed === 60) throw new Error('UI upload finished before concurrent browsing');
-  await action('browse_during_ui_upload', () => page.getByRole('navigation', { name: 'Files', exact: true }).getByRole('button', { name: 'Files', exact: true }).click(), path => path.endsWith('/children'));
+  await action('browse_during_ui_upload', () => library.click(), path => path === libraryChildren);
   if (!withoutSearch && committed === 60) throw new Error('UI upload finished before concurrent search');
   if (!withoutSearch) await action('search_during_ui_upload', () => page.locator('#file-search').fill('item-000099'), (path, q) => path === '/entries/search' && q.get('q') === 'item-000099', 'item-000099');
   const until = performance.now() + 180000;
@@ -392,7 +407,6 @@ async function trashBrowser() {
   await page.goto(fixture.origin);
   await page.locator('#handle').fill('measure-owner'); await page.locator('#password').fill(fixture.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.locator('#folder-sort').waitFor();
   let requests = 0;
   page.on('request', request => { if (new URL(request.url()).pathname === '/trash') requests++; });
   async function action(label, act, offset) {
@@ -494,7 +508,7 @@ try {
     evidence.harnessHashes[file] = createHash('sha256').update(source).digest('hex');
   }
   writeFileSync(resolve(output, 'source.diff'), run('git', ['diff', 'HEAD']), { mode: 0o600 });
-  ({ chromium } = webRequire('@playwright/test'));
+  ({ chromium, expect } = webRequire('@playwright/test'));
   evidence.playwright = webRequire('@playwright/test/package.json').version;
   await buildFixture();
   for (const scale of scales) {
