@@ -624,7 +624,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
 
   async function grant(name: string, keyboard: boolean) {
     const dialog = page.getByRole('dialog', { name: `Share ${name}`, exact: true });
-    const input = dialog.getByLabel('Account name');
+    const input = dialog.getByRole('combobox', { name: 'Account name' });
     const share = dialog.getByRole('button', { name: 'Share', exact: true });
     const suggestion = dialog.getByRole('option', { name: handle, exact: true });
     const directAccess = dialog.getByRole('list', { name: 'Accounts with direct access' });
@@ -639,7 +639,11 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await expect(suggestion).toBeVisible();
     await expect(share).toBeDisabled();
     if (keyboard) {
+      await expect(input).toBeFocused();
       await input.press('ArrowDown');
+      const optionId = await suggestion.getAttribute('id');
+      expect(optionId).toBeTruthy();
+      await expect(input).toHaveAttribute('aria-activedescendant', optionId!);
       await input.press('Enter');
       await expect(input).toBeFocused();
     } else {
@@ -661,6 +665,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     }
     await expect(dialog.getByRole('status')).toHaveText('Shared with 1 account.');
     expect(writes).toHaveLength(1);
+    await expect(directAccess).toContainText(handle);
     page.off('request', track);
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
     await expect(dialog).toBeHidden();
@@ -705,6 +710,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await button(tab, 'Shared with me').press('Enter');
     const roots = tab.getByRole('list', { name: 'Folders shared with me' });
     await expect(roots.getByRole('link')).toHaveCount(2);
+    await expect(roots.getByRole('link', { name: new RegExp(libraryName) })).toBeVisible();
     await roots.getByRole('link', { name: new RegExp(sharedName) }).press('Enter');
     const folderBookmark = tab.url();
     await expect(tab.getByRole('heading', { name: sharedName, exact: true })).toBeVisible();
@@ -839,7 +845,9 @@ test('owners publish and withdraw a library and readers follow its live contents
   await expect(share.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(publish).toBeFocused();
-  await expect(share.getByText('This library is unpublished.')).toBeVisible();
+  const publicationControls = share.getByRole('region', { name: 'Shared with all', exact: true });
+  await expect(publicationControls.getByRole('button', { name: 'Publish library…', exact: true })).toBeEnabled();
+  await expect(publicationControls.getByRole('button', { name: 'Withdraw publication…', exact: true })).toHaveCount(0);
   await publish.press('Enter');
   await button(page, 'Publish library').press('Enter');
   await expect(share.getByRole('status')).toHaveText('Library published.');

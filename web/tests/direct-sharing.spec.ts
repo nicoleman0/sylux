@@ -144,6 +144,7 @@ test('recipient lookup recovers from failure and ignores older results', async (
     await expect(suggestion).toBeVisible();
     releaseOlder();
     await suggestion.click();
+    await expect(input).toHaveValue('');
     expect(writes).toBe(0);
     await share.click();
     await expect(dialog.getByRole('list', { name: 'Selected accounts' })).toContainText('Share failed. Account or folder unavailable.');
@@ -210,7 +211,7 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     };
 
     await expect(dialog.getByText('This library is unpublished.')).toHaveCount(0);
-    await input.fill('alex');
+    await input.fill('ale');
     await expect(option('alex')).toHaveCount(1);
     await input.press('ArrowDown');
     if (await option('alex').getAttribute('data-highlighted') === null) await input.press('ArrowUp');

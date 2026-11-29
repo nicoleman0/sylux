@@ -82,15 +82,17 @@
     pickerOpen = true;
   }
 
-  function selectAccount(values: string[]): void {
+  async function selectAccount(values: string[]): Promise<void> {
     const account = values.at(-1);
     if (busy || !account || !matches.includes(account)) return;
     selected = [...selected, account];
     selectionAnnouncement = `Selected ${account}.`;
-    handle = '';
     lookup = null;
     lookupAttempt = 0;
     pickerOpen = false;
+    // Bits UI writes the selected label after invoking onValueChange.
+    await tick();
+    handle = '';
   }
 
   async function removeAccount(account: string): Promise<void> {
