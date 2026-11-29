@@ -110,7 +110,7 @@ pub fn find_sorted(
     sort: ResultSort,
 ) -> Result<SearchResults, NamespaceError> {
     let folder_id = match folder_id {
-        Some(id) if id == namespace::root_entry(db, owner)?.id => None,
+        Some(id) if namespace::legacy_root(db, owner)?.is_some_and(|root| root.id == id) => None,
         scope => scope,
     };
     let mut ancestors = Vec::new();

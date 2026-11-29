@@ -167,6 +167,21 @@ impl Fixture {
             )
             .await;
         assert_eq!(response.status, 201, "{}", response.text());
+        let auth = self.login().await;
+        let library = self
+            .request(
+                "POST",
+                "/libraries",
+                Some(&auth.cookie),
+                &[
+                    ("Origin", self.origin.clone()),
+                    ("X-CSRF-Token", auth.csrf),
+                    ("Content-Type", "application/json".to_owned()),
+                ],
+                br#"{"name":"Files"}"#,
+            )
+            .await;
+        assert_eq!(library.status, 201, "{}", library.text());
     }
 
     async fn login(&self) -> Auth {
@@ -196,16 +211,24 @@ impl Fixture {
 
     async fn root_listing(&self, auth: &Auth) -> Value {
         let response = self
+            .request("GET", "/libraries", Some(&auth.cookie), &[], &[])
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let root = response.json()["items"][0].clone();
+        let id = root["id"].as_str().unwrap();
+        let response = self
             .request(
                 "GET",
-                "/folders/children?limit=5",
+                &format!("/folders/{id}/children?limit=5"),
                 Some(&auth.cookie),
                 &[],
                 &[],
             )
             .await;
         assert_eq!(response.status, 200, "{}", response.text());
-        response.json()
+        let mut listing = response.json();
+        listing["root"] = root;
+        listing
     }
 
     async fn upload(&self, auth: &Auth, parent_id: &str, name: &str, bytes: &[u8]) -> Value {
@@ -748,7 +771,7 @@ async fn moving_a_subtree_enforces_the_depth_limit_without_partial_changes() {
                 [],
                 |row| row.get(0),
             )?;
-            let root = namespace::root_entry(tx, &owner).unwrap().id;
+            let root = namespace::libraries(tx, &owner).unwrap()[0].id.clone();
             let source = namespace::create_folder(tx, &owner, &root, "Subtree").unwrap();
             namespace::create_folder(tx, &owner, &source.id, "Child").unwrap();
             let mut parent = root.clone();

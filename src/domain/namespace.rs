@@ -4,6 +4,7 @@ use super::upload::folder_etag;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) const MAX_ENTRY_DEPTH: i64 = 128;
+pub(crate) const LEGACY_LIBRARY_NAME: &str = "Files";
 const MAX_COPY_ENTRIES: usize = 10_000;
 pub const MAX_TRASH_PAGE_SIZE: usize = 200;
 
@@ -52,24 +53,49 @@ fn library_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 }
 
 /// An unqualified listing keeps resolving to the original account root.
-pub fn root_entry(db: &Connection, owner: &str) -> Result<Entry, NamespaceError> {
+pub fn legacy_root(db: &Connection, owner: &str) -> Result<Option<Entry>, NamespaceError> {
     db.query_row(
-        "SELECT entry_id, original_name, generation FROM entry WHERE owner_account_id=?1
-         AND parent_id IS NULL AND library_name IS NULL AND kind='folder' AND state='active'",
+        "SELECT entry_id, library_display_name, generation FROM entry WHERE owner_account_id=?1
+         AND parent_id IS NULL AND (legacy_default=1 OR library_name IS NULL)
+         AND kind='folder' AND state='active'",
         [owner],
         library_root,
     )
     .optional()
-    .map_err(|_| NamespaceError::Sql)?
-    .ok_or(NamespaceError::NotFound)
+    .map_err(|_| NamespaceError::Sql)
+}
+
+pub fn root_entry(db: &Connection, owner: &str) -> Result<Entry, NamespaceError> {
+    legacy_root(db, owner)?.ok_or(NamespaceError::NotFound)
+}
+
+fn library_name(
+    db: &Connection,
+    owner: &str,
+    entry: Option<&str>,
+    name: &str,
+) -> Result<EntryName, NamespaceError> {
+    if name.trim().is_empty() {
+        return Err(NamespaceError::InvalidName);
+    }
+    let name = EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)?;
+    // Keep the old WebDAV mount reserved for its original library.
+    if name.key == LEGACY_LIBRARY_NAME.as_bytes()
+        && legacy_root(db, owner)?.is_some_and(|root| Some(root.id.as_str()) != entry)
+    {
+        return Err(NamespaceError::Conflict);
+    }
+    Ok(name)
 }
 
 pub fn libraries(db: &Connection, owner: &str) -> Result<Vec<Entry>, NamespaceError> {
-    let mut statement = db.prepare(
-        "SELECT entry_id, library_display_name, generation FROM entry
+    let mut statement = db
+        .prepare(
+            "SELECT entry_id, library_display_name, generation FROM entry
          WHERE owner_account_id=?1 AND parent_id IS NULL AND kind='folder' AND state='active'
-         ORDER BY library_name IS NOT NULL, coalesce(library_name_key, CAST(library_display_name AS BLOB))",
-    ).map_err(|_| NamespaceError::Sql)?;
+         ORDER BY coalesce(library_name_key, CAST(library_display_name AS BLOB))",
+        )
+        .map_err(|_| NamespaceError::Sql)?;
     statement
         .query_map([owner], library_root)
         .map_err(|_| NamespaceError::Sql)?
@@ -82,10 +108,7 @@ pub fn create_library(
     owner: &str,
     name: &str,
 ) -> Result<Entry, NamespaceError> {
-    if name.trim().is_empty() {
-        return Err(NamespaceError::InvalidName);
-    }
-    let name = EntryName::parse(name).map_err(|_| NamespaceError::InvalidName)?;
+    let name = library_name(db, owner, None, name)?;
     let id = id()?;
     db.query_row(
         "INSERT INTO entry(entry_id, owner_account_id, kind, original_name, name_key,
@@ -391,19 +414,45 @@ pub fn rename(
     new_name: &str,
     if_match: &str,
 ) -> Result<Entry, NamespaceError> {
-    let name = EntryName::parse(new_name).map_err(|_| NamespaceError::InvalidName)?;
     let row:Option<(Option<String>,String,i64)>=db.query_row("SELECT parent_id,kind,generation FROM entry WHERE entry_id=?1 AND owner_account_id=?2 AND state='active'",params![entry,owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|NamespaceError::Sql)?;
     let Some((parent, kind, generation)) = row else {
         return Err(NamespaceError::NotFound);
     };
-    let Some(parent_id) = &parent else {
+    let (name, update) = if let Some(parent_id) = &parent {
+        let name = EntryName::parse(new_name).map_err(|_| NamespaceError::InvalidName)?;
+        folder_path(db, owner, parent_id)?;
+        (
+            name,
+            "UPDATE entry SET original_name=?1,name_key=?2,generation=generation+1
+                    WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
+        )
+    } else if kind == "folder" {
+        let name = library_name(db, owner, Some(entry), new_name)?;
+        (
+            name,
+            "UPDATE entry SET library_name=?1,library_name_key=?2,generation=generation+1,
+                    legacy_default=(legacy_default=1 OR library_name IS NULL)
+                    WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
+        )
+    } else {
         return Err(NamespaceError::NotFound);
     };
-    folder_path(db, owner, parent_id)?;
     if if_match != folder_etag(entry, generation as u64) {
         return Err(NamespaceError::Stale);
     }
-    let changed=db.execute("UPDATE entry SET original_name=?1,name_key=?2,name_key_version=?3,generation=generation+1 WHERE entry_id=?4 AND owner_account_id=?5 AND generation=?6",params![name.display,name.key,NAME_KEY_VERSION,entry,owner,generation]).map_err(|e|if matches!(e,rusqlite::Error::SqliteFailure(ref x,_) if x.code==rusqlite::ErrorCode::ConstraintViolation){NamespaceError::Conflict}else{NamespaceError::Sql})?;
+    let changed = db
+        .execute(
+            update,
+            params![name.display, name.key, entry, owner, generation],
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                NamespaceError::Conflict
+            }
+            _ => NamespaceError::Sql,
+        })?;
     if changed != 1 {
         return Err(NamespaceError::Stale);
     }

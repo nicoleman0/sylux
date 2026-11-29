@@ -79,7 +79,7 @@ test('keyboard-only sign-in exposes named fields and a visible focus indicator',
 
 test('folder, upload, rename, and logout controls have accessible names', { annotation: { type: 'harness_case', description: 'accessibility_control_names' } }, async () => {
   await signIn();
-  await expect(page.getByRole('navigation', { name: 'Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Storage', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByLabel('Folder name', { exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
