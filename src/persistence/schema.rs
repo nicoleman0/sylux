@@ -312,7 +312,14 @@ pub(super) fn verify_schema_at(connection: &Connection, version: i64) -> Result<
     }
     if version >= 10 {
         for (table, columns) in [
-            ("direct_grant", &["permission", "permission_version"][..]),
+            (
+                "direct_grant",
+                &[
+                    "permission",
+                    "permission_version",
+                    "allow_public_link_writes",
+                ][..],
+            ),
             (
                 "direct_upload_binding",
                 &[

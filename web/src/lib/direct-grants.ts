@@ -7,9 +7,10 @@ export function sharingTitle(destination: SharingDestination): string {
 }
 
 export type GrantPermission = 'read' | 'write';
+export type GrantSettings = { permission: GrantPermission; allow_public_link_writes: boolean };
 export type WriteGrant = { id: string; version: number };
 export type SharedRoot = { entry: Folder; owner: string; grant_id?: string; permission?: GrantPermission };
-export type DirectGrant = { id: string; handle: string; permission: GrantPermission; permission_version: number };
+export type DirectGrant = GrantSettings & { id: string; handle: string; permission_version: number };
 type SharedPath = { items: Folder[]; permission?: GrantPermission; permission_version?: number };
 export type SharingConfirmation = {
   token: string;
@@ -113,13 +114,13 @@ export class DirectSharingApi {
     return this.client.request(`/library-publications/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
   }
 
-  grant(id: string, handle: string, signal: AbortSignal, permission?: GrantPermission): Promise<DirectGrant> {
-    return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { method: 'POST', body: { handle, ...(permission ? { permission } : {}) }, signal });
+  grant(id: string, handle: string, signal: AbortSignal, settings?: GrantSettings): Promise<DirectGrant> {
+    return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { method: 'POST', body: { handle, ...settings }, signal });
   }
 
-  setPermission(id: string, permission: GrantPermission, expectedVersion: number, signal: AbortSignal): Promise<DirectGrant> {
+  setPermission(id: string, settings: GrantSettings, expectedVersion: number, signal: AbortSignal): Promise<DirectGrant> {
     return this.client.request(`/direct-grants/${encodeURIComponent(id)}`, {
-      method: 'PATCH', body: { permission, expected_version: expectedVersion }, signal,
+      method: 'PATCH', body: { ...settings, expected_version: expectedVersion }, signal,
     });
   }
 

@@ -99,6 +99,32 @@ async fn direct_permission(f: &Fixture, grant: &str, permission: &str, version: 
     assert_eq!(response.json()["permission_version"], version + 1);
 }
 
+async fn direct_public_link_writes(f: &Fixture, grant: &str, allowed: bool, version: i64) {
+    let response = f.mutate(
+        "PATCH", &format!("/direct-grants/{grant}"), &owner_auth(), None,
+        &[("Content-Type", "application/json".into())],
+        serde_json::to_vec(&serde_json::json!({"permission":"write","allow_public_link_writes":allowed,"expected_version":version})).unwrap(),
+    ).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["permission_version"], version + 1);
+    assert_eq!(response.json()["allow_public_link_writes"], allowed);
+}
+
+async fn owner_link(f: &Fixture, entry: &str) -> Value {
+    let response = f
+        .mutate(
+            "POST",
+            "/share-links",
+            &owner_auth(),
+            None,
+            &[("Content-Type", "application/json".into())],
+            serde_json::to_vec(&serde_json::json!({"entry_id":entry})).unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    response.json()
+}
+
 struct DirectUpload {
     id: String,
     ticket: String,
@@ -115,6 +141,17 @@ impl DirectUpload {
         bytes: &'static [u8],
         replace: Option<(&str, &str)>,
     ) -> Self {
+        Self::admit_with_version(f, grant, 1, generation, bytes, replace).await
+    }
+
+    async fn admit_with_version(
+        f: &Fixture,
+        grant: &str,
+        version: i64,
+        generation: u64,
+        bytes: &'static [u8],
+        replace: Option<(&str, &str)>,
+    ) -> Self {
         use serde_json::json;
         let parent_etag = folder_etag(OWNER_ROOT, generation);
         let mut body = json!({
@@ -126,7 +163,7 @@ impl DirectUpload {
         }
         let mut request = body.clone();
         request["scope"] = json!("upload_create");
-        request["grant"] = json!({"id":grant,"version":1});
+        request["grant"] = json!({"id":grant,"version":version});
         let issued = f
             .mutate(
                 "POST",
@@ -528,6 +565,160 @@ async fn direct_upload_ticket_format_requires_binding_for_v2_and_excludes_text_e
 }
 
 #[tokio::test]
+async fn direct_upload_rechecks_late_bearer_links_before_admission_staging_and_commit() {
+    use serde_json::json;
+    let f = Fixture::new("direct-late-bearer-link").await;
+    let grant = direct_grant(&f).await;
+    let request = json!({
+        "parent_id":OWNER_ROOT,"parent_etag":folder_etag(OWNER_ROOT, 1),
+        "name":"issue-before-link.bin","length":5,
+    });
+    let mut ticket_request = request.clone();
+    ticket_request["scope"] = json!("upload_create");
+    ticket_request["grant"] = json!({"id":grant,"version":1});
+    let request_ticket = || async {
+        f.mutate(
+            "POST",
+            "/mutation-tickets",
+            &other_auth(),
+            None,
+            &[("Content-Type", "application/json".into())],
+            serde_json::to_vec(&ticket_request).unwrap(),
+        )
+        .await
+    };
+    let issued = request_ticket().await;
+    assert_eq!(issued.status, 201);
+    let pending = DirectUpload::admit(&f, &grant, 1, b"full writer blocked", None).await;
+    let partial = DirectUpload::admit(&f, &grant, 1, b"partial blocked", None).await;
+    assert_eq!(partial.chunk(&f, 0, &partial.bytes[..4]).await.status, 200);
+    let mut staged_uploads = Vec::new();
+    for full in [false, true] {
+        let upload = DirectUpload::admit(&f, &grant, 1, b"staged bytes blocked", None).await;
+        let staged = if full {
+            upload.full(&f).await
+        } else {
+            upload.chunk(&f, 0, upload.bytes).await
+        };
+        assert_eq!(staged.status, 200);
+        assert!(f.final_payload(&upload.id).is_file());
+        staged_uploads.push(upload);
+    }
+    owner_link(&f, OWNER_ROOT).await;
+    let blocked = |response: Response| {
+        assert_eq!(response.status, 409, "{}", response.text());
+        assert_eq!(response.json()["code"], "owner_action_required");
+        assert!(response.json().get("confirmation").is_none());
+    };
+    blocked(request_ticket().await);
+    blocked(
+        f.mutate(
+            "POST",
+            "/uploads",
+            &other_auth(),
+            issued.header("x-mutation-id"),
+            &[
+                ("Content-Type", "application/json".into()),
+                ("If-None-Match", "*".into()),
+            ],
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .await,
+    );
+    blocked(pending.full(&f).await);
+    assert_eq!(pending.status(&f).await["state"], "rejected");
+    blocked(partial.chunk(&f, 4, &partial.bytes[4..]).await);
+    assert_eq!(partial.status(&f).await["state"], "rejected");
+    for upload in &staged_uploads {
+        blocked(upload.commit(&f).await);
+        assert_eq!(upload.status(&f).await["state"], "rejected");
+    }
+    let workers = f.workers.as_ref().unwrap();
+    let storage = f.storage.clone().unwrap();
+    assert_eq!(
+        sylux::domain::upload::reclaim_canceled_payloads(
+            workers,
+            storage.clone(),
+            &mut String::new()
+        )
+        .await
+        .unwrap(),
+        2
+    );
+    for upload in staged_uploads {
+        assert_eq!(upload.status(&f).await["state"], "rejected");
+    }
+    sylux::domain::upload::cleanup_expired_partials(
+        workers,
+        storage,
+        &mut String::new(),
+        unix_now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.staging_files(), 0);
+    assert_eq!(f.count("SELECT count(*) FROM entry WHERE kind='file'"), 0);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn direct_upload_opt_in_allows_inherited_bearer_replacement_and_old_ticket_cannot_inherit_it()
+{
+    let f = Fixture::new("direct-bearer-opt-in").await;
+    let previous = f.upload("delegated.bin", b"before replacement").await;
+    let old = previous["entry_id"].as_str().unwrap();
+    let tag = folder_etag(old, 1);
+    let grant = direct_grant(&f).await;
+    let link = owner_link(&f, OWNER_ROOT).await;
+    direct_public_link_writes(&f, &grant, true, 1).await;
+    let stale =
+        DirectUpload::admit_with_version(&f, &grant, 2, 2, b"stale replacement", Some((old, &tag)))
+            .await;
+    assert_eq!(stale.full(&f).await.status, 200);
+    direct_public_link_writes(&f, &grant, false, 2).await;
+    direct_public_link_writes(&f, &grant, true, 3).await;
+    assert_eq!(stale.commit(&f).await.status, 404);
+    assert_eq!(stale.status(&f).await["state"], "rejected");
+    let current = DirectUpload::admit_with_version(
+        &f,
+        &grant,
+        4,
+        2,
+        b"current replacement",
+        Some((old, &tag)),
+    )
+    .await;
+    assert_eq!(current.chunk(&f, 0, current.bytes).await.status, 200);
+    let committed = current.commit(&f).await;
+    assert_eq!(committed.status, 201, "{}", committed.text());
+    let committed = committed.json();
+    assert_eq!(committed["replaced_entry_id"], old);
+    assert_eq!(f.count("SELECT count(*) FROM share_link"), 1);
+    let link_path = link["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(&f.origin)
+        .unwrap()
+        .strip_suffix("/browse")
+        .unwrap();
+    let public = f
+        .request(
+            "GET",
+            &format!(
+                "{link_path}/files/{}",
+                committed["entry_id"].as_str().unwrap()
+            ),
+            None,
+            &[],
+            vec![],
+        )
+        .await;
+    assert_eq!(public.status, 200, "{}", public.text());
+    assert_eq!(public.body, current.bytes);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn direct_replacement_preserves_a_file_link_added_after_full_or_chunk_staging() {
     use serde_json::json;
     for full in [false, true] {
@@ -537,8 +728,16 @@ async fn direct_replacement_preserves_a_file_link_added_after_full_or_chunk_stag
         let previous_id = previous["entry_id"].as_str().unwrap();
         let tag = folder_etag(previous_id, 1);
         let grant = direct_grant(&f).await;
-        let upload =
-            DirectUpload::admit(&f, &grant, 2, b"writer bytes", Some((previous_id, &tag))).await;
+        direct_public_link_writes(&f, &grant, true, 1).await;
+        let upload = DirectUpload::admit_with_version(
+            &f,
+            &grant,
+            2,
+            2,
+            b"writer bytes",
+            Some((previous_id, &tag)),
+        )
+        .await;
         let staged = if full {
             upload.full(&f).await
         } else {

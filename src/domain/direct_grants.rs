@@ -39,6 +39,13 @@ pub(crate) struct Grant {
     pub handle: String,
     pub permission: GrantPermission,
     pub permission_version: i64,
+    pub allow_public_link_writes: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GrantSettings {
+    pub permission: GrantPermission,
+    pub allow_public_link_writes: bool,
 }
 
 fn read_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
@@ -47,14 +54,14 @@ fn read_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
         handle: row.get(1)?,
         permission: GrantPermission::from_write(row.get(2)?),
         permission_version: row.get(3)?,
+        allow_public_link_writes: row.get(4)?,
     })
 }
 
-fn require_library_for_write(
-    path: &[Entry],
-    permission: GrantPermission,
-) -> Result<(), NamespaceError> {
-    if permission == GrantPermission::Write && path.len() != 1 {
+fn validate_settings(path: &[Entry], settings: GrantSettings) -> Result<(), NamespaceError> {
+    if (settings.permission == GrantPermission::Write && path.len() != 1)
+        || (settings.permission == GrantPermission::Read && settings.allow_public_link_writes)
+    {
         return Err(NamespaceError::InvalidDestination);
     }
     Ok(())
@@ -96,7 +103,8 @@ pub(crate) fn manage(
 ) -> Result<Vec<Grant>, NamespaceError> {
     namespace::folder_path(db, owner, root)?;
     db.prepare(
-        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version FROM direct_grant g
+        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes
+         FROM direct_grant g
          JOIN account a ON a.account_id=g.recipient_account_id
          WHERE g.owner_account_id=?1 AND g.root_id=?2 ORDER BY a.handle",
     )
@@ -109,10 +117,10 @@ pub(crate) fn grant(
     owner: &str,
     root: &str,
     handle: &str,
-    permission: GrantPermission,
+    settings: GrantSettings,
 ) -> Result<Grant, NamespaceError> {
     let path = namespace::folder_path(tx, owner, root)?;
-    require_library_for_write(&path, permission)?;
+    validate_settings(&path, settings)?;
     let recipient: String = tx
         .query_row(
             "SELECT account_id FROM account WHERE handle=?1 AND enabled=1 AND account_id<>?2",
@@ -124,13 +132,13 @@ pub(crate) fn grant(
         .ok_or(NamespaceError::NotFound)?;
     let proposed = namespace::id()?;
     tx.execute(
-        "INSERT INTO direct_grant(grant_id,owner_account_id,recipient_account_id,root_id,permission)
-         VALUES (?1,?2,?3,?4,?5) ON CONFLICT(root_id,recipient_account_id) DO NOTHING",
-        params![proposed, owner, recipient, root, permission.as_str()],
+        "INSERT INTO direct_grant(grant_id,owner_account_id,recipient_account_id,root_id,permission,allow_public_link_writes)
+         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(root_id,recipient_account_id) DO NOTHING",
+        params![proposed, owner, recipient, root, settings.permission.as_str(), settings.allow_public_link_writes],
     )
     .map_err(|_| NamespaceError::Sql)?;
     tx.query_row(
-        "SELECT grant_id,?3,permission='write',permission_version
+        "SELECT grant_id,?3,permission='write',permission_version,allow_public_link_writes
          FROM direct_grant WHERE root_id=?1 AND recipient_account_id=?2",
         params![root, recipient, handle],
         read_grant,
@@ -143,26 +151,46 @@ pub(crate) fn set_permission(
     owner: &str,
     id: &str,
     permission: GrantPermission,
+    allow_public_link_writes: Option<bool>,
     expected_version: i64,
 ) -> Result<Grant, NamespaceError> {
-    let (root, handle) = tx
+    let (root, handle, previous_option) = tx
         .query_row(
-            "SELECT g.root_id,a.handle FROM direct_grant g
+            "SELECT g.root_id,a.handle,g.allow_public_link_writes FROM direct_grant g
              JOIN account a ON a.account_id=g.recipient_account_id AND a.enabled=1
              WHERE g.grant_id=?1 AND g.owner_account_id=?2",
             params![id, owner],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(|_| NamespaceError::Sql)?
         .ok_or(NamespaceError::NotFound)?;
     let path = namespace::folder_path(tx, owner, &root)?;
-    require_library_for_write(&path, permission)?;
+    let settings = GrantSettings {
+        permission,
+        allow_public_link_writes: allow_public_link_writes
+            .unwrap_or(permission == GrantPermission::Write && previous_option),
+    };
+    validate_settings(&path, settings)?;
     tx.query_row(
-        "UPDATE direct_grant SET permission=?3,permission_version=permission_version+(permission<>?3)
+        "UPDATE direct_grant SET permission=?3,allow_public_link_writes=?6,
+             permission_version=permission_version+(permission<>?3 OR allow_public_link_writes<>?6)
          WHERE grant_id=?1 AND owner_account_id=?2 AND permission_version=?4
-         RETURNING grant_id,?5,permission='write',permission_version",
-        params![id, owner, permission.as_str(), expected_version, handle],
+         RETURNING grant_id,?5,permission='write',permission_version,allow_public_link_writes",
+        params![
+            id,
+            owner,
+            permission.as_str(),
+            expected_version,
+            handle,
+            settings.allow_public_link_writes
+        ],
         read_grant,
     )
     .optional()
@@ -197,6 +225,7 @@ pub(crate) struct SelectedGrant {
     pub root: String,
     pub permission: GrantPermission,
     pub permission_version: i64,
+    allow_public_link_writes: bool,
 }
 
 impl SelectedGrant {
@@ -206,7 +235,7 @@ impl SelectedGrant {
         id: &str,
     ) -> Result<Self, NamespaceError> {
         db.query_row(
-            "SELECT g.owner_account_id,g.root_id,g.permission='write',g.permission_version
+            "SELECT g.owner_account_id,g.root_id,g.permission='write',g.permission_version,g.allow_public_link_writes
              FROM direct_grant g
              JOIN account o ON o.account_id=g.owner_account_id AND o.enabled=1
              JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
@@ -218,6 +247,7 @@ impl SelectedGrant {
                     root: row.get(1)?,
                     permission: GrantPermission::from_write(row.get(2)?),
                     permission_version: row.get(3)?,
+                    allow_public_link_writes: row.get(4)?,
                 })
             },
         )
@@ -249,12 +279,34 @@ pub(crate) enum WriteTargets<'a> {
     Move { item: &'a str, destination: &'a str },
 }
 
+pub(crate) struct WriteScope {
+    pub binding: WriteBinding,
+    allow_public_link_writes: bool,
+}
+
+impl WriteScope {
+    pub(crate) fn check_contribution(
+        &self,
+        db: &Connection,
+        parent: &str,
+        now: i64,
+    ) -> Result<(), NamespaceError> {
+        if !self.allow_public_link_writes {
+            let path = namespace::folder_path(db, &self.binding.owner, parent)?;
+            if !super::public_links::inherited(db, &self.binding.owner, &path, now)?.is_empty() {
+                return Err(NamespaceError::SharingConfirmationRequired);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn resolve_write(
     db: &Connection,
     actor: &str,
     grant: &WriteGrant,
     targets: WriteTargets<'_>,
-) -> Result<WriteBinding, NamespaceError> {
+) -> Result<WriteScope, NamespaceError> {
     let selected = SelectedGrant::resolve(db, actor, &grant.id)?;
     if selected.permission != GrantPermission::Write || selected.permission_version != grant.version
     {
@@ -284,10 +336,13 @@ pub(crate) fn resolve_write(
             verify_parent(destination)?;
         }
     }
-    Ok(WriteBinding {
-        grant: grant.clone(),
-        owner: selected.owner,
-        root: selected.root,
+    Ok(WriteScope {
+        binding: WriteBinding {
+            grant: grant.clone(),
+            owner: selected.owner,
+            root: selected.root,
+        },
+        allow_public_link_writes: selected.allow_public_link_writes,
     })
 }
 
@@ -541,18 +596,30 @@ pub(crate) fn protect_existing_shares(
     Ok(())
 }
 
-pub(crate) fn protect_existing_move_audience(
+pub(crate) fn check_move_audience(
     db: &Connection,
-    owner: &str,
+    scope: &WriteScope,
     target: &str,
     source: &[Entry],
     destination: &[Entry],
     now: i64,
 ) -> Result<(), NamespaceError> {
+    let owner = &scope.binding.owner;
+    protect_existing_shares(db, owner, target, now)?;
     let impact = tree_impact(db, owner, target, source, destination, now)?;
-    if impact.requires_confirmation()
-        || !impact.lost_recipients.is_empty()
+    let loses_named_access = impact.previous_grants.iter().any(|previous| {
+        !impact.destination_grants.iter().any(|current| {
+            current.handle == previous.handle
+                && (current.permission == GrantPermission::Write
+                    || previous.permission == GrantPermission::Read)
+        })
+    });
+    if impact.exposes_to_all
+        || !impact.new_recipients.is_empty()
+        || loses_named_access
+        || impact.removes_access_for_all
         || impact.loses_existing_public_link
+        || (!scope.allow_public_link_writes && !impact.new_public_links.is_empty())
     {
         return Err(NamespaceError::SharingConfirmationRequired);
     }

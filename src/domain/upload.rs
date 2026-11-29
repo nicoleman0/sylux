@@ -720,7 +720,7 @@ pub(crate) fn direct_scope_active(
         None => WriteTargets::Parent(&parent),
     };
     match direct_grants::resolve_write(db, actor, &expected.grant, targets) {
-        Ok(actual) => Ok(Some(actual == expected)),
+        Ok(actual) => Ok(Some(actual.binding == expected)),
         Err(NamespaceError::NotFound) => Ok(Some(false)),
         Err(_) => Err(rusqlite::Error::InvalidQuery),
     }

@@ -147,7 +147,7 @@ export class TransferApi {
         } catch (error) {
           signal?.throwIfAborted(); this.ensureActive();
           // Timeouts, shutdowns and conflicts leave the acknowledged offset in place; status decides where to continue.
-          if (error instanceof HttpError && (error.code === 'upload_canceled' || (error.status !== 408 && error.status !== 409 && error.status < 500))) throw error;
+          if (error instanceof HttpError && (error.code === 'upload_canceled' || error.code === 'owner_action_required' || (error.status !== 408 && error.status !== 409 && error.status < 500))) throw error;
           if (++retries > 3) throw error;
           await this.pause(500 * retries, signal);
           state = await this.waitForWriter(uploadId, signal, onPending);

@@ -265,7 +265,9 @@ fn upload_binding(
         },
         None => WriteTargets::Parent(&admission.parent_id),
     };
-    direct_grants::resolve_write(db, actor, grant, targets)
+    let scope = direct_grants::resolve_write(db, actor, grant, targets)?;
+    scope.check_contribution(db, &admission.parent_id, now())?;
+    Ok(scope.binding)
 }
 
 fn scope_error(failure: NamespaceError) -> Response {

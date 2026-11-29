@@ -2991,7 +2991,8 @@
         const outcome = await uploadOutcome(uploadId);
         if (generation !== sessionGeneration) return committed;
         if (outcome === 'committed') { committed = true; await showCommittedUpload(grant); }
-        else if (outcome === 'canceled' || outcome === 'rejected') uploadNotice = uploadReplacement ? 'Replacement failed. This upload did not replace the existing file.' : 'Upload failed. No saved file was created.';
+        else if (outcome === 'canceled' || outcome === 'rejected') uploadNotice = grant && error instanceof HttpError && error.code === 'owner_action_required' ? 'The library owner must make this change.'
+          : uploadReplacement ? 'Replacement failed. This upload did not replace the existing file.' : 'Upload failed. No saved file was created.';
         else { markUnresolved(uploadId, file.name); uploadNotice = 'Upload outcome could not be confirmed. Check status before retrying.'; }
       } else uploadNotice = error instanceof Error ? error.message : 'Upload failed before it was admitted.';
     } finally {

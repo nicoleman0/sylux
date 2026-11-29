@@ -2,6 +2,8 @@ ALTER TABLE direct_grant ADD COLUMN permission TEXT NOT NULL DEFAULT 'read'
     CHECK(permission IN ('read', 'write'));
 ALTER TABLE direct_grant ADD COLUMN permission_version INTEGER NOT NULL DEFAULT 1
     CHECK(permission_version > 0);
+ALTER TABLE direct_grant ADD COLUMN allow_public_link_writes INTEGER NOT NULL DEFAULT 0
+    CHECK(allow_public_link_writes IN (0, 1) AND (permission = 'write' OR allow_public_link_writes = 0));
 
 CREATE TABLE direct_upload_binding (
     mutation_id TEXT PRIMARY KEY NOT NULL REFERENCES mutation(mutation_id) ON DELETE CASCADE,

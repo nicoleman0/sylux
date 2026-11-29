@@ -260,11 +260,14 @@ async fn change(
             },
             Change::Rename(_) | Change::Trash => WriteTargets::Item(&id),
         };
-        let binding =
+        let scope =
             direct_grants::resolve_write(tx, actor, &WriteGrant { id: grant, version }, targets)
                 .map_err(change_error)?;
-        let owner = &binding.owner;
+        let owner = &scope.binding.owner;
         if let Change::CreateFolder(name) = change {
+            scope
+                .check_contribution(tx, &id, now())
+                .map_err(change_error)?;
             let entry = namespace::create_folder(tx, owner, &id, &name).map_err(change_error)?;
             return Ok(super::entries::entry_response(StatusCode::CREATED, entry));
         }
@@ -280,14 +283,7 @@ async fn change(
                 &tag,
                 None,
                 |source, destination| {
-                    direct_grants::protect_existing_move_audience(
-                        tx,
-                        owner,
-                        &id,
-                        source,
-                        destination,
-                        now(),
-                    )
+                    direct_grants::check_move_audience(tx, &scope, &id, source, destination, now())
                 },
             ),
             Change::Trash => {
@@ -373,6 +369,8 @@ pub(super) struct GrantAccount {
     handle: String,
     #[serde(default)]
     permission: direct_grants::GrantPermission,
+    #[serde(default)]
+    allow_public_link_writes: bool,
 }
 
 pub(super) async fn grant(
@@ -382,7 +380,11 @@ pub(super) async fn grant(
     Json(input): Json<GrantAccount>,
 ) -> Response {
     manage_write(state, headers, move |tx, actor| {
-        let grant = direct_grants::grant(tx, actor, &root, &input.handle, input.permission)?;
+        let settings = direct_grants::GrantSettings {
+            permission: input.permission,
+            allow_public_link_writes: input.allow_public_link_writes,
+        };
+        let grant = direct_grants::grant(tx, actor, &root, &input.handle, settings)?;
         Ok(Json(grant).into_response())
     })
     .await
@@ -392,6 +394,7 @@ pub(super) async fn grant(
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateGrant {
     permission: direct_grants::GrantPermission,
+    allow_public_link_writes: Option<bool>,
     expected_version: i64,
 }
 
@@ -407,6 +410,7 @@ pub(super) async fn set_permission(
             actor,
             &id,
             input.permission,
+            input.allow_public_link_writes,
             input.expected_version,
         )?)
         .into_response())

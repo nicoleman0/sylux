@@ -5,7 +5,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
-  import { DirectSharingApi, type DirectGrant, type GrantPermission } from './direct-grants';
+  import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
   import type { Folder } from './listing';
 
   let { client, folder, busy = $bindable(''), onclose }: {
@@ -16,6 +16,7 @@
   let handle = $state('');
   let selected = $state('');
   let permission = $state<GrantPermission>('read');
+  let publicLinkWrites = $state(false);
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
   let lookupAttempt = $state(0);
   let accountInput = $state<HTMLInputElement | null>(null);
@@ -91,14 +92,18 @@
     if (busy || !loaded || !selected || handle !== selected) return;
     const target = selected;
     const requestedPermission = folder.parent_id === null ? permission : 'read';
+    const requested: GrantSettings = {
+      permission: requestedPermission,
+      allow_public_link_writes: requestedPermission === 'write' && publicLinkWrites,
+    };
     busy = 'add'; error = ''; notice = '';
     try {
-      const saved = await sharing.grant(folder.id, target, controller.signal, requestedPermission === 'write' ? 'write' : undefined);
+      const saved = await sharing.grant(folder.id, target, controller.signal, requested.permission === 'write' ? requested : undefined);
       if (controller.signal.aborted) return;
       grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-      handle = ''; selected = ''; permission = 'read';
-      notice = saved.permission && saved.permission !== requestedPermission
-        ? `${saved.handle} already has ${saved.permission === 'write' ? 'write' : 'read-only'} access.`
+      handle = ''; selected = ''; permission = 'read'; publicLinkWrites = false;
+      notice = saved.permission && !settingsMatch(saved, requested)
+        ? `${saved.handle} already has ${accessDescription(saved)}.`
         : `Shared with ${saved.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -116,23 +121,38 @@
     }
   }
 
-  async function changePermission(grant: DirectGrant): Promise<void> {
+  function settingsMatch(actual: DirectGrant | undefined, requested: GrantSettings): boolean {
+    return !!actual && actual.permission === requested.permission
+      && (actual.allow_public_link_writes === true) === requested.allow_public_link_writes;
+  }
+
+  function accessDescription(settings: GrantSettings): string {
+    if (settings.permission === 'read') return 'read-only access';
+    return settings.allow_public_link_writes ? 'write access with contributions to public-linked folders' : 'write access without contributions to public-linked folders';
+  }
+
+  async function changeAccess(grant: DirectGrant, control: 'permission' | 'linked'): Promise<void> {
     if (busy || !loaded || folder.parent_id !== null) return;
-    const next = grant.permission === 'write' ? 'read' : 'write';
-    busy = `permission-${grant.id}`; error = ''; notice = '';
-    const label = next === 'write' ? 'write' : 'read-only';
+    const requested: GrantSettings = control === 'linked'
+      ? { permission: 'write', allow_public_link_writes: !grant.allow_public_link_writes }
+      : { permission: grant.permission === 'write' ? 'read' : 'write', allow_public_link_writes: false };
+    busy = `${control}-${grant.id}`; error = ''; notice = '';
+    const label = control === 'permission'
+      ? `${grant.handle} now has ${requested.permission === 'write' ? 'write' : 'read-only'} access.`
+      : `Contributions to public-linked folders ${requested.allow_public_link_writes ? 'allowed' : 'blocked'} for ${grant.handle}.`;
     try {
-      const saved = await sharing.setPermission(grant.id, next, grant.permission_version, controller.signal);
+      const saved = await sharing.setPermission(grant.id, requested, grant.permission_version, controller.signal);
       if (controller.signal.aborted) return;
       grants = grants.map(item => item.id === saved.id ? saved : item);
-      notice = `${saved.handle} now has ${label} access.`;
+      if (settingsMatch(saved, requested)) notice = label;
+      else error = `Access differs from your request. ${saved.handle} has ${accessDescription(saved)}.`;
     } catch {
       if (controller.signal.aborted) return;
       try {
         const latest = await sharing.grants(folder.id, controller.signal);
         if (controller.signal.aborted) return;
         grants = latest.items; publicationId = latest.publication_id;
-        if (grants.find(item => item.id === grant.id)?.permission === next) notice = `${grant.handle} has ${label} access.`;
+        if (settingsMatch(grants.find(item => item.id === grant.id), requested)) notice = label;
         else error = 'Access changed or the request did not complete. Review the current access.';
       } catch {
         if (controller.signal.aborted) return;
@@ -306,15 +326,24 @@
             {/each}
           </ul>
         {/if}
+        {#if folder.parent_id === null && (permission === 'write' || grants.some(item => item.permission === 'write'))}
+          <p id="direct-share-linked-help" class="text-sm text-muted-foreground">Anyone with an existing public link to a folder can see the files and folders this person adds or moves there, and files they replace there.</p>
+        {/if}
         <div class="flex flex-wrap items-end gap-2">
           {#if folder.parent_id === null}
             <div class="grid gap-1">
               <Label for="direct-share-permission">Permission</Label>
-              <select id="direct-share-permission" class="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" bind:value={permission} disabled={!!busy}>
+              <select id="direct-share-permission" class="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" bind:value={permission} onchange={(event) => { if (event.currentTarget.value === 'read') publicLinkWrites = false; }} disabled={!!busy}>
                 <option value="read">Read only</option>
                 <option value="write">Write</option>
               </select>
             </div>
+            {#if permission === 'write'}
+              <label class="flex min-h-9 items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={publicLinkWrites} disabled={!!busy} aria-describedby="direct-share-linked-help" />
+                Allow contributions to public-linked folders
+              </label>
+            {/if}
           {/if}
           <Button disabled={!!busy || !selected} aria-busy={busy === 'add'} onclick={add}>
             {busy === 'add' ? 'Sharing…' : 'Share'}
@@ -329,9 +358,15 @@
               <div class="flex flex-wrap justify-end gap-1">
                 {#if folder.parent_id === null && item.permission_version}
                   {@const action = busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
-                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`${action} for ${item.handle}`} onclick={() => changePermission(item)}>
+                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`${action} for ${item.handle}`} onclick={() => changeAccess(item, 'permission')}>
                     {action}
                   </Button>
+                {/if}
+                {#if folder.parent_id === null && item.permission === 'write' && item.permission_version}
+                  {@const action = busy === `linked-${item.id}` ? 'Saving…' : item.allow_public_link_writes ? 'Block contributions to public-linked folders' : 'Allow contributions to public-linked folders'}
+                  <Button variant="outline" size="sm" class="h-auto min-h-9 whitespace-normal" aria-disabled={!!busy}
+                    aria-busy={busy === `linked-${item.id}`} aria-label={`${action} for ${item.handle}`}
+                    aria-describedby="direct-share-linked-help" onclick={() => changeAccess(item, 'linked')}>{action}</Button>
                 {/if}
                 <Button variant="ghost" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
               </div>

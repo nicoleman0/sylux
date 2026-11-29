@@ -1444,6 +1444,373 @@ async fn direct_grant_listing_and_search_paginate_with_isolated_cursors() {
 }
 
 #[tokio::test]
+async fn direct_write_bearer_option_is_owner_versioned_and_never_weakens_move_protection() {
+    use serde_json::json;
+    use sylux::domain::upload::folder_etag;
+    let f = Fixture::new("direct-public-contribution").await;
+    f.seed_grant_admin().await;
+    let owner = GRANT_OWNER_ACTOR;
+    let (status, library) = f
+        .share_request(
+            "POST",
+            "/libraries",
+            owner,
+            json!({"name":"Contributions"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 201);
+    let root = library["id"].as_str().unwrap();
+    let private = f.share_folder(root, "Ordinary folder").await;
+    let outer = f.share_folder(root, "Linked outer").await;
+    let inner = f.share_folder(&outer, "Linked inner").await;
+    let same = f.share_folder(&outer, "Same audience").await;
+    let existing = f.share_folder(&outer, "Existing item").await;
+    let moving = f.share_folder(&private, "Move into links").await;
+    let named = f.share_folder(root, "Other named access").await;
+    let named_item = f.share_folder(&named, "Named item").await;
+    f.share_grant(&named, "unrelated-admin").await;
+    let expired = f.share_folder(root, "Expired audience").await;
+    for folder in [&outer, &inner, &expired] {
+        assert_eq!(
+            f.share_request(
+                "POST",
+                "/share-links",
+                owner,
+                json!({"entry_id":folder}),
+                None,
+                None
+            )
+            .await
+            .0,
+            201
+        );
+    }
+    let expired_id = expired.clone();
+    f.workers
+        .as_ref()
+        .unwrap()
+        .transact(move |tx| {
+            tx.execute(
+                "UPDATE share_link SET created_at=1,expires_at=86401 WHERE entry_id=?1",
+                [&expired_id],
+            )
+        })
+        .await
+        .unwrap();
+    let manage = format!("/entries/{root}/direct-grants");
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &manage,
+            owner,
+            json!({"handle":"other","allow_public_link_writes":true}),
+            None,
+            None
+        )
+        .await
+        .0,
+        422
+    );
+    let (status, grant) = f
+        .share_request(
+            "POST",
+            &manage,
+            owner,
+            json!({"handle":"other"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(grant["permission"], "read");
+    assert_eq!(grant["allow_public_link_writes"], false);
+    let grant_id = grant["id"].as_str().unwrap();
+    let update = format!("/direct-grants/{grant_id}");
+    let base = format!("/shared/grants/{grant_id}");
+    let (status, default_write) = f
+        .share_request(
+            "PATCH",
+            &update,
+            owner,
+            json!({"permission":"write","expected_version":1}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(default_write["allow_public_link_writes"], false);
+    let (_, duplicate) = f
+        .share_request(
+            "POST",
+            &manage,
+            owner,
+            json!({"handle":"other","permission":"write","allow_public_link_writes":true}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(duplicate, default_write);
+    let make_folder = |parent: &str| format!("{base}/folders/{parent}/children");
+    let moving_route = |item: &str| format!("{base}/entries/{item}/move");
+    let denied = json!({"code":"owner_action_required"});
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &make_folder(&private),
+            2,
+            json!({"name":"Private allowed"}),
+            None
+        )
+        .await
+        .0,
+        201
+    );
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/libraries/{root}/publication"),
+            owner,
+            json!(null),
+            None,
+            None
+        )
+        .await
+        .0,
+        200
+    );
+    let (status, published) = f
+        .direct_change(
+            "POST",
+            &make_folder(&private),
+            2,
+            json!({"name":"Published allowed"}),
+            None,
+        )
+        .await;
+    assert_eq!(status, 201, "{published}");
+    let (status, reader_path) = f
+        .share_get(
+            &format!("/shared/folders/{}/path", published["id"].as_str().unwrap()),
+            GRANT_ADMIN_ACTOR,
+        )
+        .await;
+    assert_eq!(status, 200, "{reader_path}");
+    let (status, _) = f
+        .share_request(
+            "POST",
+            &format!("/folders/{private}/children"),
+            GRANT_ADMIN_ACTOR,
+            json!({"name":"Publication cannot write"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &make_folder(&expired),
+            2,
+            json!({"name":"Expired link ignored"}),
+            None
+        )
+        .await
+        .0,
+        201
+    );
+    for folder in [&outer, &inner] {
+        assert_eq!(
+            f.direct_change(
+                "POST",
+                &make_folder(folder),
+                2,
+                json!({"name":"Blocked"}),
+                None
+            )
+            .await,
+            (409, denied.clone())
+        );
+    }
+    let moving_tag = folder_etag(&moving, 1);
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &moving_route(&moving),
+            2,
+            json!({"parent_id":outer}),
+            Some(&moving_tag)
+        )
+        .await,
+        (409, denied.clone())
+    );
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &moving_route(&existing),
+            2,
+            json!({"parent_id":same}),
+            Some(&folder_etag(&existing, 1))
+        )
+        .await
+        .0,
+        200
+    );
+    let enable = json!({"permission":"write","allow_public_link_writes":true,"expected_version":2});
+    assert_eq!(
+        f.share_request(
+            "PATCH",
+            &update,
+            GRANT_RECIPIENT_ACTOR,
+            enable.clone(),
+            None,
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(f.share_request("POST", &manage, GRANT_RECIPIENT_ACTOR, json!({"handle":"unrelated-admin","permission":"write","allow_public_link_writes":true}), None, None).await.0, 404);
+    let (status, enabled) = f
+        .share_request("PATCH", &update, owner, enable, None, None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(enabled["allow_public_link_writes"], true);
+    assert_eq!(enabled["permission_version"], 3);
+    assert_eq!(f.share_get(&manage, owner).await.1["items"][0], enabled);
+    assert_eq!(
+        f.share_request(
+            "PATCH",
+            &update,
+            owner,
+            json!({"permission":"write","expected_version":3}),
+            None,
+            None
+        )
+        .await
+        .1,
+        enabled
+    );
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &make_folder(&outer),
+            2,
+            json!({"name":"Stale access"}),
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &make_folder(&inner),
+            3,
+            json!({"name":"Allowed through both links"}),
+            None
+        )
+        .await
+        .0,
+        201
+    );
+    let (status, moved) = f
+        .direct_change(
+            "POST",
+            &moving_route(&moving),
+            3,
+            json!({"parent_id":inner}),
+            Some(&moving_tag),
+        )
+        .await;
+    assert_eq!(status, 200, "{moved}");
+    for (item, parent) in [
+        (&moving, &outer),
+        (&named_item, &private),
+        (&inner, &private),
+    ] {
+        let (status, path) = f
+            .share_get(
+                &format!("{base}/folders/{item}/path"),
+                GRANT_RECIPIENT_ACTOR,
+            )
+            .await;
+        assert_eq!(status, 200, "{path}");
+        let etag = path["items"].as_array().unwrap().last().unwrap()["etag"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            f.direct_change(
+                "POST",
+                &moving_route(item),
+                3,
+                json!({"parent_id":parent}),
+                Some(etag)
+            )
+            .await,
+            (409, denied.clone()),
+            "moving {item} into {parent}"
+        );
+    }
+    assert_eq!(
+        f.direct_change(
+            "PATCH",
+            &format!("{base}/entries/{moving}"),
+            3,
+            json!({"name":"Same audience rename"}),
+            moved["etag"].as_str()
+        )
+        .await
+        .0,
+        200
+    );
+    let (status, off) = f
+        .share_request(
+            "PATCH",
+            &update,
+            owner,
+            json!({"permission":"write","allow_public_link_writes":false,"expected_version":3}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(off["permission_version"], 4);
+    assert_eq!(
+        f.direct_change(
+            "POST",
+            &make_folder(&inner),
+            4,
+            json!({"name":"Disabled"}),
+            None
+        )
+        .await,
+        (409, denied)
+    );
+    for (permission, opt_in, version, expected) in [
+        ("read", Some(true), 4, 422),
+        ("write", Some(true), 4, 200),
+        ("read", None, 5, 200),
+        ("write", None, 6, 200),
+    ] {
+        let mut body = json!({"permission":permission,"expected_version":version});
+        if let Some(opt_in) = opt_in {
+            body["allow_public_link_writes"] = json!(opt_in);
+        }
+        let (status, result) = f
+            .share_request("PATCH", &update, owner, body, None, None)
+            .await;
+        assert_eq!(status, expected, "{result}");
+        if opt_in.is_none() {
+            assert_eq!(result["allow_public_link_writes"], false);
+        }
+    }
+    f.close().await;
+}
+
+#[tokio::test]
 async fn delegated_namespace_changes_preserve_existing_owner_shares() {
     use serde_json::json;
     use sylux::domain::upload::folder_etag;

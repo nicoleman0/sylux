@@ -1048,7 +1048,7 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 .connection
                 .query_row(
                     "SELECT count(*) FROM direct_grant WHERE grant_id=?1 AND root_id=?2
-                      AND permission='read' AND permission_version=1",
+                      AND permission='read' AND permission_version=1 AND allow_public_link_writes=0",
                     params![id(41), id(30)],
                     |r| r.get(0),
                 )
@@ -1073,6 +1073,8 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 for sql in [
                     "UPDATE direct_grant SET permission='admin'",
                     "UPDATE direct_grant SET permission_version=0",
+                    "UPDATE direct_grant SET allow_public_link_writes=1",
+                    "UPDATE direct_grant SET allow_public_link_writes=2",
                 ] {
                     assert!(bound.connection.execute(sql, []).is_err());
                 }
