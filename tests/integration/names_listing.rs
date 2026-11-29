@@ -193,15 +193,21 @@ impl HttpFixture {
 }
 
 fn namespace_db() -> Connection {
+    use sylux::persistence::schema;
+
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(include_str!("../../migrations/sqlite/0001_s1.sql"))
-        .unwrap();
-    sylux::persistence::schema::migrate_v1(&db, None).unwrap();
-    sylux::persistence::schema::migrate_v2(&db, None).unwrap();
-    sylux::persistence::schema::migrate_v3(&db, None).unwrap();
-    sylux::persistence::schema::migrate_v4(&db, None).unwrap();
-    sylux::persistence::schema::migrate_direct_grants(&db, None).unwrap();
-    sylux::persistence::schema::migrate_library_publication(&db, None).unwrap();
+    db.execute_batch(schema::MIGRATION_0001_S1).unwrap();
+    schema::migrate_v1(&db, None).unwrap();
+    schema::migrate_v2(&db, None).unwrap();
+    schema::migrate_v3(&db, None).unwrap();
+    schema::migrate_v4(&db, None).unwrap();
+    schema::migrate_direct_grants(&db, None).unwrap();
+    schema::migrate_library_publication(&db, None).unwrap();
+    schema::migrate_external_identity(&db, None).unwrap();
+    schema::migrate_folder_links(&db, None).unwrap();
+    schema::migrate_named_libraries(&db, None).unwrap();
+    schema::migrate_direct_grant_permission(&db, None).unwrap();
+    schema::verify_core_schema(&db).unwrap();
     db.execute(
         "INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'fixture-owner','user',1,0)",
         [OWNER],

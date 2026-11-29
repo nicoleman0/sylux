@@ -42,6 +42,7 @@ BROWSER_CASES = {
     "storage_text_edit_roundtrip", "storage_text_edit_conflict", "storage_text_edit_retry",
     "storage_private_libraries",
     "storage_direct_sharing",
+    "storage_direct_write",
     "storage_library_publication",
     "storage_webdav_changes",
 }

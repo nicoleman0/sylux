@@ -45,7 +45,7 @@
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
-  import { sharingConfirmation, sharingTitle, type SharingConfirmation } from './lib/direct-grants';
+  import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
   import { compareDeleted, ListingApi, type Entry, type Folder, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
@@ -60,6 +60,7 @@
   // Dev-only: VITE_MOCK=1 renders the UI without a backend.
   const client = new ApiClient(import.meta.env.DEV && import.meta.env.VITE_MOCK ? new MockTransport() : new HttpTransport());
   const mutations = new MutationApi(client);
+  const directSharing = new DirectSharingApi(client);
   const session = new SessionApi(client);
   const listing = new ListingApi(client);
   let transfers = new TransferApi(client, mutations);
@@ -122,7 +123,8 @@
   let settingsView = $state(false);
   let librariesView = $state(false);
   let sharedView = $state<SharingDestination | null>(null);
-  let sharedLocation = $state({ folder: '', file: undefined as string | undefined });
+  let sharedLocation = $state<{ folder: string; file?: string; grant?: string }>({ folder: '' });
+  let sharedRefresh = $state(0);
   let libraries = $state<Folder[]>([]);
   let librariesError = $state('');
   let librariesRequest = 0;
@@ -194,7 +196,8 @@
     return { version: 1, owner: user?.id ?? '',
       destination: settingsView ? 'settings' : accountView ? 'account' : showTrash ? 'trash' : librariesView ? 'libraries' : sharedView ?? 'files',
       folder: sharedView ? sharedLocation.folder : librariesView ? '' : currentFolder.id,
-      file: sharedView ? sharedLocation.file : undefined, query: searchQuery, sort: folderSort, searchSort, trashSort, accountSort,
+      file: sharedView ? sharedLocation.file : undefined, grant: sharedView === 'shared' ? sharedLocation.grant : undefined,
+      query: searchQuery, sort: folderSort, searchSort, trashSort, accountSort,
       cursors: [...pageCursors], page: pageIndex, searchCursors: [...searchPageCursors], searchPage: searchPageIndex, scroll: window.scrollY };
   }
 
@@ -262,15 +265,15 @@
     sharedView = isSharingDestination(destination) ? destination : null;
   }
 
-  function navigate(destination: Destination, path?: Folder[], shared?: { folder: string; file?: string }): Promise<boolean> {
+  function navigate(destination: Destination, path?: Folder[], shared?: { folder: string; file?: string; grant?: string }): Promise<boolean> {
     if (!user || bulkBusy || accountBusy || instanceBusy || shareBusy || directShareBusy) return Promise.resolve(false);
-    const next: Location = { ...browsingSnapshot(), destination, folder: shared?.folder ?? path?.at(-1)?.id ?? '', file: shared?.file, query: '' };
+    const next: Location = { ...browsingSnapshot(), destination, folder: shared?.folder ?? path?.at(-1)?.id ?? '', file: shared?.file, grant: shared?.grant, query: '' };
     const hash = locationHash(next);
     if (pendingRoute === hash) return Promise.resolve(false);
     const previous = parseLocation(window.location.hash);
     saveNavigation();
     if (previous.destination !== destination || ((destination === 'files' || isSharingDestination(destination)) &&
-        (previous.folder !== next.folder || previous.file !== next.file || previous.query))) {
+        (previous.folder !== next.folder || previous.file !== next.file || previous.grant !== next.grant || previous.query))) {
       window.history.pushState({ sylux: {
         ...next, version: 1, owner: user.id, cursors: [null], page: 0, searchCursors: [null], searchPage: 0, scroll: 0,
       } }, '', hash);
@@ -278,8 +281,8 @@
     return presentRoute(next, null, path);
   }
 
-  function navigateShared(folder = '', file?: string): void {
-    void navigate(sharedView ?? 'shared', undefined, { folder, file });
+  function navigateShared(folder = '', file?: string, grant?: string): void {
+    void navigate(sharedView ?? 'shared', undefined, { folder, file, grant });
   }
 
   async function restoreNavigation(): Promise<void> {
@@ -420,7 +423,7 @@
         if (restarted) notice = query ? 'Files changed. Search results have been restarted.' : 'This folder changed. The listing has been restarted.';
       } else if (isSharingDestination(destination)) {
         clearSearch();
-        sharedLocation = { folder: location.folder, file: location.file };
+        sharedLocation = { folder: location.folder, file: location.file, grant: location.grant };
       } else if (destination === 'libraries') {
         clearSearch();
         librariesError = '';
@@ -936,12 +939,12 @@
   let moveRequest = 0;
   let moveTrigger: HTMLElement | null = null;
   let moveDialog = $state<HTMLElement | null>(null);
-  type ReplacementPrompt = { file: File; folder: Folder; target: { id: string; name: string; etag: string } };
+  type ReplacementPrompt = { file: File; folder: Folder; target: { id: string; name: string; etag: string }; grant?: WriteGrant };
   let replacementPrompt = $state<ReplacementPrompt | null>(null);
   const createAudience = publicFolderNotice(() => client, () => createOpen ? currentFolder.id || null : null);
   const copyAudience = publicFolderNotice(() => client, () =>
     destinationAction === 'copy' && moveDestinationReady ? movePath.at(-1)?.id ?? null : null);
-  const replacementAudience = publicFolderNotice(() => client, () => replacementPrompt?.folder.id ?? null);
+  const replacementAudience = publicFolderNotice(() => client, () => replacementPrompt?.grant ? null : replacementPrompt?.folder.id ?? null);
   let uploadReplacement = $state(false);
   let transferName = $state('');
   let progress = $state(0);
@@ -970,7 +973,7 @@
   let publicUploadCheck: AbortController | null = null;
   let uploadBatchBusy = $state(false);
   let uploadBatchStatus = $state('');
-  type UploadResult = { path: string; kind: 'file' | 'folder'; size: number; sent: number; sentComplete: boolean; parent?: Folder; inspected?: boolean; inspectionError?: string; status: 'waiting' | 'active' | 'saved' | 'created' | 'failed' | 'unknown' | 'canceled' };
+  type UploadResult = { path: string; kind: 'file' | 'folder'; size: number; sent: number; sentComplete: boolean; parent?: Folder; grant?: WriteGrant; inspected?: boolean; inspectionError?: string; status: 'waiting' | 'active' | 'saved' | 'created' | 'failed' | 'unknown' | 'canceled' };
   let uploadResults = $state<UploadResult[]>([]);
   let uploadBatchDestination = $state('');
   let uploadNotice = $state('');
@@ -1085,10 +1088,12 @@
     const generation = sessionGeneration;
     const navigation = navigationRequest;
     result.inspectionError = '';
-    const parent = await freshUploadFolder(result.parent).catch(() => null);
+    const parent = await freshUploadFolder(result.parent, result.grant).catch(() => null);
     if (generation !== sessionGeneration || navigation !== navigationRequest) return;
     if (!parent) { result.inspectionError = 'Could not open this destination. Check your connection and try again.'; return; }
-    const loaded = await openFolder(parent);
+    const loaded = result.grant
+      ? await navigate('shared', undefined, { folder: parent.id, grant: result.grant.id })
+      : await openFolder(parent);
     if (generation !== sessionGeneration) return;
     if (loaded) result.inspected = true;
     else result.inspectionError = 'Destination was not opened. Inspect it before dismissing this result.';
@@ -1108,7 +1113,7 @@
       uploadReportVisible = false; uploadResultsExpanded = false;
     }
     await tick();
-    document.getElementById(accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title')?.focus();
+    document.getElementById(sharedView ? 'shared-title' : accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title')?.focus();
   }
   let unresolvedUploadResult: number | null = null;
   let replacementDecision: ((prompt: ReplacementPrompt | null) => void) | null = null;
@@ -2359,8 +2364,8 @@
     if (treeSharingPrompt?.action === 'upload') settleTreeSharing(false);
   }
 
-  async function freshUploadFolder(folder: Folder): Promise<Folder> {
-    const path = await listing.path(folder.id);
+  async function freshUploadFolder(folder: Folder, grant?: WriteGrant): Promise<Folder> {
+    const path = grant ? await directSharing.path(folder.id, undefined, grant.id) : await listing.path(folder.id);
     const descriptor = path.items.at(-1);
     if (descriptor?.id === folder.id) return descriptor;
     throw new Error('The upload destination is no longer available.');
@@ -2378,7 +2383,7 @@
     uploadBatchStatus = 'Upload stopped.';
   }
 
-  async function runUploadBatch(read: (canceled: () => boolean) => Promise<UploadItem[]>, destination: Folder): Promise<void> {
+  async function runUploadBatch(read: (canceled: () => boolean) => Promise<UploadItem[]>, destination: Folder, grant?: WriteGrant): Promise<void> {
     if (restorationPending || restorationFailed || namespaceUnknown || uploadBatchBusy || transferBusy || unresolvedUploadId) return;
     const generation = sessionGeneration;
     clearCompletedFeedback();
@@ -2393,19 +2398,21 @@
     let currentIndex = -1;
     let creatingFolder = false;
     try {
-      const navigation = navigationRequest;
-      const check = new AbortController();
-      publicUploadCheck = check;
-      const publiclyShared = await publicFolderLinkStatus(client, destination.id, check.signal).catch(() => null);
-      if (publicUploadCheck === check) publicUploadCheck = null;
-      if (generation !== sessionGeneration) return;
-      if (uploadBatchCanceled) { uploadBatchStatus = 'Upload canceled.'; return; }
-      if (publiclyShared !== false && (navigation !== navigationRequest || !await askAboutSharing({ action: 'upload', item: destination, audienceKnown: publiclyShared === true }))) {
-        if (generation === sessionGeneration) {
-          uploadBatchCanceled = true;
-          uploadBatchStatus = 'Upload canceled.';
+      if (!grant) {
+        const navigation = navigationRequest;
+        const check = new AbortController();
+        publicUploadCheck = check;
+        const publiclyShared = await publicFolderLinkStatus(client, destination.id, check.signal).catch(() => null);
+        if (publicUploadCheck === check) publicUploadCheck = null;
+        if (generation !== sessionGeneration) return;
+        if (uploadBatchCanceled) { uploadBatchStatus = 'Upload canceled.'; return; }
+        if (publiclyShared !== false && (navigation !== navigationRequest || !await askAboutSharing({ action: 'upload', item: destination, audienceKnown: publiclyShared === true }))) {
+          if (generation === sessionGeneration) {
+            uploadBatchCanceled = true;
+            uploadBatchStatus = 'Upload canceled.';
+          }
+          return;
         }
-        return;
       }
       const items = await read(() => uploadBatchCanceled || generation !== sessionGeneration);
       if (generation !== sessionGeneration) return;
@@ -2425,25 +2432,27 @@
         if (!parent) throw new Error('The destination for this item could not be found.');
         if (item.kind === 'folder') {
           uploadResults[index].parent = { ...parent };
+          uploadResults[index].grant = grant;
           creatingFolder = true;
-          const folder = await listing.createFolder(parent.id, item.path.at(-1)!);
+          const name = item.path.at(-1)!;
+          const folder = await (grant ? directSharing.createFolder(grant, parent.id, name) : listing.createFolder(parent.id, name));
           if (generation !== sessionGeneration) return;
           creatingFolder = false;
           destinations.set(JSON.stringify(item.path), folder); created++;
           uploadResults[index].status = 'created';
         } else {
-          const folder = await freshUploadFolder(parent);
+          const folder = await freshUploadFolder(parent, grant);
           if (generation !== sessionGeneration || uploadBatchCanceled) break;
-          let committed = await startUpload(item.file, null, undefined, folder);
+          let committed = await startUpload(item.file, null, undefined, folder, undefined, grant);
           if (generation !== sessionGeneration) return;
           if (!committed && replacementPrompt && !uploadBatchCanceled) {
             uploadBatchStage = 'Waiting for replacement decision';
             const prompt = await new Promise<ReplacementPrompt | null>((resolve) => { replacementDecision = resolve; });
             if (generation !== sessionGeneration) return;
             if (prompt && !uploadBatchCanceled) {
-              const refreshed = await freshUploadFolder(prompt.folder);
+              const refreshed = await freshUploadFolder(prompt.folder, grant);
               if (generation !== sessionGeneration || uploadBatchCanceled) break;
-              committed = await startUpload(prompt.file, null, { entry_id: prompt.target.id, etag: prompt.target.etag }, refreshed);
+              committed = await startUpload(prompt.file, null, { entry_id: prompt.target.id, etag: prompt.target.etag }, refreshed, undefined, grant);
             } else uploadBatchCanceled = true;
           }
           if (!committed) {
@@ -2465,7 +2474,8 @@
       const uncertain = creatingFolder && (!(error instanceof HttpError) || error.status >= 500);
       if (currentIndex >= 0) uploadResults[currentIndex].status = uncertain ? 'unknown' : uploadBatchCanceled ? 'canceled' : 'failed';
       uploadResultsExpanded = true;
-      const reason = error instanceof HttpError && error.status === 409 ? 'An item already has this name. Rename it before trying again.' :
+      const reason = error instanceof HttpError && error.code === 'owner_action_required' ? 'The library owner must make this change.' :
+        error instanceof HttpError && error.status === 409 ? 'An item already has this name. Rename it before trying again.' :
         error instanceof HttpError && error.status >= 400 && error.status < 500 ? 'The item could not be added. Check its name and destination.' :
         uncertain ? 'The last item may have been added. Refresh your files before retrying it.' : error instanceof Error ? error.message : 'The dropped items could not be read.';
       uploadBatchStatus = `Upload stopped${currentPath ? ` at ${currentPath}` : ''}. ${reason}`;
@@ -2473,11 +2483,14 @@
       if (generation === sessionGeneration) {
         if (uploadBatchCanceled) dismissReplacement();
         replacementDecision = null;
-        try { await refresh(); } catch { /* Keep the confirmed item counts visible. */ }
+        try { await refreshAfterUpload(generation, grant); } catch { /* Keep the confirmed item counts visible. */ }
         finally {
           if (generation === sessionGeneration) {
             uploadBatchBusy = false;
-            if (uploadBatchCanceled) { await tick(); restoreFocus(document.getElementById('choose-file'), accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title'); }
+            if (uploadBatchCanceled) {
+              await tick();
+              restoreFocus(document.getElementById(sharedView ? 'shared-choose-file' : 'choose-file'), sharedView ? 'shared-title' : accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title');
+            }
           }
         }
       }
@@ -2801,17 +2814,27 @@
     } catch { return 'unknown'; }
   }
 
-  async function showCommittedUpload(): Promise<void> {
+  async function refreshAfterUpload(generation: number, grant?: WriteGrant): Promise<void> {
+    if (grant) {
+      if (sharedView === 'shared' && sharedLocation.grant === grant.id) sharedRefresh++;
+    } else if (generation === sessionGeneration) await refresh();
+  }
+
+  async function showCommittedUpload(grant?: WriteGrant): Promise<void> {
     const generation = sessionGeneration;
     transfers.forget(uploadId || unresolvedUploadId);
     progress = 100; transferPhase = 'complete';
     if (uploadBatchBusy) {
       if (batchActive?.kind === 'file') batchActive.status = 'saved';
     }
-    uploadNotice = uploadReplacement ? 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.' : '';
+    uploadNotice = uploadReplacement ? grant ? 'The previous file is in the owner’s Trash.' : 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.' : '';
     if (uploadBatchBusy) return;
-    if (generation !== sessionGeneration) return;
-    await refresh();
+    try { await refreshAfterUpload(generation, grant); } catch { /* Keep the confirmed commit outcome visible. */ }
+  }
+
+  function chooseSharedUploads(files: File[], folder: Folder, grant: WriteGrant, directory: boolean): void {
+    if (!files.length || fileMutationBusy || unresolvedUploadId || replacementPrompt) return;
+    void runUploadBatch(async () => directory ? directoryFilesToUpload(files) : filesToUpload(files), folder, grant);
   }
 
   function chooseUploads(event: Event): void {
@@ -2838,20 +2861,20 @@
 
   async function confirmReplacement(): Promise<void> {
     const prompt = replacementPrompt;
-    if (!prompt || transferBusy || unresolvedUploadId || replacementAudience.pending) return;
+    if (!prompt || transferBusy || unresolvedUploadId || (!prompt.grant && replacementAudience.pending)) return;
     replacementPrompt = null;
     if (replacementDecision) {
       const decide = replacementDecision; replacementDecision = null;
       decide(prompt); return;
     }
-    await startUpload(prompt.file, null, { entry_id: prompt.target.id, etag: prompt.target.etag }, prompt.folder);
+    await startUpload(prompt.file, null, { entry_id: prompt.target.id, etag: prompt.target.etag }, prompt.folder, undefined, prompt.grant);
   }
 
   function resetTransferActivity(): void {
     if (transferPhase !== 'complete') { transferPhase = ''; progress = 0; }
   }
 
-  async function startUpload(file: File, input: HTMLInputElement | null, replacement?: Replacement, folder = currentFolder, resumeId?: string): Promise<boolean> {
+  async function startUpload(file: File, input: HTMLInputElement | null, replacement?: Replacement, folder = currentFolder, resumeId?: string, grant?: WriteGrant): Promise<boolean> {
     if (namespaceUnknown) return false;
     const generation = sessionGeneration;
     const activeTransfers = transfers;
@@ -2865,7 +2888,7 @@
     controller = uploadController;
     try {
       if (uploadBatchBusy && uploadBatchCanceled) return committed;
-      const targetFolder = uploadBatchBusy || resumeId ? folder : await freshUploadFolder(folder);
+      const targetFolder = grant || uploadBatchBusy || resumeId ? folder : await freshUploadFolder(folder);
       if (uploadBatchBusy) uploadBatchStage = 'Checking file';
       const identity = await identifyFile(file, uploadController.signal, (read, total) => { if (generation === sessionGeneration) progress = total ? Math.floor(read / total * 100) : 100; });
       if (generation !== sessionGeneration) return committed;
@@ -2874,7 +2897,7 @@
         uploadNotice = 'This file does not match the original upload. Select the original file; its saved offset is unchanged.';
         return committed;
       }
-      const admission = resumeId ? { id: resumeId } : await activeTransfers.admit(targetFolder.id, file.name, file.size, targetFolder.etag, (id) => { if (generation === sessionGeneration) uploadId = id; }, replacement, identity);
+      const admission = resumeId ? { id: resumeId } : await activeTransfers.admit(targetFolder.id, file.name, file.size, targetFolder.etag, (id) => { if (generation === sessionGeneration) uploadId = id; }, replacement, identity, grant);
       resumeFile = file;
       transferPhase = 'uploading';
       if (generation !== sessionGeneration) return committed;
@@ -2910,8 +2933,9 @@
         }
         const outcome = await uploadOutcome(admission.id);
         if (generation !== sessionGeneration) return committed;
-        if (outcome === 'rejected') {
-          uploadNotice = 'Upload failed. No saved file is implied.';
+        if (outcome === 'rejected' || (grant && outcome === 'canceled')) {
+          uploadNotice = grant && error instanceof HttpError && error.code === 'owner_action_required' ? 'The library owner must make this change.'
+            : grant ? 'The upload could not be saved. Refresh this share to check your access.' : 'Upload failed. No saved file is implied.';
           return committed;
         }
         if (outcome !== 'committed') {
@@ -2922,7 +2946,7 @@
       }
       if (generation !== sessionGeneration) return committed;
       committed = true;
-      await showCommittedUpload();
+      await showCommittedUpload(grant);
     } catch (error) {
       if (generation !== sessionGeneration) return committed;
       if (error instanceof HttpError && error.status === 409 && error.details?.code === 'name_collision') {
@@ -2931,13 +2955,14 @@
         const target = error.details.existing;
         if (uploadBatchBusy && uploadBatchCanceled) uploadNotice = 'Upload canceled before sending bytes.';
         else if (target?.kind === 'file') {
-          replacementPrompt = { file, folder, target };
+          replacementPrompt = { file, folder, target, grant };
           uploadNotice = 'A file already has this name. Confirm replacement to continue.';
         } else uploadNotice = 'A folder already has this name. Rename the upload or the folder and try again.';
       } else if (error instanceof HttpError && error.status >= 400 && error.status < 500 && !uploadCancelable && (transferPhase === 'checking' || transferPhase === 'uploading')) {
         if (uploadId) activeTransfers.forget(uploadId);
         uploadId = '';
-        uploadNotice = replacement ? 'Replacement was not admitted. The file or folder changed. Refresh and try again.' : 'Upload was not admitted. Refresh the folder and try again.';
+        uploadNotice = error.code === 'owner_action_required' ? 'The library owner must make this change.' :
+          replacement ? 'Replacement was not admitted. The file or folder changed. Refresh and try again.' : 'Upload was not admitted. Refresh the folder and try again.';
       } else if (error instanceof DOMException && error.name === 'AbortError') {
         if (!uploadId) { uploadNotice = 'Upload canceled before sending bytes.'; return committed; }
         try {
@@ -2951,15 +2976,16 @@
           if (generation !== sessionGeneration) return committed;
           if (outcome === 'committed') {
             committed = true;
-            await showCommittedUpload();
+            await showCommittedUpload(grant);
           } else if (outcome === 'canceled') uploadNotice = uploadReplacement ? 'Replacement canceled. This upload did not replace the existing file.' : 'Upload canceled. No saved file is implied.';
           else { markUnresolved(uploadId, file.name); unresolvedCancel = true; cancelPending = true; uploadNotice = 'Upload outcome could not be confirmed. Check your files before retrying.'; }
         }
       } else if (uploadId) {
         const outcome = await uploadOutcome(uploadId);
         if (generation !== sessionGeneration) return committed;
-        if (outcome === 'committed') { committed = true; await showCommittedUpload(); }
-        else if (outcome === 'canceled' || outcome === 'rejected') uploadNotice = uploadReplacement ? 'Replacement failed. This upload did not replace the existing file.' : 'Upload failed. No saved file was created.';
+        if (outcome === 'committed') { committed = true; await showCommittedUpload(grant); }
+        else if (outcome === 'canceled' || outcome === 'rejected') uploadNotice = grant && error instanceof HttpError && error.code === 'owner_action_required' ? 'The library owner must make this change.'
+          : uploadReplacement ? 'Replacement failed. This upload did not replace the existing file.' : 'Upload failed. No saved file was created.';
         else { markUnresolved(uploadId, file.name); uploadNotice = 'Upload outcome could not be confirmed. Check status before retrying.'; }
       } else uploadNotice = error instanceof Error ? error.message : 'Upload failed before it was admitted.';
     } finally {
@@ -2979,6 +3005,7 @@
     if (!unresolvedUploadId || transferBusy) return;
     const generation = sessionGeneration;
     const activeTransfers = transfers;
+    const grant = activeTransfers.pending()?.grant;
     transferBusy = true;
     let status;
     try { status = await activeTransfers.status(unresolvedUploadId); }
@@ -2991,7 +3018,8 @@
           status = await activeTransfers.status(unresolvedUploadId);
         } catch (retryError) {
           if (generation !== sessionGeneration) return;
-          if (retryError instanceof HttpError && (retryError.status === 410 || (retryError.status === 401 && retryError.code === 'invalid_mutation_ticket' && (activeTransfers.pending()?.expires ?? Infinity) <= Date.now() / 1000))) {
+          if (retryError instanceof HttpError && ((grant && (retryError.code === 'not_found' || retryError.code === 'owner_action_required')) ||
+              retryError.status === 410 || (retryError.status === 401 && retryError.code === 'invalid_mutation_ticket' && (activeTransfers.pending()?.expires ?? Infinity) <= Date.now() / 1000))) {
             // An expired ticket can no longer be admitted, so a second 404 is final.
             let admitted = true;
             try { status = await activeTransfers.status(unresolvedUploadId); }
@@ -3025,7 +3053,7 @@
       uploadId = unresolvedUploadId;
       unresolvedUploadId = '';
       unresolvedCancel = false; cancelPending = false;
-      await showCommittedUpload();
+      await showCommittedUpload(grant);
       if (generation !== sessionGeneration) return;
       if (!uploadReplacement) uploadNotice = '';
     } else if (outcome === 'canceled' || outcome === 'rejected') {
@@ -3039,9 +3067,10 @@
       const idle = !status.writer_active;
       uploadExpired = idle && (status.state === 'admitted' || status.state === 'publishing') && activeTransfers.expired(unresolvedUploadId);
       finishReady = !uploadExpired && activeTransfers.finishable(unresolvedUploadId, status);
-      resumeReady = !uploadExpired && status.state === 'admitted' && idle;
+      resumeReady = !uploadExpired && status.scope_active !== false && status.state === 'admitted' && idle;
       unresolvedCancel = true; cancelPending = false;
-      uploadNotice = uploadExpired ? (status.state === 'publishing' ? expiredSaveNotice : expiredResumeNotice)
+      uploadNotice = status.scope_active === false ? 'Write access for this upload changed. Cancel the upload.'
+        : uploadExpired ? (status.state === 'publishing' ? expiredSaveNotice : expiredResumeNotice)
         : finishReady ? `${formatSize(status.length)} received. The file is not saved yet. Finish saving to add it.`
         : resumeReady ? `${formatSize(status.bytes_received)} received. ${resumeFile ? 'Resume this upload' : 'Select the original file to resume'}.`
         : status.status === 'recovery_required' ? 'This upload needs server recovery. Ask the administrator to restart the service, then check again. Its bytes remain private.'
@@ -3058,7 +3087,7 @@
     const id = pending.id;
     // Block before re-reading a large file: the server refuses expired tickets.
     if (transfers.expired(id)) { resumeReady = false; uploadExpired = true; uploadNotice = expiredResumeNotice; return; }
-    await startUpload(file, null, pending.body.replacement, { id: pending.body.parent_id, etag: pending.body.parent_etag, name: 'Original destination', parent_id: null, kind: 'folder' }, id);
+    await startUpload(file, null, pending.body.replacement, { id: pending.body.parent_id, etag: pending.body.parent_etag, name: 'Original destination', parent_id: null, kind: 'folder' }, id, pending.grant);
     if (transferPhase === 'complete') { unresolvedUploadId = ''; resumeReady = false; unresolvedCancel = false; cancelPending = false; transfers.forget(id); resolveUploadResult('saved'); }
 
   }
@@ -3066,6 +3095,7 @@
     if (!unresolvedUploadId || !finishReady || transferBusy || uploadBatchBusy) return;
     const generation = sessionGeneration;
     const activeTransfers = transfers;
+    const grant = activeTransfers.pending()?.grant;
     const id = unresolvedUploadId;
     transferBusy = true; transferPhase = 'saving'; progress = 100;
     try {
@@ -3074,7 +3104,7 @@
       finishReady = false;
       resolveUploadResult('saved');
       uploadId = id; unresolvedUploadId = ''; unresolvedCancel = false; cancelPending = false;
-      await showCommittedUpload();
+      await showCommittedUpload(grant);
       if (generation !== sessionGeneration) return;
       uploadId = '';
       if (!uploadReplacement) uploadNotice = '';
@@ -3107,6 +3137,7 @@
     if (!unresolvedCancel || !unresolvedUploadId || transferBusy) return;
     const generation = sessionGeneration;
     const activeTransfers = transfers;
+    const grant = activeTransfers.pending()?.grant;
     transferBusy = true;
     try {
       await activeTransfers.cancel(unresolvedUploadId);
@@ -3125,7 +3156,7 @@
       } else if (outcome === 'committed') {
         resolveUploadResult('saved');
         unresolvedUploadId = ''; uploadId = ''; unresolvedCancel = false; cancelPending = false;
-        await showCommittedUpload();
+        await showCommittedUpload(grant);
       } else { cancelPending = true; uploadNotice = 'Cancellation is still unconfirmed. Retry cancellation or check status.'; }
     } finally { if (generation === sessionGeneration) transferBusy = false; }
   }
@@ -3508,7 +3539,9 @@
             {#if restorationPending && !presentedRoute}{@render routePlaceholder()}{/if}
           </section>
         {:else if sharedView}
-          <SharedWorkspace {client} destination={sharedView} location={sharedLocation} onnavigate={navigateShared} />
+          <SharedWorkspace {client} destination={sharedView} location={sharedLocation} refreshRevision={sharedRefresh}
+            uploadsBlocked={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt}
+            {folderChooserSupported} onnavigate={navigateShared} onupload={chooseSharedUploads} onrefresh={clearCompletedFeedback} />
         {:else if showTrash}
             {@const trashEmpty = !restorationPending && !trashLoading && !trashError && deletedItems.length === 0}
             <section class="trash-content grid gap-4" aria-labelledby="trash-heading" inert={retainingRoute} aria-busy={trashLoading || restorationPending}>
@@ -3786,10 +3819,14 @@
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root open={!!replacementPrompt} onOpenChange={(open) => { if (!open) dismissReplacement(); }}>
-      <Dialog.Content onCloseAutoFocus={(event) => { event.preventDefault(); const choose = document.getElementById('choose-file') as HTMLButtonElement | null; restoreFocus(choose && !choose.disabled ? choose : null); }}>
-        <Dialog.Header><Dialog.Title>Replace {replacementPrompt?.target.name}?</Dialog.Title><Dialog.Description>A file with this name already exists in {replacementPrompt?.folder.name}. The previous file will move to trash and stay there until restored. Rename the current file before restoring it. If this upload fails or is canceled before saving, the previous file stays unchanged.</Dialog.Description></Dialog.Header>
-        <PublicFolderNotice status={replacementAudience.status} subject="The replacement file" />
-        <Dialog.Footer><Button variant="outline" onclick={dismissReplacement}>Keep existing file</Button><Button disabled={replacementAudience.pending} aria-busy={replacementAudience.pending} onclick={confirmReplacement}>Replace file</Button></Dialog.Footer>
+      <Dialog.Content onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        const choose = document.getElementById(sharedView ? 'shared-choose-file' : 'choose-file');
+        restoreFocus(choose, sharedView ? 'shared-title' : 'folder-title');
+      }}>
+        <Dialog.Header><Dialog.Title>Replace {replacementPrompt?.target.name}?</Dialog.Title><Dialog.Description>A file with this name already exists in {replacementPrompt?.folder.name}. {replacementPrompt?.grant ? 'The previous file will move to the owner’s Trash.' : 'The previous file will move to trash and stay there until restored. Rename the current file before restoring it.'} If this upload fails or is canceled before saving, the previous file stays unchanged.</Dialog.Description></Dialog.Header>
+        {#if !replacementPrompt?.grant}<PublicFolderNotice status={replacementAudience.status} subject="The replacement file" />{/if}
+        <Dialog.Footer><Button variant="outline" onclick={dismissReplacement}>Keep existing file</Button><Button disabled={!replacementPrompt?.grant && replacementAudience.pending} aria-busy={!replacementPrompt?.grant && replacementAudience.pending} onclick={confirmReplacement}>Replace file</Button></Dialog.Footer>
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root open={!!removalPreview} onOpenChange={(open) => { if (!open && !removalSubmitting) removalPreview = null; }}>

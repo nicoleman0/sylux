@@ -70,11 +70,17 @@ fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     Some(value)
 }
 
+enum ContentScope {
+    Owner,
+    Shared,
+    Grant(String),
+}
+
 async fn resolve(
     state: &AuthState,
     headers: &HeaderMap,
     entry_id: &str,
-    shared: bool,
+    scope: ContentScope,
 ) -> Result<ContentRef, Response> {
     let cookie = session_cookie(headers)
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "authentication_required"))?;
@@ -87,7 +93,7 @@ async fn resolve(
         let Some((account_id, _, _)) = validate_session(db, &session_id, &secret, now()) else {
             return Ok(Err(error(StatusCode::UNAUTHORIZED, "authentication_required")));
         };
-        let owner = (!shared).then_some(account_id.as_str());
+        let owner = matches!(scope, ContentScope::Owner).then_some(account_id.as_str());
         let content = db.query_row(
             "SELECT entry.original_name,revision.revision_id,blob.blob_id,blob.length,blob.sha256,entry.parent_id FROM entry JOIN revision ON revision.revision_id=entry.current_revision_id JOIN blob ON blob.blob_id=revision.blob_id WHERE entry.entry_id=?1 AND (?2 IS NULL OR entry.owner_account_id=?2) AND entry.state='active' AND entry.kind='file' AND revision.entry_id=entry.entry_id AND blob.lifecycle='live'",
             params![entry_id, owner],
@@ -100,10 +106,11 @@ async fn resolve(
             },
         ).map_err(|_| error(StatusCode::NOT_FOUND, "entry_not_found"));
         let content = content.and_then(|(reference, parent)| {
-            let allowed = if shared {
-                direct_grants::path(db, &account_id, &parent).map(|_| ())
-            } else {
-                namespace::folder_path(db, &account_id, &parent).map(|_| ())
+            let allowed = match scope {
+                ContentScope::Owner => namespace::folder_path(db, &account_id, &parent).map(|_| ()),
+                ContentScope::Shared => direct_grants::path(db, &account_id, &parent).map(|_| ()),
+                ContentScope::Grant(grant) => direct_grants::SelectedGrant::resolve(db, &account_id, &grant)
+                    .and_then(|selected| selected.path(db, &parent)).map(|_| ()),
             };
             allowed.map(|()| reference).map_err(|failure| match failure {
                 NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "entry_not_found"),
@@ -123,7 +130,7 @@ pub(super) async fn validate_text_edit_source(
     revision: &str,
     name: &str,
 ) -> Result<(), Response> {
-    let source = resolve(state, headers, entry_id, false).await?;
+    let source = resolve(state, headers, entry_id, ContentScope::Owner).await?;
     if source.revision_id != revision || source.name != name {
         return Err(error(
             StatusCode::PRECONDITION_FAILED,
@@ -309,12 +316,12 @@ async fn serve(
     entry_id: String,
     headers: HeaderMap,
     head: bool,
-    shared: bool,
+    scope: ContentScope,
 ) -> Response {
     if validate_id(&entry_id).is_err() {
         return error(StatusCode::NOT_FOUND, "entry_not_found");
     }
-    let reference = match resolve(&state, &headers, &entry_id, shared).await {
+    let reference = match resolve(&state, &headers, &entry_id, scope).await {
         Ok(reference) => reference,
         Err(response) => return response,
     };
@@ -422,7 +429,7 @@ pub async fn get(
     Path(entry_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, entry_id, headers, false, false).await
+    serve(state, entry_id, headers, false, ContentScope::Owner).await
 }
 
 pub async fn head(
@@ -430,7 +437,7 @@ pub async fn head(
     Path(entry_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut response = serve(state, entry_id, headers, true, false).await;
+    let mut response = serve(state, entry_id, headers, true, ContentScope::Owner).await;
     *response.body_mut() = Body::empty();
     response
 }
@@ -440,7 +447,7 @@ pub(super) async fn shared_get(
     Path(entry_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    private(serve(state, entry_id, headers, false, true).await)
+    private(serve(state, entry_id, headers, false, ContentScope::Shared).await)
 }
 
 pub(super) async fn shared_head(
@@ -448,8 +455,23 @@ pub(super) async fn shared_head(
     Path(entry_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut response = private(serve(state, entry_id, headers, true, true).await);
+    let mut response = private(serve(state, entry_id, headers, true, ContentScope::Shared).await);
     *response.body_mut() = Body::empty();
+    response
+}
+
+pub(super) async fn selected(
+    State(state): State<AuthState>,
+    Path((grant, entry_id)): Path<(String, String)>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Response {
+    let head = method == axum::http::Method::HEAD;
+    let mut response =
+        private(serve(state, entry_id, headers, head, ContentScope::Grant(grant)).await);
+    if head {
+        *response.body_mut() = Body::empty();
+    }
     response
 }
 

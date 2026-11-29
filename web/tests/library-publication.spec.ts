@@ -21,7 +21,7 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
       if (pathname === '/entries/library/direct-grants') {
         expect(route.request().method()).toBe('GET');
         if (searchParams.get('q') === 'new-reader') return json({ items: ['new-reader'] });
-        return json({ items: [{ id: 'direct', handle: 'reader' }], publication_id: publication });
+        return json({ items: [{ id: 'direct', handle: 'reader', permission: 'read', allow_public_link_writes: false, permission_version: 1 }], publication_id: publication });
       }
       if (pathname === '/libraries/library/publication') {
         writeRequests++;

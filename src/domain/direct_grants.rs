@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     library_publication,
@@ -12,10 +12,59 @@ use super::{
     upload::folder_etag,
 };
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GrantPermission {
+    #[default]
+    Read,
+    Write,
+}
+
+impl GrantPermission {
+    fn from_write(writable: bool) -> Self {
+        if writable { Self::Write } else { Self::Read }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Grant {
     pub id: String,
     pub handle: String,
+    pub permission: GrantPermission,
+    pub permission_version: i64,
+    pub allow_public_link_writes: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GrantSettings {
+    pub permission: GrantPermission,
+    pub allow_public_link_writes: bool,
+}
+
+fn read_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
+    Ok(Grant {
+        id: row.get(0)?,
+        handle: row.get(1)?,
+        permission: GrantPermission::from_write(row.get(2)?),
+        permission_version: row.get(3)?,
+        allow_public_link_writes: row.get(4)?,
+    })
+}
+
+fn validate_settings(path: &[Entry], settings: GrantSettings) -> Result<(), NamespaceError> {
+    if (settings.permission == GrantPermission::Write && path.len() != 1)
+        || (settings.permission == GrantPermission::Read && settings.allow_public_link_writes)
+    {
+        return Err(NamespaceError::InvalidDestination);
+    }
+    Ok(())
 }
 
 pub(crate) fn suggest_recipients(
@@ -54,19 +103,12 @@ pub(crate) fn manage(
 ) -> Result<Vec<Grant>, NamespaceError> {
     namespace::folder_path(db, owner, root)?;
     db.prepare(
-        "SELECT g.grant_id,a.handle FROM direct_grant g
+        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes
+         FROM direct_grant g
          JOIN account a ON a.account_id=g.recipient_account_id
          WHERE g.owner_account_id=?1 AND g.root_id=?2 ORDER BY a.handle",
     )
-    .and_then(|mut stmt| {
-        stmt.query_map(params![owner, root], |row| {
-            Ok(Grant {
-                id: row.get(0)?,
-                handle: row.get(1)?,
-            })
-        })?
-        .collect()
-    })
+    .and_then(|mut stmt| stmt.query_map(params![owner, root], read_grant)?.collect())
     .map_err(|_| NamespaceError::Sql)
 }
 
@@ -75,8 +117,10 @@ pub(crate) fn grant(
     owner: &str,
     root: &str,
     handle: &str,
+    settings: GrantSettings,
 ) -> Result<Grant, NamespaceError> {
-    namespace::folder_path(tx, owner, root)?;
+    let path = namespace::folder_path(tx, owner, root)?;
+    validate_settings(&path, settings)?;
     let recipient: String = tx
         .query_row(
             "SELECT account_id FROM account WHERE handle=?1 AND enabled=1 AND account_id<>?2",
@@ -88,22 +132,70 @@ pub(crate) fn grant(
         .ok_or(NamespaceError::NotFound)?;
     let proposed = namespace::id()?;
     tx.execute(
-        "INSERT INTO direct_grant(grant_id,owner_account_id,recipient_account_id,root_id)
-         VALUES (?1,?2,?3,?4) ON CONFLICT(root_id,recipient_account_id) DO NOTHING",
-        params![proposed, owner, recipient, root],
+        "INSERT INTO direct_grant(grant_id,owner_account_id,recipient_account_id,root_id,permission,allow_public_link_writes)
+         VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(root_id,recipient_account_id) DO NOTHING",
+        params![proposed, owner, recipient, root, settings.permission.as_str(), settings.allow_public_link_writes],
     )
     .map_err(|_| NamespaceError::Sql)?;
-    let id = tx
+    tx.query_row(
+        "SELECT grant_id,?3,permission='write',permission_version,allow_public_link_writes
+         FROM direct_grant WHERE root_id=?1 AND recipient_account_id=?2",
+        params![root, recipient, handle],
+        read_grant,
+    )
+    .map_err(|_| NamespaceError::Sql)
+}
+
+pub(crate) fn set_permission(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+    permission: GrantPermission,
+    allow_public_link_writes: Option<bool>,
+    expected_version: i64,
+) -> Result<Grant, NamespaceError> {
+    let (root, handle, previous_option) = tx
         .query_row(
-            "SELECT grant_id FROM direct_grant WHERE root_id=?1 AND recipient_account_id=?2",
-            params![root, recipient],
-            |row| row.get(0),
+            "SELECT g.root_id,a.handle,g.allow_public_link_writes FROM direct_grant g
+             JOIN account a ON a.account_id=g.recipient_account_id AND a.enabled=1
+             WHERE g.grant_id=?1 AND g.owner_account_id=?2",
+            params![id, owner],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )
-        .map_err(|_| NamespaceError::Sql)?;
-    Ok(Grant {
-        id,
-        handle: handle.to_owned(),
-    })
+        .optional()
+        .map_err(|_| NamespaceError::Sql)?
+        .ok_or(NamespaceError::NotFound)?;
+    let path = namespace::folder_path(tx, owner, &root)?;
+    let settings = GrantSettings {
+        permission,
+        allow_public_link_writes: allow_public_link_writes
+            .unwrap_or(permission == GrantPermission::Write && previous_option),
+    };
+    validate_settings(&path, settings)?;
+    tx.query_row(
+        "UPDATE direct_grant SET permission=?3,allow_public_link_writes=?6,
+             permission_version=permission_version+(permission<>?3 OR allow_public_link_writes<>?6)
+         WHERE grant_id=?1 AND owner_account_id=?2 AND permission_version=?4
+         RETURNING grant_id,?5,permission='write',permission_version,allow_public_link_writes",
+        params![
+            id,
+            owner,
+            permission.as_str(),
+            expected_version,
+            handle,
+            settings.allow_public_link_writes
+        ],
+        read_grant,
+    )
+    .optional()
+    .map_err(|_| NamespaceError::Sql)?
+    .ok_or(NamespaceError::Stale)
 }
 
 pub(crate) fn revoke(tx: &Transaction<'_>, owner: &str, id: &str) -> rusqlite::Result<bool> {
@@ -114,10 +206,154 @@ pub(crate) fn revoke(tx: &Transaction<'_>, owner: &str, id: &str) -> rusqlite::R
     .map(|count| count == 1)
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WriteGrant {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WriteBinding {
+    pub grant: WriteGrant,
+    pub owner: String,
+    pub root: String,
+}
+
+pub(crate) struct SelectedGrant {
+    pub owner: String,
+    pub root: String,
+    pub permission: GrantPermission,
+    pub permission_version: i64,
+    allow_public_link_writes: bool,
+}
+
+impl SelectedGrant {
+    pub(crate) fn resolve(
+        db: &Connection,
+        recipient: &str,
+        id: &str,
+    ) -> Result<Self, NamespaceError> {
+        db.query_row(
+            "SELECT g.owner_account_id,g.root_id,g.permission='write',g.permission_version,g.allow_public_link_writes
+             FROM direct_grant g
+             JOIN account o ON o.account_id=g.owner_account_id AND o.enabled=1
+             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
+             WHERE g.grant_id=?1 AND g.recipient_account_id=?2",
+            params![id, recipient],
+            |row| {
+                Ok(Self {
+                    owner: row.get(0)?,
+                    root: row.get(1)?,
+                    permission: GrantPermission::from_write(row.get(2)?),
+                    permission_version: row.get(3)?,
+                    allow_public_link_writes: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| NamespaceError::Sql)?
+        .ok_or(NamespaceError::NotFound)
+    }
+
+    pub(crate) fn path(&self, db: &Connection, folder: &str) -> Result<SharedPath, NamespaceError> {
+        let mut folders = namespace::folder_path(db, &self.owner, folder)?;
+        let depth = folders.len() as i64 - 1;
+        let first = folders
+            .iter()
+            .position(|entry| entry.id == self.root)
+            .ok_or(NamespaceError::NotFound)?;
+        folders.drain(..first);
+        folders[0].parent_id = None;
+        Ok(SharedPath {
+            owner: self.owner.clone(),
+            folders,
+            depth,
+        })
+    }
+}
+
+pub(crate) enum WriteTargets<'a> {
+    Parent(&'a str),
+    Item(&'a str),
+    Move { item: &'a str, destination: &'a str },
+}
+
+pub(crate) struct WriteScope {
+    pub binding: WriteBinding,
+    allow_public_link_writes: bool,
+}
+
+impl WriteScope {
+    pub(crate) fn check_contribution(
+        &self,
+        db: &Connection,
+        parent: &str,
+        now: i64,
+    ) -> Result<(), NamespaceError> {
+        if !self.allow_public_link_writes {
+            let path = namespace::folder_path(db, &self.binding.owner, parent)?;
+            if !super::public_links::inherited(db, &self.binding.owner, &path, now)?.is_empty() {
+                return Err(NamespaceError::SharingConfirmationRequired);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn resolve_write(
+    db: &Connection,
+    actor: &str,
+    grant: &WriteGrant,
+    targets: WriteTargets<'_>,
+) -> Result<WriteScope, NamespaceError> {
+    let selected = SelectedGrant::resolve(db, actor, &grant.id)?;
+    if selected.permission != GrantPermission::Write || selected.permission_version != grant.version
+    {
+        return Err(NamespaceError::NotFound);
+    }
+    let verify_parent = |parent: &str| {
+        let path = namespace::folder_path(db, &selected.owner, parent)?;
+        if path[0].id != selected.root {
+            return Err(NamespaceError::NotFound);
+        }
+        Ok(())
+    };
+    let verify_item = |item| {
+        let parent: String = db.query_row(
+            "SELECT parent_id FROM entry
+             WHERE entry_id=?1 AND owner_account_id=?2 AND state='active' AND parent_id IS NOT NULL",
+            params![item, selected.owner],
+            |row| row.get(0),
+        ).optional().map_err(|_| NamespaceError::Sql)?.ok_or(NamespaceError::NotFound)?;
+        verify_parent(&parent)
+    };
+    match targets {
+        WriteTargets::Parent(parent) => verify_parent(parent)?,
+        WriteTargets::Item(item) => verify_item(item)?,
+        WriteTargets::Move { item, destination } => {
+            verify_item(item)?;
+            verify_parent(destination)?;
+        }
+    }
+    Ok(WriteScope {
+        binding: WriteBinding {
+            grant: grant.clone(),
+            owner: selected.owner,
+            root: selected.root,
+        },
+        allow_public_link_writes: selected.allow_public_link_writes,
+    })
+}
+
 #[derive(Serialize)]
 pub(crate) struct Incoming {
     pub entry: Entry,
     pub owner: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<GrantPermission>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,24 +388,20 @@ pub(crate) fn incoming(
     scope: IncomingScope,
 ) -> rusqlite::Result<Vec<Incoming>> {
     let mut stmt = db.prepare(match scope {
-        IncomingScope::Direct => {
-            "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle
+        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle,g.grant_id,g.permission='write'
             FROM direct_grant g
             JOIN account a ON a.account_id=g.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
             WHERE g.recipient_account_id=?1 AND e.state='active' AND e.kind='folder'
-            ORDER BY 2,a.handle,e.entry_id"
-        }
-        IncomingScope::Published => {
-            "SELECT e.entry_id,e.library_name,e.generation,a.handle
+            ORDER BY 2,a.handle,e.entry_id",
+        IncomingScope::Published => "SELECT e.entry_id,e.library_name,e.generation,a.handle,NULL,NULL
             FROM library_publication p
             JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=?1 AND r.enabled=1
             JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
             WHERE e.state='active' AND e.library_name IS NOT NULL
-            ORDER BY 2,a.handle,e.entry_id"
-        }
+            ORDER BY 2,a.handle,e.entry_id",
     })?;
     stmt.query_map([recipient], |row| {
         let id: String = row.get(0)?;
@@ -184,6 +416,10 @@ pub(crate) fn incoming(
                 generation,
             },
             owner: row.get(3)?,
+            grant_id: row.get(4)?,
+            permission: row
+                .get::<_, Option<bool>>(5)?
+                .map(GrantPermission::from_write),
         })
     })?
     .collect()
@@ -259,6 +495,7 @@ pub(crate) fn file(
     db: &Connection,
     recipient: &str,
     id: &str,
+    grant_id: Option<&str>,
 ) -> Result<SearchHit, NamespaceError> {
     let (entry, size, modified_at) = db.query_row(
         "SELECT e.parent_id,e.original_name,e.generation,r.length,r.committed_at
@@ -274,11 +511,11 @@ pub(crate) fn file(
             }, row.get(3)?, row.get(4)?))
         },
     ).optional().map_err(|_| NamespaceError::Sql)?.ok_or(NamespaceError::NotFound)?;
-    let path = path(
-        db,
-        recipient,
-        entry.parent_id.as_deref().expect("file has a parent"),
-    )?;
+    let parent = entry.parent_id.as_deref().expect("file has a parent");
+    let path = match grant_id {
+        Some(grant_id) => SelectedGrant::resolve(db, recipient, grant_id)?.path(db, parent)?,
+        None => path(db, recipient, parent)?,
+    };
     Ok(SearchHit {
         entry,
         size,
@@ -292,6 +529,8 @@ struct AudienceGrant {
     id: String,
     handle: String,
     root: String,
+    permission: GrantPermission,
+    version: i64,
 }
 
 #[derive(Serialize)]
@@ -309,6 +548,8 @@ pub(crate) struct TreeImpact {
     pub exposes_to_all: bool,
     pub removes_access_for_all: bool,
     pub new_public_links: Vec<String>,
+    #[serde(skip)]
+    loses_existing_public_link: bool,
 }
 
 impl TreeImpact {
@@ -318,6 +559,64 @@ impl TreeImpact {
             || !self.new_recipients.is_empty()
             || !self.carried_recipients.is_empty()
     }
+}
+
+pub(crate) fn protect_existing_shares(
+    db: &Connection,
+    owner: &str,
+    target: &str,
+    now: i64,
+) -> Result<(), NamespaceError> {
+    // Walk from share roots so a large unshared subtree does not have to be scanned.
+    let protected: bool = db.query_row(
+        "WITH RECURSIVE shared(entry_id) AS (
+             SELECT root_id FROM direct_grant WHERE owner_account_id=?1
+             UNION
+             SELECT entry_id FROM share_link WHERE owner_account_id=?1 AND expires_at>?3
+         ), ancestors(entry_id,parent_id,depth) AS (
+             SELECT e.entry_id,e.parent_id,0 FROM shared s JOIN entry e USING(entry_id)
+             WHERE e.owner_account_id=?1 AND e.state='active'
+             UNION ALL
+             SELECT e.entry_id,e.parent_id,a.depth+1 FROM ancestors a JOIN entry e ON e.entry_id=a.parent_id
+             WHERE e.owner_account_id=?1 AND e.state='active' AND a.depth<?4 AND a.entry_id<>?2
+         ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE entry_id=?2)",
+        params![owner, target, now, namespace::MAX_ENTRY_DEPTH],
+        |row| row.get(0),
+    ).map_err(|_| NamespaceError::Sql)?;
+    if protected {
+        return Err(NamespaceError::SharingConfirmationRequired);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_move_audience(
+    db: &Connection,
+    scope: &WriteScope,
+    target: &str,
+    source: &[Entry],
+    destination: &[Entry],
+    now: i64,
+) -> Result<(), NamespaceError> {
+    let owner = &scope.binding.owner;
+    protect_existing_shares(db, owner, target, now)?;
+    let impact = tree_impact(db, owner, target, source, destination, now)?;
+    let loses_named_access = impact.previous_grants.iter().any(|previous| {
+        !impact.destination_grants.iter().any(|current| {
+            current.handle == previous.handle
+                && (current.permission == GrantPermission::Write
+                    || previous.permission == GrantPermission::Read)
+        })
+    });
+    if impact.exposes_to_all
+        || !impact.new_recipients.is_empty()
+        || loses_named_access
+        || impact.removes_access_for_all
+        || impact.loses_existing_public_link
+        || (!scope.allow_public_link_writes && !impact.new_public_links.is_empty())
+    {
+        return Err(NamespaceError::SharingConfirmationRequired);
+    }
+    Ok(())
 }
 
 pub(crate) fn tree_impact(
@@ -330,7 +629,7 @@ pub(crate) fn tree_impact(
 ) -> Result<TreeImpact, NamespaceError> {
     let mut grants = db
         .prepare(
-            "SELECT g.grant_id,a.handle,g.root_id FROM direct_grant g
+            "SELECT g.grant_id,a.handle,g.root_id,g.permission='write',g.permission_version FROM direct_grant g
          JOIN account a ON a.account_id=g.recipient_account_id AND a.enabled=1
          WHERE g.owner_account_id=?1 AND g.root_id=?2 ORDER BY g.grant_id",
         )
@@ -349,15 +648,16 @@ pub(crate) fn tree_impact(
     if !source.is_empty() {
         // Walk up from grants so moving a large private tree does not scan its files.
         carried_grants = db.prepare(
-            "WITH RECURSIVE ancestors(grant_id,recipient_account_id,root_id,entry_id,parent_id,depth) AS (
-                SELECT g.grant_id,g.recipient_account_id,g.root_id,e.entry_id,e.parent_id,0
+            "WITH RECURSIVE ancestors(grant_id,recipient_account_id,root_id,entry_id,parent_id,depth,writable,version) AS (
+                SELECT g.grant_id,g.recipient_account_id,g.root_id,e.entry_id,e.parent_id,0,
+                       g.permission='write',g.permission_version
                 FROM direct_grant g JOIN entry e ON e.entry_id=g.root_id
                 WHERE g.owner_account_id=?1 AND e.state='active'
                 UNION ALL
-                SELECT p.grant_id,p.recipient_account_id,p.root_id,e.entry_id,e.parent_id,p.depth+1
+                SELECT p.grant_id,p.recipient_account_id,p.root_id,e.entry_id,e.parent_id,p.depth+1,p.writable,p.version
                 FROM ancestors p JOIN entry e ON e.entry_id=p.parent_id
                 WHERE e.state='active' AND e.owner_account_id=?1 AND p.depth<?3 AND p.entry_id<>?2
-             ) SELECT p.grant_id,a.handle,p.root_id FROM ancestors p
+             ) SELECT p.grant_id,a.handle,p.root_id,p.writable,p.version FROM ancestors p
              JOIN account a ON a.account_id=p.recipient_account_id AND a.enabled=1
              WHERE p.entry_id=?2 ORDER BY p.grant_id",
         ).and_then(|mut stmt| {
@@ -400,7 +700,9 @@ pub(crate) fn tree_impact(
             .collect()
     };
     let previous_links = super::public_links::inherited(db, owner, source, now)?;
-    let new_public_links = super::public_links::inherited(db, owner, destination, now)?
+    let current_links = super::public_links::inherited(db, owner, destination, now)?;
+    let loses_existing_public_link = previous_links.iter().any(|id| !current_links.contains(id));
+    let new_public_links = current_links
         .into_iter()
         .filter(|id| !previous_links.contains(id))
         .collect();
@@ -418,6 +720,7 @@ pub(crate) fn tree_impact(
         exposes_to_all,
         removes_access_for_all,
         new_public_links,
+        loses_existing_public_link,
     })
 }
 
@@ -426,5 +729,7 @@ fn audience_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<AudienceGrant> {
         id: row.get(0)?,
         handle: row.get(1)?,
         root: row.get(2)?,
+        permission: GrantPermission::from_write(row.get(3)?),
+        version: row.get(4)?,
     })
 }

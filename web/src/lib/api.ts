@@ -167,9 +167,9 @@ export type MutationTicket = { mutation_id: string; ticket: string; expires_at: 
 
 export class MutationApi {
   constructor(private readonly client: ApiClient) {}
-  issue(admission: { parent_id: string; parent_etag: string; name: string; length: number; replacement?: { entry_id: string; etag: string } }): Promise<MutationTicket> {
+  issue(admission: { parent_id: string; parent_etag: string; name: string; length: number; replacement?: { entry_id: string; etag: string } }, grant?: { id: string; version: number }): Promise<MutationTicket> {
     return this.client.request('/mutation-tickets', {
-      method: 'POST', body: { scope: 'upload_create', ...admission },
+      method: 'POST', body: { scope: 'upload_create', ...admission, ...(grant ? { grant } : {}) },
     });
   }
 }

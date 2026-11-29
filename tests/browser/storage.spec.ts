@@ -693,6 +693,12 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     if (keyboard) {
       await page.keyboard.press('Tab');
       await expect(dialog.getByRole('button', { name: `Remove ${handle}` })).toBeFocused();
+      const permission = dialog.getByLabel('Permission');
+      if (name === libraryName) {
+        await page.keyboard.press('Tab');
+        await expect(permission).toBeFocused();
+        await expect(permission).toHaveValue('read');
+      }
       await page.keyboard.press('Tab');
       await expect(share).toBeFocused();
       await page.keyboard.press('Enter');
@@ -711,7 +717,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   await grant(libraryName, true);
   const privateLibrary = `Private workspace ${phase}`;
   await createOwnedLibrary(privateLibrary);
-  await button(page, privateLibrary).press('Enter');
+  await page.getByRole('link', { name: privateLibrary, exact: true }).press('Enter');
   await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   async function createFolder(name: string) {
     await button(page, 'New folder').click();
@@ -834,6 +840,293 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   }
 });
 
+test('a named writer works in the selected library and the owner keeps recovery', { annotation: { type: 'harness_case', description: 'storage_direct_write' } }, async () => {
+  test.setTimeout(120_000);
+  const actionTimeout = 10_000;
+  context.setDefaultTimeout(actionTimeout);
+  const owner = `write-owner-${phase}`;
+  const recipient = `write-recipient-${phase}`;
+  const pass = 'Disposable direct write password';
+  const library = `Writing ${phase}`;
+  const button = (tab: Page, name: string) => tab.getByRole('button', { name, exact: true });
+  async function login(tab: Page, handle: string) {
+    await tab.getByLabel('Account name').fill(handle);
+    await tab.getByLabel('Password', { exact: true }).fill(pass);
+    await button(tab, 'Sign in').click();
+    await expect(tab.getByRole('heading', { name: 'Libraries', level: 1, exact: true })).toBeVisible();
+  }
+  await signIn();
+  await button(page, 'Settings').click();
+  for (const handle of [owner, recipient]) {
+    await button(page, 'Create account').click();
+    const dialog = page.getByRole('dialog', { name: 'Create account', exact: true });
+    await dialog.getByLabel('Account name').fill(handle);
+    await dialog.getByLabel('Password', { exact: true }).fill(pass);
+    await dialog.getByLabel('Confirm password').fill(pass);
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await button(page, 'Log out').click();
+  await login(page, owner);
+  await createOwnedLibrary(library);
+  const share = page.getByRole('dialog', { name: `Share ${library}`, exact: true });
+  await button(page, `Share ${library}`).press('Enter');
+  await page.setViewportSize({ width: 390, height: 850 });
+  await share.getByLabel('Account name').fill(recipient);
+  await share.getByRole('option', { name: recipient, exact: true }).click();
+  const permission = share.getByLabel('Permission');
+  await expect(permission).toHaveValue('read');
+  const removeRecipient = share.getByRole('button', { name: `Remove ${recipient}` });
+  await share.getByLabel('Account name').press('Tab');
+  await expect(removeRecipient).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(permission).toBeFocused();
+  await permission.selectOption('write');
+  const publicOption = share.getByRole('checkbox', { name: 'Allow contributions to folders with public links' });
+  await expect(publicOption).not.toBeChecked();
+  await expect(publicOption).toHaveAccessibleDescription(/Anyone with a public link/);
+  await expect(permission).toHaveValue('write');
+  await page.route('**/entries/*/direct-grants', async route => {
+    await route.fulfill({ status: 503, json: { code: 'mutation_unavailable' } });
+  }, { times: 1 });
+  await share.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+  await share.getByRole('button', { name: 'Refresh access', exact: true }).press('Enter');
+  await expect(permission).toHaveValue('read');
+  await expect(share.getByRole('list', { name: 'Selected accounts' })).toContainText('Requested permission: Write with public contributions blocked');
+  await share.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+  await expect(share.getByRole('status')).toHaveText('Shared with 1 account.');
+  await expect(permission).toHaveValue('read');
+  const changePermission = share.getByRole('button', { name: `Make read-only for ${recipient}`, exact: true });
+  await expect(changePermission).toBeVisible();
+  await expect(share.getByRole('button', { name: `Revoke access for ${recipient}`, exact: true })).toBeVisible();
+  expect(await share.evaluate(dialog => dialog.scrollWidth)).toBeLessThanOrEqual(390);
+  const closeShare = share.getByRole('button', { name: 'Close', exact: true }).last();
+  await closeShare.click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  const reader = await storageContext();
+  reader.setDefaultTimeout(actionTimeout);
+  try {
+    const tab = await reader.newPage();
+    await tab.goto(origin);
+    await login(tab, recipient);
+    await button(tab, 'Shared with me').press('Enter');
+    await tab.getByRole('link', { name: new RegExp(library) }).press('Enter');
+    const bookmark = tab.url();
+    expect(new URL(bookmark).hash).toMatch(/\?grant=[a-f0-9]{32}$/);
+    for (const [width, scheme] of [[1440, 'light'], [390, 'dark']] as const) {
+      await tab.setViewportSize({ width, height: 850 });
+      await tab.emulateMedia({ colorScheme: scheme });
+      await expect(tab.locator('html')).toHaveCSS('color-scheme', scheme);
+      await expect(button(tab, 'Choose files')).toBeVisible();
+      expect(await tab.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    const newFolder = button(tab, 'New folder');
+    await expect(newFolder).toBeEnabled();
+    await newFolder.press('Enter');
+    const folderDialog = tab.getByRole('dialog', { name: 'Create folder', exact: true });
+    await expect(folderDialog.getByLabel('Folder name')).toBeFocused();
+    await folderDialog.getByLabel('Folder name').fill('Destination');
+    await folderDialog.getByLabel('Folder name').press('Enter');
+    await expect(tab.getByRole('link', { name: 'Destination', exact: true })).toBeVisible();
+    const input = tab.getByLabel('Choose shared files to upload');
+    async function uploadFile(name: string, bytes: string) {
+      await expect(input).toBeEnabled();
+      await input.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+    }
+    await uploadFile('added.bin', 'first bytes');
+    await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
+    await uploadFile('added.bin', 'replacement bytes');
+    const replace = tab.getByRole('dialog', { name: 'Replace added.bin?', exact: true });
+    await replace.getByRole('button', { name: 'Replace file' }).press('Enter');
+    await expect.poll(() => tab.evaluate(() => document.activeElement?.id)).toMatch(/^shared-(title|choose-file)$/);
+    await expect(tab.getByText('The previous file is in the owner’s Trash.', { exact: true })).toBeVisible();
+
+    async function entryAction(name: string, action: string) {
+      const options = button(tab, `Options for ${name}`);
+      await expect(options).toBeEnabled();
+      await options.press('Enter');
+      await expect(tab.getByRole('menuitem', { name: 'Share', exact: true })).toHaveCount(0);
+      await expect(tab.getByRole('menuitem', { name: 'Copy', exact: true })).toHaveCount(0);
+      const item = tab.getByRole('menuitem', { name: action, exact: true });
+      await expect(item).toBeEnabled();
+      await item.press('Enter');
+    }
+    await entryAction('added.bin', 'Rename');
+    const rename = tab.getByRole('dialog', { name: 'Rename added.bin', exact: true });
+    const newName = rename.getByLabel('New name');
+    await newName.fill('Destination');
+    await newName.press('Enter');
+    await expect(rename.getByRole('alert')).toHaveText('An item with this name already exists.');
+    await expect(newName).toBeFocused();
+    await expect(newName).toHaveAccessibleDescription('An item with this name already exists.');
+
+    await page.getByRole('link', { name: library, exact: true }).click();
+    await button(page, 'Options for added.bin').click();
+    await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    await page.getByLabel('New name').fill('owner-renamed.bin');
+    await button(page, 'Save name').click();
+    await expect(button(page, 'Options for owner-renamed.bin')).toBeVisible();
+    await newName.fill('stale.bin');
+    await newName.press('Enter');
+    const check = rename.getByRole('button', { name: 'Check shared files' });
+    await expect(check).toBeFocused();
+    await expect(rename.getByRole('alert')).toHaveText('The item or your access changed. Refresh shared files before trying again.');
+    await check.press('Enter');
+    await expect(tab.getByRole('link', { name: 'owner-renamed.bin', exact: true })).toBeVisible();
+    await entryAction('owner-renamed.bin', 'Rename');
+    const currentName = tab.getByRole('dialog', { name: 'Rename owner-renamed.bin', exact: true }).getByLabel('New name');
+    await currentName.fill('renamed.bin');
+    await currentName.press('Enter');
+    await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toBeVisible();
+    await entryAction('renamed.bin', 'Move');
+    const move = tab.getByRole('dialog', { name: 'Move renamed.bin', exact: true });
+    await expect(move.getByRole('button', { name: 'Choose a library' })).toHaveCount(0);
+    await move.getByRole('button', { name: 'Destination', exact: true }).press('Enter');
+    const moveHere = move.getByRole('button', { name: 'Move here', exact: true });
+    await expect(moveHere).toBeEnabled();
+    await moveHere.press('Enter');
+    await expect(move).toBeHidden();
+    await expect(tab.getByText('Moved to Destination.', { exact: true })).toBeVisible();
+    await tab.getByRole('link', { name: 'Destination', exact: true }).click();
+    await expect(tab.getByRole('heading', { name: 'Destination', exact: true })).toBeVisible();
+    const childBookmark = tab.url();
+    expect(new URL(childBookmark).hash.split('?')[1]).toBe(new URL(bookmark).hash.split('?')[1]);
+    await tab.goBack();
+    await expect(tab).toHaveURL(bookmark);
+    await expect(tab.getByRole('heading', { name: library, exact: true })).toBeVisible();
+    await tab.goForward();
+    await expect(tab).toHaveURL(childBookmark);
+    await entryAction('renamed.bin', 'Move to Trash');
+    await tab.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).press('Enter');
+    await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toHaveCount(0);
+    await tab.goto(bookmark);
+    await expect(button(tab, 'Choose files')).toBeEnabled();
+
+    async function changeBeforeCommit(filename: string, change: () => Promise<void>) {
+      const gate = Promise.withResolvers<void>();
+      let reached = false;
+      await tab.route('**/uploads/*/commit', async route => {
+        reached = true;
+        await gate.promise;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await uploadFile(filename, 'never committed');
+        await expect.poll(() => reached, { timeout: actionTimeout }).toBe(true);
+        await change();
+      } finally { gate.resolve(); }
+    }
+    await changeBeforeCommit('stale.bin', async () => {
+      await button(page, 'Libraries').click();
+      await button(page, `Share ${library}`).press('Enter');
+      await changePermission.press('Enter');
+      await expect(share.getByRole('status')).toHaveText(`${recipient} now has read-only access.`);
+      await expect(share.getByRole('button', { name: `Allow write for ${recipient}`, exact: true })).toBeFocused();
+      await closeShare.click();
+    });
+    await expect(button(tab, 'Choose files')).toHaveCount(0);
+    await expect(button(tab, 'New folder')).toHaveCount(0);
+    await expect(button(tab, 'Options for Destination')).toHaveCount(0);
+    await expect(tab.getByRole('link', { name: 'stale.bin', exact: true })).toHaveCount(0);
+    await expect(tab.getByText('The upload could not be saved. Refresh this share to check your access.')).toBeVisible();
+    await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
+
+    await button(page, 'Trash').click();
+    await expect(button(page, 'Restore renamed.bin')).toBeVisible();
+    await button(page, 'Restore added.bin').click();
+    const restore = page.getByRole('dialog', { name: 'Restore added.bin?', exact: true });
+    await restore.getByRole('button', { name: 'Restore and share' }).click();
+    await expect(button(page, 'Restore added.bin')).toHaveCount(0);
+    await button(tab, 'Refresh shared files').press('Enter');
+    await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
+    const restoredDownload = button(tab, 'Download added.bin');
+    await expect(restoredDownload).toBeEnabled();
+    const [saved] = await Promise.all([
+      tab.waitForEvent('download', { timeout: actionTimeout }),
+      restoredDownload.press('Enter'),
+    ]);
+    expect(fs.readFileSync((await saved.path())!)).toEqual(Buffer.from('first bytes'));
+
+    await button(page, 'Libraries').click();
+    await button(page, `Share ${library}`).press('Enter');
+    await button(page, `Allow write for ${recipient}`).press('Enter');
+    await expect(share.getByRole('status')).toHaveText(`${recipient} now has write access.`);
+    await button(page, 'Publish library…').press('Enter');
+    await button(page, 'Publish library').press('Enter');
+    const sharing = page.getByRole('dialog');
+    await expect(sharing.getByRole('status')).toHaveText('Library published.');
+    await closeShare.click();
+
+    await button(tab, 'Refresh shared files').press('Enter');
+    await uploadFile('published.bin', 'signed-in publication');
+    await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
+    await tab.setViewportSize({ width: 1440, height: 900 });
+    await button(tab, 'Shared with all').press('Enter');
+    await tab.getByRole('link', { name: new RegExp(library) }).press('Enter');
+    await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
+    await expect(button(tab, 'Choose files')).toHaveCount(0);
+    await tab.goto(bookmark);
+
+    await button(page, `Public link for ${library}`).click();
+    const publicDialog = page.getByRole('dialog', { name: `Share ${library}`, exact: true });
+    const createPublic = publicDialog.getByRole('button', { name: 'Create link', exact: true });
+    await expect(createPublic).toBeEnabled();
+    await createPublic.press('Enter');
+    const publicField = publicDialog.getByRole('textbox', { name: 'Folder link' });
+    await expect(publicField).toBeFocused();
+    const publicUrl = await publicField.inputValue();
+    await publicDialog.getByRole('button', { name: 'Done', exact: true }).press('Enter');
+    await uploadFile('public-denied.bin', 'owner approval required');
+    await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
+    await expect(tab.getByRole('link', { name: 'public-denied.bin', exact: true })).toHaveCount(0);
+
+    const allowPublic = button(page, `Allow contributions to folders with public links for ${recipient}`);
+    const blockPublic = button(page, `Block contributions to folders with public links for ${recipient}`);
+    await button(page, `Share ${library}`).press('Enter');
+    await expect(allowPublic).toHaveAccessibleDescription(/Anyone with a public link/);
+    await allowPublic.press('Enter');
+    await expect(blockPublic).toBeFocused();
+    await closeShare.click();
+    await button(tab, 'Refresh shared files').press('Enter');
+    await uploadFile('public-allowed.bin', 'public contribution');
+    await expect(tab.getByRole('link', { name: 'public-allowed.bin', exact: true })).toBeVisible();
+
+    await changeBeforeCommit('public-stale.bin', async () => {
+      await button(page, `Share ${library}`).press('Enter');
+      await blockPublic.press('Enter');
+      await expect(allowPublic).toBeFocused();
+      await expect(share.getByRole('status')).toHaveText(`Contributions to folders with public links blocked for ${recipient}.`);
+      await closeShare.click();
+    });
+    await expect(tab.getByText('The upload could not be saved. Refresh this share to check your access.')).toBeVisible();
+    await expect(tab.getByRole('link', { name: 'public-stale.bin', exact: true })).toHaveCount(0);
+    await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
+    await button(tab, 'Refresh shared files').press('Enter');
+    await uploadFile('public-denied-again.bin', 'owner approval removed');
+    await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
+
+    const signedOut = await storageContext();
+    signedOut.setDefaultTimeout(actionTimeout);
+    try {
+      const publicTab = await signedOut.newPage();
+      expect((await publicTab.goto(publicUrl))?.status()).toBe(200);
+      const [download] = await Promise.all([
+        publicTab.waitForEvent('download', { timeout: actionTimeout }),
+        publicTab.getByRole('link', { name: 'public-allowed.bin Download', exact: true }).press('Enter'),
+      ]);
+      expect(fs.readFileSync((await download.path())!)).toEqual(Buffer.from('public contribution'));
+      await expect(publicTab.getByRole('link', { name: /^public-(denied|stale)/ })).toHaveCount(0);
+    } finally { await signedOut.close(); }
+
+    await button(page, `Share ${library}`).press('Enter');
+    await button(page, `Revoke access for ${recipient}`).press('Enter');
+    await expect(share.getByRole('status')).toHaveText(`Revoked access for ${recipient}.`);
+    await button(tab, 'Refresh shared files').press('Enter');
+    await expect(tab.getByRole('alert')).toHaveText('This share is unavailable.');
+  } finally { await reader.close(); }
+});
+
 test('owners publish and withdraw a library and readers follow its live contents', { annotation: { type: 'harness_case', description: 'storage_library_publication' } }, async () => {
   test.setTimeout(65_000);
   await signIn();
@@ -864,12 +1157,16 @@ test('owners publish and withdraw a library and readers follow its live contents
   await expect(page.getByText('No libraries yet.')).toBeVisible();
   const privateLibrary = `Private workspace ${phase}`;
   await createOwnedLibrary(privateLibrary);
-  await button(page, privateLibrary).press('Enter');
+  await page.getByRole('link', { name: privateLibrary, exact: true }).press('Enter');
   await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   await button(page, 'New folder').click();
   await page.getByLabel('Folder name').fill(privateName);
-  await button(page, 'Create folder').press('Enter');
-  await button(page, `Open ${privateName}`).press('Enter');
+  const createFolder = button(page, 'Create folder');
+  await expect(createFolder).toBeEnabled();
+  await createFolder.press('Enter');
+  const openFolder = button(page, `Open ${privateName}`);
+  await expect(openFolder).toBeEnabled();
+  await openFolder.press('Enter');
   await chooseUpload({ name: pdfName, mimeType: 'application/pdf', buffer: pdfBytes });
   await expect(button(page, `Preview ${pdfName}`)).toBeVisible();
   const sourceUrl = page.url();

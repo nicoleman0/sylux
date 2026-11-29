@@ -6,7 +6,7 @@ use super::{root::InstallationIdentity, sqlite};
 
 /// Versions this build understands and serves. A bound database reporting
 /// anything else refuses startup instead of migrating guesses.
-pub const SUPPORTED_SCHEMA_VERSION: i64 = 10;
+pub const SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 pub fn is_older_schema(version: i64) -> bool {
     (1..SUPPORTED_SCHEMA_VERSION).contains(&version)
@@ -150,6 +150,7 @@ pub fn apply_migrations(connection: &Connection) -> Result<MigrationOutcome, Sch
             migrate_external_identity(connection, None)?;
             migrate_folder_links(connection, None)?;
             migrate_named_libraries(connection, None)?;
+            migrate_direct_grant_permission(connection, None)?;
             Ok(MigrationOutcome::Applied)
         }
         _ => Err(SchemaError::Inconsistent("unsupported user_version")),
@@ -164,6 +165,14 @@ pub fn verify_core_schema(connection: &Connection) -> Result<(), SchemaError> {
 pub(super) fn verify_schema_at(connection: &Connection, version: i64) -> Result<(), SchemaError> {
     for (kind, names) in [
         ("table", CORE_TABLES),
+        (
+            "table",
+            if version >= 11 {
+                &["direct_upload_binding"]
+            } else {
+                &[]
+            },
+        ),
         (
             "table",
             if version >= 5 {
@@ -185,6 +194,14 @@ pub(super) fn verify_schema_at(connection: &Connection, version: i64) -> Result<
             "trigger",
             if version >= 10 {
                 &["entry_insert_named_library", "entry_update_named_library"]
+            } else {
+                &[]
+            },
+        ),
+        (
+            "index",
+            if version >= 11 {
+                &["mutation_pending_upload"]
             } else {
                 &[]
             },
@@ -306,6 +323,43 @@ pub(super) fn verify_schema_at(connection: &Connection, version: i64) -> Result<
                 .map_err(sql_error)?;
             if found != 1 {
                 return Err(SchemaError::MissingObject(format!("{kind} {name}")));
+            }
+        }
+    }
+    if version >= 11 {
+        for (table, columns) in [
+            (
+                "direct_grant",
+                &[
+                    "permission",
+                    "permission_version",
+                    "allow_public_link_writes",
+                ][..],
+            ),
+            (
+                "direct_upload_binding",
+                &[
+                    "mutation_id",
+                    "grant_id",
+                    "permission_version",
+                    "owner_account_id",
+                    "root_id",
+                    "parent_id",
+                    "replacement_entry_id",
+                ][..],
+            ),
+        ] {
+            for column in columns {
+                let found: bool = connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                        params![table, column],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql_error)?;
+                if !found {
+                    return Err(SchemaError::MissingObject(format!("{table}.{column}")));
+                }
             }
         }
     }
@@ -473,6 +527,19 @@ pub fn migrate_named_libraries(
         connection,
         10,
         include_str!("../../migrations/sqlite/0010_named_libraries.sql"),
+        manifest_hash,
+    )
+}
+
+pub fn migrate_direct_grant_permission(
+    connection: &Connection,
+    manifest_hash: Option<&[u8]>,
+) -> Result<(), SchemaError> {
+    verify_schema_at(connection, 10)?;
+    migrate(
+        connection,
+        11,
+        include_str!("../../migrations/sqlite/0011_direct_grant_permission.sql"),
         manifest_hash,
     )
 }

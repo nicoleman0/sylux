@@ -20,7 +20,7 @@ use super::{
 };
 use crate::domain::{
     authz, direct_grants, library_publication,
-    namespace::{Entry, NamespaceError},
+    namespace::{self, Entry, NamespaceError},
 };
 
 pub(super) fn private(mut response: Response) -> Response {
@@ -99,13 +99,42 @@ pub(super) async fn path(
     .await
 }
 
+pub(super) async fn selected_path(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    read(state, headers, move |db, actor| {
+        let selected = direct_grants::SelectedGrant::resolve(db, actor, &grant)?;
+        let path = selected.path(db, &id)?;
+        Ok(Json(json!({
+            "items": path.folders,
+            "permission": selected.permission,
+            "permission_version": selected.permission_version,
+        }))
+        .into_response())
+    })
+    .await
+}
+
 pub(super) async fn file(
     State(state): State<AuthState>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     read(state, headers, move |db, actor| {
-        Ok(Json(direct_grants::file(db, actor, &id)?).into_response())
+        Ok(Json(direct_grants::file(db, actor, &id, None)?).into_response())
+    })
+    .await
+}
+
+pub(super) async fn selected_file(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    read(state, headers, move |db, actor| {
+        Ok(Json(direct_grants::file(db, actor, &id, Some(&grant))?).into_response())
     })
     .await
 }
@@ -136,7 +165,7 @@ pub(super) async fn manage(
 async fn write(
     state: AuthState,
     headers: HeaderMap,
-    call: impl FnOnce(&Transaction<'_>, &str) -> Result<Response, NamespaceError> + Send + 'static,
+    call: impl FnOnce(&Transaction<'_>, &str) -> Result<Response, Response> + Send + 'static,
 ) -> Response {
     let Ok(guard) = state.coordinator.serialize() else {
         return private(error(
@@ -169,10 +198,7 @@ async fn write(
             if !authz::csrf_matches(tx, &cookie.session_id, &csrf) {
                 return Err(error(StatusCode::FORBIDDEN, "forbidden"));
             }
-            call(tx, &actor).map_err(|failure| match failure {
-                NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
-                _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
-            })
+            call(tx, &actor)
         })
         .await;
     private(match result {
@@ -181,10 +207,170 @@ async fn write(
     })
 }
 
+async fn manage_write(
+    state: AuthState,
+    headers: HeaderMap,
+    call: impl FnOnce(&Transaction<'_>, &str) -> Result<Response, NamespaceError> + Send + 'static,
+) -> Response {
+    write(state, headers, move |tx, actor| {
+        call(tx, actor).map_err(|failure| match failure {
+            NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
+            NamespaceError::InvalidDestination => {
+                error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_destination")
+            }
+            NamespaceError::Stale => error(StatusCode::CONFLICT, "permission_changed"),
+            _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+        })
+    })
+    .await
+}
+
+enum Change {
+    CreateFolder(String),
+    Rename(String),
+    Move(String),
+    Trash,
+}
+
+async fn change(
+    state: AuthState,
+    grant: String,
+    id: String,
+    headers: HeaderMap,
+    change: Change,
+) -> Response {
+    use direct_grants::{WriteGrant, WriteTargets};
+    let version = headers
+        .get("x-direct-grant-version")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|version| *version > 0);
+    let tag = headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    write(state, headers, move |tx, actor| {
+        let version = version
+            .ok_or_else(|| error(StatusCode::PRECONDITION_REQUIRED, "grant_version_required"))?;
+        let targets = match &change {
+            Change::CreateFolder(_) => WriteTargets::Parent(&id),
+            Change::Move(destination) => WriteTargets::Move {
+                item: &id,
+                destination,
+            },
+            Change::Rename(_) | Change::Trash => WriteTargets::Item(&id),
+        };
+        let scope =
+            direct_grants::resolve_write(tx, actor, &WriteGrant { id: grant, version }, targets)
+                .map_err(change_error)?;
+        let owner = &scope.binding.owner;
+        if let Change::CreateFolder(name) = change {
+            scope
+                .check_contribution(tx, &id, now())
+                .map_err(change_error)?;
+            let entry = namespace::create_folder(tx, owner, &id, &name).map_err(change_error)?;
+            return Ok(super::entries::entry_response(StatusCode::CREATED, entry));
+        }
+        let tag =
+            tag.ok_or_else(|| error(StatusCode::PRECONDITION_REQUIRED, "if_match_required"))?;
+        let entry = match change {
+            Change::Rename(name) => namespace::rename(tx, owner, &id, &name, &tag),
+            Change::Move(destination) => namespace::move_with_sharing_check(
+                tx,
+                owner,
+                &id,
+                &destination,
+                &tag,
+                None,
+                |source, destination| {
+                    direct_grants::check_move_audience(tx, &scope, &id, source, destination, now())
+                },
+            ),
+            Change::Trash => {
+                direct_grants::protect_existing_shares(tx, owner, &id, now())
+                    .map_err(change_error)?;
+                namespace::trash(tx, owner, &id, &tag).map_err(change_error)?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            Change::CreateFolder(_) => unreachable!(),
+        }
+        .map_err(change_error)?;
+        Ok(super::entries::entry_response(StatusCode::OK, entry))
+    })
+    .await
+}
+
+fn change_error(failure: NamespaceError) -> Response {
+    match failure {
+        NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
+        NamespaceError::Conflict => error(StatusCode::CONFLICT, "name_conflict"),
+        NamespaceError::Stale => error(StatusCode::PRECONDITION_FAILED, "stale_etag"),
+        NamespaceError::InvalidName => error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_name"),
+        NamespaceError::InvalidDestination | NamespaceError::DepthLimit => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_destination")
+        }
+        NamespaceError::SharingConfirmationRequired => {
+            error(StatusCode::CONFLICT, "owner_action_required")
+        }
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChangeName {
+    name: String,
+}
+
+pub(super) async fn create_folder(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeName>,
+) -> Response {
+    change(state, grant, id, headers, Change::CreateFolder(input.name)).await
+}
+
+pub(super) async fn rename(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeName>,
+) -> Response {
+    change(state, grant, id, headers, Change::Rename(input.name)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MoveEntry {
+    parent_id: String,
+}
+
+pub(super) async fn move_entry(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<MoveEntry>,
+) -> Response {
+    change(state, grant, id, headers, Change::Move(input.parent_id)).await
+}
+
+pub(super) async fn trash(
+    State(state): State<AuthState>,
+    Path((grant, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change(state, grant, id, headers, Change::Trash).await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GrantAccount {
     handle: String,
+    #[serde(default)]
+    permission: direct_grants::GrantPermission,
+    #[serde(default)]
+    allow_public_link_writes: bool,
 }
 
 pub(super) async fn grant(
@@ -193,9 +379,41 @@ pub(super) async fn grant(
     headers: HeaderMap,
     Json(input): Json<GrantAccount>,
 ) -> Response {
-    write(state, headers, move |tx, actor| {
-        let grant = direct_grants::grant(tx, actor, &root, &input.handle)?;
+    manage_write(state, headers, move |tx, actor| {
+        let settings = direct_grants::GrantSettings {
+            permission: input.permission,
+            allow_public_link_writes: input.allow_public_link_writes,
+        };
+        let grant = direct_grants::grant(tx, actor, &root, &input.handle, settings)?;
         Ok(Json(grant).into_response())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UpdateGrant {
+    permission: direct_grants::GrantPermission,
+    allow_public_link_writes: Option<bool>,
+    expected_version: i64,
+}
+
+pub(super) async fn set_permission(
+    State(state): State<AuthState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateGrant>,
+) -> Response {
+    manage_write(state, headers, move |tx, actor| {
+        Ok(Json(direct_grants::set_permission(
+            tx,
+            actor,
+            &id,
+            input.permission,
+            input.allow_public_link_writes,
+            input.expected_version,
+        )?)
+        .into_response())
     })
     .await
 }
@@ -205,7 +423,7 @@ pub(super) async fn revoke(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    write(state, headers, move |tx, actor| {
+    manage_write(state, headers, move |tx, actor| {
         if !direct_grants::revoke(tx, actor, &id).map_err(|_| NamespaceError::Sql)? {
             return Err(NamespaceError::NotFound);
         }
@@ -219,7 +437,7 @@ pub(super) async fn publish(
     Path(root): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    write(state, headers, move |tx, actor| {
+    manage_write(state, headers, move |tx, actor| {
         let id = library_publication::publish(tx, actor, &root)?;
         Ok(Json(json!({ "id": id })).into_response())
     })
@@ -231,7 +449,7 @@ pub(super) async fn withdraw(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    write(state, headers, move |tx, actor| {
+    manage_write(state, headers, move |tx, actor| {
         library_publication::withdraw(tx, actor, &id)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })

@@ -8,7 +8,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
-  import { DirectSharingApi, type DirectGrant } from './direct-grants';
+  import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
   import type { Folder } from './listing';
 
   let { client, folder, busy = $bindable(''), onclose }: {
@@ -18,13 +18,17 @@
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
   let selected = $state<string[]>([]);
+  let permission = $state<GrantPermission>('read');
+  let publicLinkWrites = $state(false);
   const outcomeMessages = {
     retry: 'Share failed. Try again.',
     unavailable: 'Share failed. Account or folder unavailable.',
     uncertain: 'Share unconfirmed',
     'not-observed': 'No direct access when checked. You can retry.',
   };
-  const outcomes = new SvelteMap<string, keyof typeof outcomeMessages>();
+  const outcomes = new SvelteMap<string, { kind: keyof typeof outcomeMessages; requested: GrantSettings }>();
+  const mismatches = new SvelteMap<string, GrantSettings>();
+  let pendingAccessChange: { id: string; requested: GrantSettings } | null = null;
   let pickerOpen = $state(false);
   let selectionAnnouncement = $state('');
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
@@ -103,21 +107,72 @@
     accountInput?.focus();
   }
 
+  function accessLabel(settings: GrantSettings): string {
+    if (settings.permission === 'read') return 'Read only';
+    return settings.allow_public_link_writes ? 'Write with public contributions' : 'Write with public contributions blocked';
+  }
+
+  function accessMatches(actual: DirectGrant, requested: GrantSettings): boolean {
+    return actual.permission === requested.permission
+      && actual.allow_public_link_writes === requested.allow_public_link_writes;
+  }
+
+  function settleAccount(account: string, requested: GrantSettings, saved: DirectGrant): boolean {
+    selected = selected.filter(item => item !== account);
+    outcomes.delete(account);
+    if (accessMatches(saved, requested)) {
+      mismatches.delete(saved.id);
+      return true;
+    }
+    mismatches.set(saved.id, requested);
+    return false;
+  }
+
+  function reconcileAccessChange(observed: DirectGrant, requested: GrantSettings): boolean {
+    if (accessMatches(observed, requested)) {
+      mismatches.delete(observed.id);
+      return true;
+    }
+    const earlier = mismatches.get(observed.id);
+    if (!earlier || accessMatches(observed, earlier)) mismatches.set(observed.id, requested);
+    return false;
+  }
+
+  function observeAccess(response: Awaited<ReturnType<DirectSharingApi['grants']>>): number {
+    grants = response.items;
+    publicationId = response.publication_id;
+    for (const [id, requested] of mismatches) {
+      const grant = grants.find(item => item.id === id);
+      if (!grant || accessMatches(grant, requested)) mismatches.delete(id);
+    }
+    if (pendingAccessChange) {
+      const { id, requested } = pendingAccessChange;
+      const observed = grants.find(grant => grant.id === id);
+      if (observed) reconcileAccessChange(observed, requested);
+      pendingAccessChange = null;
+    }
+    let confirmed = 0;
+    for (const account of selected) {
+      const observed = grants.find(grant => grant.handle === account);
+      const attempt = outcomes.get(account);
+      if (observed && attempt) {
+        if (settleAccount(account, attempt.requested, observed)) confirmed++;
+      } else if (observed) {
+        selected = selected.filter(item => item !== account);
+      } else if (attempt?.kind === 'uncertain') {
+        outcomes.set(account, { ...attempt, kind: 'not-observed' });
+      }
+    }
+    return confirmed;
+  }
+
   async function load(): Promise<void> {
     busy = 'load'; error = ''; notice = '';
     try {
       const response = await sharing.grants(folder.id, controller.signal);
       if (!controller.signal.aborted) {
-        grants = response.items;
-        publicationId = response.publication_id;
-        const observed = new Set(grants.map(grant => grant.handle));
-        const confirmed = selected.filter(account => outcomes.get(account) === 'uncertain' && observed.has(account));
-        selected = selected.filter(account => !observed.has(account));
-        for (const account of outcomes.keys()) {
-          if (observed.has(account)) outcomes.delete(account);
-          else if (outcomes.get(account) === 'uncertain') outcomes.set(account, 'not-observed');
-        }
-        if (confirmed.length) notice = `Direct access confirmed for ${confirmed.length} ${confirmed.length === 1 ? 'account' : 'accounts'}.`;
+        const confirmed = observeAccess(response);
+        if (confirmed) notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
       }
     } catch {
@@ -127,32 +182,39 @@
 
   async function add(): Promise<void> {
     if (busy || !loaded || !selected.length) return;
-    const targets = [...selected];
+    const initialPermission = folder.parent_id === null ? permission : 'read';
+    const initialAccess: GrantSettings = {
+      permission: initialPermission,
+      allow_public_link_writes: initialPermission === 'write' && publicLinkWrites,
+    };
+    const targets = selected.map(account => ({
+      account, requested: outcomes.get(account)?.requested ?? initialAccess,
+    }));
     const trigger = document.activeElement;
     busy = 'add'; error = ''; notice = '';
     pickerOpen = false;
     selectionAnnouncement = '';
     let shared = 0;
     try {
-      for (const target of targets) {
+      for (const { account, requested } of targets) {
         try {
-          const saved = await sharing.grant(folder.id, target, controller.signal);
+          const saved = await sharing.grant(folder.id, account, controller.signal, requested.permission === 'write' ? requested : undefined);
           if (controller.signal.aborted) return;
           grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-          selected = selected.filter(account => account !== target);
-          outcomes.delete(target);
-          shared++;
+          if (settleAccount(account, requested, saved)) shared++;
         } catch (failure) {
           if (controller.signal.aborted) return;
           if (failure instanceof HttpError && [401, 403, 404].includes(failure.status)) {
-            outcomes.set(target, failure.status === 404 ? 'unavailable' : 'retry');
+            outcomes.set(account, { kind: failure.status === 404 ? 'unavailable' : 'retry', requested });
           } else {
-            outcomes.set(target, 'uncertain');
+            outcomes.set(account, { kind: 'uncertain', requested });
           }
         }
       }
+      permission = 'read';
+      publicLinkWrites = false;
       if (shared) notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
-      if (targets.some(target => outcomes.get(target) === 'uncertain')) {
+      if (targets.some(({ account }) => outcomes.get(account)?.kind === 'uncertain')) {
         loaded = false;
         error = 'Could not confirm some shares. Refresh access before trying again.';
       }
@@ -161,6 +223,53 @@
     if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
       if (loaded) accountInput?.focus();
       else document.getElementById('direct-share-refresh')?.focus();
+    }
+  }
+
+  async function changeAccess(grant: DirectGrant, control: 'permission' | 'public'): Promise<void> {
+    if (busy || !loaded || folder.parent_id !== null) return;
+    const requested: GrantSettings = control === 'public'
+      ? { permission: 'write', allow_public_link_writes: !grant.allow_public_link_writes }
+      : { permission: grant.permission === 'write' ? 'read' : 'write', allow_public_link_writes: false };
+    const trigger = document.activeElement;
+    busy = `${control}-${grant.id}`; error = ''; notice = '';
+    const confirmation = control === 'permission'
+      ? `${grant.handle} now has ${requested.permission === 'write' ? 'write' : 'read-only'} access.`
+      : `Contributions to folders with public links ${requested.allow_public_link_writes ? 'allowed' : 'blocked'} for ${grant.handle}.`;
+
+    function report(observed: DirectGrant | undefined): void {
+      if (observed && reconcileAccessChange(observed, requested)) {
+        notice = confirmation;
+      } else if (observed) {
+        error = 'Access differs from your request. Review the current access.';
+      } else {
+        error = 'The grant is no longer available. Review the current access.';
+      }
+    }
+
+    try {
+      const saved = await sharing.setPermission(grant.id, requested, grant.permission_version, controller.signal);
+      if (controller.signal.aborted) return;
+      grants = grants.map(item => item.id === saved.id ? saved : item);
+      report(saved);
+    } catch {
+      if (controller.signal.aborted) return;
+      try {
+        const latest = await sharing.grants(folder.id, controller.signal);
+        if (controller.signal.aborted) return;
+        observeAccess(latest);
+        report(grants.find(item => item.id === grant.id));
+      } catch {
+        if (controller.signal.aborted) return;
+        pendingAccessChange = { id: grant.id, requested };
+        loaded = false; error = 'Could not confirm the change. Refresh access before trying again.';
+      }
+    } finally { busy = ''; }
+    await tick();
+    if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
+      const row = document.getElementById(`direct-share-permission-${grant.id}`);
+      if (!loaded) document.getElementById('direct-share-refresh')?.focus();
+      else if (!trigger?.isConnected) (row ?? accountInput)?.focus();
     }
   }
 
@@ -173,6 +282,7 @@
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
       grants = grants.filter(item => item.id !== grant.id);
+      mismatches.delete(grant.id);
       notice = `Revoked access for ${grant.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -180,8 +290,7 @@
         try {
           const response = await sharing.grants(folder.id, controller.signal);
           if (controller.signal.aborted) return;
-          grants = response.items;
-          publicationId = response.publication_id;
+          observeAccess(response);
           notice = grants.some(item => item.handle === grant.handle)
             ? `${grant.handle} still has direct access to this folder.`
             : `${grant.handle} has no direct access to this folder.`;
@@ -274,7 +383,11 @@
             Everyone signed in now or in the future can browse, search, preview PDFs and download individual files in this library, including files added later. WebDAV cannot upload files, create folders or move new content into this published library.
           {/if}
         {:else}
-          Accounts you add can browse, search and download files in this {folder.parent_id === null ? 'library' : 'folder'}. They cannot change anything.
+          {#if folder.parent_id === null}
+            Write access lets recipients add, replace, rename, move and send items to your Trash.
+          {:else}
+            Accounts you add can browse, search and download files in this folder.
+          {/if}
         {/if}
       </Dialog.Description>
     </Dialog.Header>
@@ -334,8 +447,9 @@
                 <span class="min-w-0 [overflow-wrap:anywhere]">
                   {account}
                   {#if outcome}
-                    <span class="block text-xs {outcome === 'not-observed' ? 'text-muted-foreground' : 'text-destructive'}" role="status">
-                      {outcomeMessages[outcome]}
+                    <span class="block text-xs {outcome.kind === 'not-observed' ? 'text-muted-foreground' : 'text-destructive'}" role="status">
+                      {outcomeMessages[outcome.kind]}
+                      {#if folder.parent_id === null}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
                     </span>
                   {/if}
                 </span>
@@ -347,17 +461,61 @@
             {/each}
           </ul>
         {/if}
-        <Button class="justify-self-start" disabled={!selected.length && busy !== 'add'}
-          aria-disabled={!!busy || !selected.length} aria-busy={busy === 'add'} onclick={add}>
-          {busy === 'add' ? 'Sharing…' : 'Share'}
-        </Button>
+        {#if folder.parent_id === null && (permission === 'write' || grants.some(item => item.permission === 'write'))}
+          <p id="direct-share-public-help" class="text-sm text-muted-foreground">Anyone with a public link to a folder can see files and folders this person adds or moves there, and files they replace there.</p>
+        {/if}
+        <div class="flex flex-wrap items-end gap-2">
+          {#if folder.parent_id === null}
+            <div class="grid gap-1">
+              <Label for="direct-share-permission">Permission</Label>
+              <select id="direct-share-permission" class="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" bind:value={permission}
+                onchange={(event) => { if (event.currentTarget.value === 'read') publicLinkWrites = false; }} disabled={!!busy}>
+                <option value="read">Read only</option>
+                <option value="write">Write</option>
+              </select>
+              {#if permission === 'write'}
+                <label class="flex min-h-9 items-center gap-2 text-sm">
+                  <input type="checkbox" bind:checked={publicLinkWrites} disabled={!!busy} aria-describedby="direct-share-public-help" />
+                  Allow contributions to folders with public links
+                </label>
+              {/if}
+            </div>
+          {/if}
+          <Button disabled={!selected.length && busy !== 'add'}
+            aria-disabled={!!busy || !selected.length} aria-busy={busy === 'add'} onclick={add}>
+            {busy === 'add' ? 'Sharing…' : 'Share'}
+          </Button>
+        </div>
       </div>
       {#if grants.length}
         <ul aria-label="Accounts with direct access" class="-mx-1.5 max-h-48 divide-y overflow-auto px-1.5">
           {#each grants as item (item.id)}
-            <li class="flex min-h-11 items-center justify-between gap-3 py-1">
-              <span class="min-w-0 [overflow-wrap:anywhere]">{item.handle}<span class="block text-xs text-muted-foreground">Read only</span></span>
-              <Button variant="destructive" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
+            {@const requested = mismatches.get(item.id)}
+            <li class="flex min-h-11 flex-wrap items-center justify-between gap-2 py-1">
+              <span class="min-w-0 [overflow-wrap:anywhere]">
+                {item.handle}
+                <span class="block text-xs text-muted-foreground">{accessLabel(item)}</span>
+                {#if requested}
+                  <span class="block text-xs" role="status">Existing access kept. Requested permission: {accessLabel(requested)}.</span>
+                {/if}
+              </span>
+              <div class="flex flex-wrap justify-end gap-1">
+                {#if folder.parent_id === null && item.permission_version}
+                  {@const action = busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
+                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`${action} for ${item.handle}`} id={`direct-share-permission-${item.id}`} onclick={() => changeAccess(item, 'permission')}>
+                    {action}
+                  </Button>
+                {/if}
+                {#if folder.parent_id === null && item.permission === 'write' && item.permission_version}
+                  {@const action = item.allow_public_link_writes ? 'Block contributions to folders with public links' : 'Allow contributions to folders with public links'}
+                  <Button variant="outline" size="sm" class="h-auto min-h-9 whitespace-normal" aria-disabled={!!busy}
+                    aria-busy={busy === `public-${item.id}`} aria-label={`${action} for ${item.handle}`}
+                    aria-describedby="direct-share-public-help" onclick={() => changeAccess(item, 'public')}>
+                    {busy === `public-${item.id}` ? 'Saving…' : action}
+                  </Button>
+                {/if}
+                <Button variant="destructive" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
+              </div>
             </li>
           {/each}
         </ul>
@@ -381,7 +539,10 @@
               {#each attempted as { account, outcome } (account)}
                 <li>
                   {account}
-                  <span class="block text-xs text-muted-foreground">{outcomeMessages[outcome]}</span>
+                  <span class="block text-xs text-muted-foreground">
+                    {outcomeMessages[outcome.kind]}
+                    {#if folder.parent_id === null}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
+                  </span>
                 </li>
               {/each}
             </ul>
@@ -400,7 +561,7 @@
       {/if}
       <Dialog.Footer>
         {#if !loaded && error}<Button id="direct-share-refresh" variant="outline" disabled={!!busy} onclick={async () => {
-          const reconciling = selected.some(account => outcomes.get(account) === 'uncertain');
+          const reconciling = selected.some(account => outcomes.get(account)?.kind === 'uncertain');
           await load();
           if (reconciling && loaded) {
             await tick();

@@ -3,6 +3,7 @@
 use crate::persistence::payload::{PayloadError, PayloadStore};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{Connection, OptionalExtension};
 use rustix::fs::{self, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,11 @@ use std::{
 };
 use tokio::sync::watch;
 use unicode_normalization::UnicodeNormalization;
+
+use super::{
+    direct_grants::{self, WriteBinding, WriteGrant, WriteTargets},
+    namespace::NamespaceError,
+};
 
 pub const UPLOAD_SCOPE: &str = "upload_create";
 pub const MAX_UPLOAD_LENGTH: u64 = 64 * 1024 * 1024 * 1024;
@@ -311,6 +317,34 @@ pub struct VerifiedUploadTicket {
     pub expires_at: i64,
     pub recovery_epoch: i64,
     pub admission: UploadAdmission,
+    pub(crate) binding: Option<TicketBinding>,
+}
+
+impl VerifiedUploadTicket {
+    pub(crate) fn storage_owner<'a>(&'a self, binding: Option<&'a WriteBinding>) -> &'a str {
+        binding.map_or(self.account_id.as_str(), |binding| binding.owner.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TicketBinding {
+    pub grant: WriteGrant,
+    namespace_digest: [u8; 32],
+}
+
+impl TicketBinding {
+    fn namespace_digest(binding: &WriteBinding) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"sylux:direct-upload-namespace:v2\0");
+        digest.update(binding.owner.as_bytes());
+        digest.update(binding.root.as_bytes());
+        digest.finalize().into()
+    }
+
+    pub(crate) fn matches(&self, binding: &WriteBinding) -> bool {
+        self.grant == binding.grant && self.namespace_digest == Self::namespace_digest(binding)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -324,6 +358,8 @@ struct TicketPayload {
     expires_at: i64,
     recovery_epoch: i64,
     admission: UploadAdmission,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<TicketBinding>,
 }
 
 pub fn issue_upload_ticket(
@@ -332,6 +368,17 @@ pub fn issue_upload_ticket(
     recovery_epoch: i64,
     admission: &UploadAdmission,
     now: i64,
+) -> Result<IssuedTicket, &'static str> {
+    issue_ticket(storage, account_id, recovery_epoch, admission, now, None)
+}
+
+pub(crate) fn issue_ticket(
+    storage: &UploadStorage,
+    account_id: &str,
+    recovery_epoch: i64,
+    admission: &UploadAdmission,
+    now: i64,
+    binding: Option<WriteBinding>,
 ) -> Result<IssuedTicket, &'static str> {
     validate_id(account_id)?;
     admission.validate()?;
@@ -342,8 +389,9 @@ pub fn issue_upload_ticket(
         .checked_add(TICKET_SECONDS)
         .ok_or("invalid_ticket_time")?;
     let mutation_id = random_id()?;
+    let version = if binding.is_some() { 2 } else { 1 };
     let payload = TicketPayload {
-        version: 1,
+        version,
         mutation_id: mutation_id.clone(),
         account_id: account_id.to_owned(),
         scope: UPLOAD_SCOPE.to_owned(),
@@ -351,11 +399,15 @@ pub fn issue_upload_ticket(
         expires_at,
         recovery_epoch,
         admission: admission.clone(),
+        binding: binding.map(|binding| TicketBinding {
+            namespace_digest: TicketBinding::namespace_digest(&binding),
+            grant: binding.grant,
+        }),
     };
     let encoded =
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).map_err(|_| "ticket_encoding_failed")?);
     let signature = sign(&storage.mutation_key, encoded.as_bytes())?;
-    let ticket = format!("v1.{encoded}.{}", URL_SAFE_NO_PAD.encode(signature));
+    let ticket = format!("v{version}.{encoded}.{}", URL_SAFE_NO_PAD.encode(signature));
     if ticket.len() > MAX_TICKET_LENGTH {
         return Err("ticket_too_large");
     }
@@ -376,7 +428,7 @@ pub fn verify_upload_ticket(
         return Err("invalid_mutation_ticket");
     }
     let mut parts = ticket.split('.');
-    let (Some("v1"), Some(encoded), Some(signature), None) =
+    let (Some(version @ ("v1" | "v2")), Some(encoded), Some(signature), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err("invalid_mutation_ticket");
@@ -397,7 +449,10 @@ pub fn verify_upload_ticket(
     }
     let payload: TicketPayload =
         serde_json::from_slice(&decoded).map_err(|_| "invalid_mutation_ticket")?;
-    if payload.version != 1
+    let expected_version = if version == "v1" { 1 } else { 2 };
+    if payload.version != expected_version
+        || payload.binding.is_some() != (expected_version == 2)
+        || (payload.binding.is_some() && payload.admission.text_revision().is_some())
         || payload.scope != UPLOAD_SCOPE
         || payload.account_id != account_id
         || payload.expires_at <= now
@@ -416,13 +471,19 @@ pub fn verify_upload_ticket(
         expires_at: payload.expires_at,
         recovery_epoch: payload.recovery_epoch,
         admission: payload.admission,
+        binding: payload.binding,
     })
 }
 
 pub fn admission_fingerprint(ticket: &VerifiedUploadTicket) -> [u8; 32] {
     let mut hasher = Sha256::new();
+    let domain = if ticket.binding.is_some() {
+        b"poc-upload-admission-v2"
+    } else {
+        b"poc-upload-admission-v1"
+    };
     for field in [
-        b"poc-upload-admission-v1".as_slice(),
+        domain.as_slice(),
         ticket.account_id.as_bytes(),
         ticket.mutation_id.as_bytes(),
         ticket.admission.parent_id.as_bytes(),
@@ -433,6 +494,16 @@ pub fn admission_fingerprint(ticket: &VerifiedUploadTicket) -> [u8; 32] {
     ] {
         hasher.update((field.len() as u64).to_be_bytes());
         hasher.update(field);
+    }
+    if let Some(binding) = &ticket.binding {
+        for field in [
+            binding.grant.id.as_bytes(),
+            &binding.grant.version.to_be_bytes(),
+            binding.namespace_digest.as_slice(),
+        ] {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field);
+        }
     }
     if let Some(replacement) = &ticket.admission.replacement {
         for field in [replacement.entry_id.as_bytes(), replacement.etag.as_bytes()] {
@@ -584,6 +655,113 @@ fn read_mutation_key(root: &Path) -> Result<[u8; 32], StorageOpenError> {
 /// sweeps skip it. It is not a valid staging name and never names a file.
 pub const CLEANED_PARTIAL: &str = "partial-cleaned";
 
+pub(crate) fn reject_upload(
+    tx: &rusqlite::Transaction<'_>,
+    mutation: &str,
+    actor: &str,
+) -> rusqlite::Result<()> {
+    use rusqlite::params;
+    tx.execute(
+        "UPDATE mutation SET state='rejected' WHERE mutation_id=?1 AND principal_account_id=?2
+           AND scope=?3 AND state IN ('admitted','publishing')",
+        params![mutation, actor, UPLOAD_SCOPE],
+    )?;
+    tx.execute(
+        "UPDATE upload_attempt SET writer_active=0,outcome='canceled'
+         WHERE mutation_id=?1 AND EXISTS (SELECT 1 FROM mutation m WHERE m.mutation_id=?1
+            AND m.principal_account_id=?2 AND m.scope=?3 AND m.state='rejected')",
+        params![mutation, actor, UPLOAD_SCOPE],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn direct_scope_active(
+    db: &Connection,
+    mutation: &str,
+    actor: &str,
+) -> rusqlite::Result<Option<bool>> {
+    use rusqlite::params;
+    let row = db
+        .query_row(
+            "SELECT b.grant_id,b.permission_version,b.owner_account_id,b.root_id,b.parent_id,
+                b.replacement_entry_id,m.ticket_epoch=i.recovery_epoch
+         FROM direct_upload_binding b JOIN mutation m USING (mutation_id)
+         JOIN installation i ON i.singleton=1
+         WHERE b.mutation_id=?1 AND m.principal_account_id=?2",
+            params![mutation, actor],
+            |row| {
+                Ok((
+                    WriteBinding {
+                        grant: WriteGrant {
+                            id: row.get(0)?,
+                            version: row.get(1)?,
+                        },
+                        owner: row.get(2)?,
+                        root: row.get(3)?,
+                    },
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, bool>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((expected, parent, replacement, same_epoch)) = row else {
+        return Ok(None);
+    };
+    if !same_epoch {
+        return Ok(Some(false));
+    }
+    let targets = match replacement.as_deref() {
+        Some(item) => WriteTargets::Move {
+            item,
+            destination: &parent,
+        },
+        None => WriteTargets::Parent(&parent),
+    };
+    match direct_grants::resolve_write(db, actor, &expected.grant, targets) {
+        Ok(actual) => Ok(Some(actual.binding == expected)),
+        Err(NamespaceError::NotFound) => Ok(Some(false)),
+        Err(_) => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+async fn reject_dormant_direct_uploads(
+    workers: &crate::persistence::sqlite::SqliteWorkers,
+    storage: Arc<UploadStorage>,
+    after: &mut String,
+) -> Result<(), &'static str> {
+    let cursor = after.clone();
+    *after = workers.transact(move |tx| {
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT m.mutation_id,m.principal_account_id
+                 FROM mutation m JOIN direct_upload_binding b USING (mutation_id)
+                 WHERE m.mutation_id>?1 AND m.scope='upload_create' AND m.state IN ('admitted','publishing')
+                   AND NOT EXISTS(SELECT 1 FROM upload_attempt a WHERE a.mutation_id=m.mutation_id AND a.writer_active=1)
+                   AND (m.state='admitted' OR EXISTS(
+                     SELECT 1 FROM upload_attempt a WHERE a.mutation_id=m.mutation_id AND a.outcome IS NULL
+                     AND a.completed_length=m.completed_length AND a.completed_sha256=m.completed_sha256))
+                 ORDER BY m.mutation_id LIMIT 32",
+            )?;
+            stmt.query_map([cursor], |row| Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+            )))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, actor) in &rows {
+            if storage.writer_registered(id) {
+                continue;
+            }
+            if direct_scope_active(tx, id, actor)? == Some(false) {
+                reject_upload(tx, id, actor)?;
+            }
+        }
+        Ok(rows.last().map(|row| row.0.clone()).unwrap_or_default())
+    }).await.map_err(|_| "direct_upload_cleanup_unavailable")?;
+    Ok(())
+}
+
 /// One bounded sweep; rejection commits before private bytes are unlinked.
 pub async fn cleanup_expired_partials(
     workers: &crate::persistence::sqlite::SqliteWorkers,
@@ -596,7 +774,9 @@ pub async fn cleanup_expired_partials(
     let rows = workers.transact(move |tx| {
         let rows = {
             let mut statement = tx.prepare(
-                "SELECT a.attempt_id,a.staging_path,a.mutation_id FROM upload_attempt a JOIN mutation m USING(mutation_id) WHERE a.attempt_id>?1 AND m.scope=?3 AND m.completed_length IS NULL AND m.completed_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM upload_attempt active WHERE active.mutation_id=m.mutation_id AND active.writer_active=1) AND a.staging_path<>?4 AND a.writer_active=0 AND a.completed_length IS NULL AND a.completed_sha256 IS NULL AND m.result_revision_id IS NULL AND m.state IN ('admitted','rejected') AND m.expires_at<=?2 ORDER BY a.attempt_id LIMIT 32"
+                "SELECT a.attempt_id,a.staging_path,a.mutation_id FROM upload_attempt a JOIN mutation m USING(mutation_id) WHERE a.attempt_id>?1 AND m.scope=?3 AND m.completed_length IS NULL AND m.completed_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM upload_attempt active WHERE active.mutation_id=m.mutation_id AND active.writer_active=1) AND a.staging_path<>?4 AND a.writer_active=0 AND a.completed_length IS NULL AND a.completed_sha256 IS NULL AND m.result_revision_id IS NULL AND m.state IN ('admitted','rejected')
+                 AND (m.expires_at<=?2 OR (m.state='rejected' AND EXISTS(SELECT 1 FROM direct_upload_binding b WHERE b.mutation_id=m.mutation_id)))
+                 ORDER BY a.attempt_id LIMIT 32"
             )?;
             statement.query_map(params![cursor,at,UPLOAD_SCOPE,CLEANED_PARTIAL], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -610,7 +790,10 @@ pub async fn cleanup_expired_partials(
     let (cleaned, failed) = tokio::task::spawn_blocking(move || {
         let mut cleaned = Vec::new();
         let mut failed = false;
-        for (id, name, _) in rows {
+        for (id, name, mutation) in rows {
+            if storage.writer_registered(&mutation) {
+                continue;
+            }
             if storage.payloads.remove_partial(&name).is_ok() {
                 cleaned.push((id, name));
             } else {
@@ -731,6 +914,7 @@ impl PartialCleanup {
         let task = tokio::spawn(async move {
             let mut cursor = String::new();
             let mut reclaim_cursor = String::new();
+            let mut direct_cursor = String::new();
             let mut interval = tokio::time::interval(period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -739,6 +923,12 @@ impl PartialCleanup {
                     _ = interval.tick() => {}
                 }
                 // A started pass is never dropped: its blocking unlinks must be joined.
+                if reject_dormant_direct_uploads(&workers, Arc::clone(&storage), &mut direct_cursor)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("direct upload cleanup failed; retrying next pass");
+                }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()

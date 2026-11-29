@@ -14,8 +14,9 @@ for (const scenario of [
     await page.setViewportSize({ width: scenario.width, height: 750 });
     await page.emulateMedia({ colorScheme: scenario.colorScheme });
 
-    const grant = { id: 'grant', handle: 'member' };
-    const unaffected = { id: 'unaffected', handle: 'colleague' };
+    const read = { permission: 'read', allow_public_link_writes: false, permission_version: 1 };
+    const grant = { ...read, id: 'grant', handle: 'member' };
+    const unaffected = { ...read, id: 'unaffected', handle: 'colleague' };
     let reads = 0;
     let deletes = 0;
     let refreshFails = scenario.observed === 'unknown';
@@ -171,8 +172,8 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
   test(`stages library recipients and retries only failed grants at ${width}px in ${scheme}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 750 });
     await page.emulateMedia({ colorScheme: scheme });
-    const access = [{ id: 'reader', handle: 'reader' }];
-    const writes: string[] = [];
+    const access = [{ id: 'reader', handle: 'reader', permission: 'read', permission_version: 1, allow_public_link_writes: false }];
+    const writes: { handle: string; permission: string; allow_public_link_writes: boolean }[] = [];
     const firstWrite = Promise.withResolvers<void>();
     let failRefresh = true;
     let firstMixedAttempt = true;
@@ -191,16 +192,15 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
         if (writes.length && failRefresh) return json({ code: 'unavailable' }, 503);
         return json({ items: access, publication_id: null });
       }
-      const handle = route.request().postDataJSON().handle;
-      expect(route.request().postDataJSON()).toEqual({ handle });
-      writes.push(handle);
+      const { handle, permission = 'read', allow_public_link_writes = false } = route.request().postDataJSON();
+      writes.push({ handle, permission, allow_public_link_writes });
       if (handle === 'alex') await firstWrite.promise;
       if (firstMixedAttempt && handle === 'casey') return json({ code: 'not_found' }, 404);
       if (firstMixedAttempt && handle === 'ellie') {
         firstMixedAttempt = false;
         return route.abort('connectionreset');
       }
-      const grant = { id: handle, handle };
+      const grant = { id: handle, handle, permission, permission_version: 1, allow_public_link_writes };
       access.push(grant);
       if (handle === 'drew') return route.abort('connectionreset');
       return json(grant);
@@ -213,6 +213,8 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     const input = dialog.getByRole('combobox', { name: 'Account name' });
     const staged = dialog.getByRole('list', { name: 'Selected accounts' });
     const share = dialog.getByRole('button', { name: 'Share', exact: true });
+    const permission = dialog.getByLabel('Permission');
+    const allowWrite = dialog.getByRole('button', { name: 'Allow write for reader' });
     const revoke = dialog.getByRole('button', { name: 'Revoke access for reader' });
     const option = (name: string) => dialog.getByRole('option', { name, exact: true });
     const pick = async (handle: string) => {
@@ -254,8 +256,19 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 
+    await expect(permission).toHaveValue('read');
+    await permission.selectOption('write');
+    const publicOption = dialog.getByRole('checkbox', { name: 'Allow contributions to folders with public links' });
+    await expect(publicOption).not.toBeChecked();
+    await expect(publicOption).toHaveAccessibleDescription(/Anyone with a public link/);
+    await permission.press('Tab');
+    await expect(publicOption).toBeFocused();
+    await publicOption.press('Space');
+
     // The destructive button uses the shared role and still shows keyboard focus.
     await share.press('Tab');
+    await expect(allowWrite).toBeFocused();
+    await page.keyboard.press('Tab');
     await expect(revoke).toBeFocused();
     await expect(revoke).toHaveText('Revoke');
     await expect(revoke).toHaveClass(/\btext-destructive\b/);
@@ -278,7 +291,7 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
       await page.keyboard.press('Enter');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeVisible();
-      await expect.poll(() => writes).toEqual(['alex']);
+      await expect.poll(() => writes).toEqual([{ handle: 'alex', permission: 'write', allow_public_link_writes: true }]);
     } finally {
       firstWrite.resolve();
     }
@@ -298,7 +311,7 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     await refresh.press('Enter');
     await expect(dialog.getByRole('alert')).toHaveText('Could not load access. Try again.');
     await expect(unresolved.getByRole('listitem')).toHaveCount(3);
-    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie']);
+    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie'].map(handle => ({ handle, permission: 'write', allow_public_link_writes: true })));
     failRefresh = false;
     await refresh.press('Enter');
     await expect(input).toBeFocused();
@@ -309,15 +322,21 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
       .toContainText('No direct access when checked. You can retry.');
     await expect(staged.getByRole('listitem').filter({ hasText: 'casey' }))
       .toContainText('Share failed. Account or folder unavailable.');
-    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie']);
+    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie'].map(handle => ({ handle, permission: 'write', allow_public_link_writes: true })));
     if (width === 390 && scheme === 'light') {
       await dialog.screenshot({ path: info.outputPath('retry-390-light.png'), animations: 'disabled' });
     }
+    await expect(permission).toHaveValue('read');
+    await expect(staged.getByText('Requested permission: Write with public contributions', { exact: true })).toHaveCount(2);
+    await pick('blair');
     await share.press('Enter');
-    await expect(dialog.getByText('Shared with 2 accounts.')).toBeVisible();
+    await expect(dialog.getByText('Shared with 3 accounts.')).toBeVisible();
     await expect(staged).toHaveCount(0);
-    await expect(dialog.getByRole('list', { name: 'Accounts with direct access' }).getByRole('listitem')).toHaveCount(5);
-    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie', 'casey', 'ellie']);
+    await expect(dialog.getByRole('list', { name: 'Accounts with direct access' }).getByRole('listitem')).toHaveCount(6);
+    expect(writes).toEqual([
+      ...['alex', 'casey', 'drew', 'ellie', 'casey', 'ellie'].map(handle => ({ handle, permission: 'write', allow_public_link_writes: true })),
+      { handle: 'blair', permission: 'read', allow_public_link_writes: false },
+    ]);
   });
 }
 
@@ -349,7 +368,7 @@ test.describe('touch recipient picker', () => {
 
     await input.fill('user');
     await expect(dialog.getByRole('status')).toHaveText('No new accounts in these results. Try a more specific search.');
-    await expect(dialog.getByRole('option')).toHaveCount(0);
+    await expect(dialog.getByRole('listbox', { name: 'Matching accounts' })).toHaveCount(0);
     await input.fill('nobody');
     await expect(dialog.getByRole('status')).toHaveText('No matching accounts.');
     await input.fill('user11');
@@ -377,3 +396,147 @@ test.describe('touch recipient picker', () => {
     await expect(staged.getByRole('listitem')).toHaveCount(10);
   });
 });
+
+test('shows different access after POST, readback and retry until the owner explicitly changes it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 750 });
+  const access = new Map<string, { id: string; handle: string; permission: string; permission_version: number; allow_public_link_writes: boolean }>();
+  const posts: { handle: string; permission: string; allow_public_link_writes: boolean }[] = [];
+  const changes: unknown[] = [];
+  await mockPrivateLibraries(page);
+  await page.route('**/entries/field-work/direct-grants*', route => {
+    const query = new URL(route.request().url()).searchParams.get('q');
+    const json = (value: unknown) => route.fulfill({ json: value });
+    if (query) return json({ items: [query] });
+    if (route.request().method() === 'GET') return json({ items: [...access.values()], publication_id: null });
+
+    const { handle, permission = 'read', allow_public_link_writes = false } = route.request().postDataJSON();
+    posts.push({ handle, permission, allow_public_link_writes });
+    if (handle === 'casey' && posts.filter(post => post.handle === handle).length === 1) {
+      return route.abort('connectionreset');
+    }
+    const existing = { id: handle, handle, permission: handle === 'casey' ? 'read' : 'write', permission_version: 3, allow_public_link_writes: false };
+    access.set(handle, existing);
+    if (handle === 'blair') return route.abort('connectionreset');
+    return json(existing);
+  });
+  await page.route('**/direct-grants/alex', route => {
+    expect(route.request().method()).toBe('PATCH');
+    const request = route.request().postDataJSON();
+    changes.push(request);
+    const prior = access.get('alex')!;
+    if (changes.length === 1) {
+      access.set('alex', { ...prior, permission_version: 4 });
+    } else {
+      access.set('alex', { ...prior, allow_public_link_writes: true, permission_version: 5 });
+    }
+    return route.abort('connectionreset');
+  });
+  await page.goto('/#libraries');
+  await signInLibraryOwner(page);
+  await page.getByRole('button', { name: 'Share Field work', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Share Field work' });
+  const input = dialog.getByRole('combobox', { name: 'Account name' });
+  const share = dialog.getByRole('button', { name: 'Share', exact: true });
+  const permission = dialog.getByLabel('Permission');
+  const row = (handle: string) => dialog.getByRole('list', { name: 'Accounts with direct access' })
+    .getByRole('listitem').filter({ hasText: handle });
+  for (const handle of ['alex', 'blair', 'casey']) {
+    await input.fill(handle);
+    await dialog.getByRole('option', { name: handle, exact: true }).click();
+  }
+  await permission.selectOption('write');
+  await dialog.getByRole('checkbox', { name: 'Allow contributions to folders with public links' }).check();
+  await share.press('Enter');
+  const refresh = dialog.getByRole('button', { name: 'Refresh access' });
+  await expect(refresh).toBeFocused();
+  await refresh.press('Enter');
+  await expect(input).toBeFocused();
+  for (const handle of ['alex', 'blair']) {
+    await expect(row(handle)).toContainText('Write with public contributions blocked');
+    await expect(row(handle).getByRole('status')).toHaveText('Existing access kept. Requested permission: Write with public contributions.');
+  }
+
+  await expect(permission).toHaveValue('read');
+  await expect(dialog.getByRole('list', { name: 'Selected accounts' })).toContainText('Requested permission: Write with public contributions');
+  await share.press('Enter');
+  await expect(row('casey').getByRole('status')).toHaveText('Existing access kept. Requested permission: Write with public contributions.');
+  await expect(dialog.getByText(/^Shared with \d|^Direct access confirmed/)).toHaveCount(0);
+  expect(posts).toEqual(['alex', 'blair', 'casey', 'casey'].map(handle => ({ handle, permission: 'write', allow_public_link_writes: true })));
+  expect(changes).toEqual([]);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+  const allow = row('alex').getByRole('button', { name: 'Allow contributions to folders with public links for alex' });
+  await allow.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('Access differs from your request. Review the current access.');
+  await expect(row('alex').getByRole('status')).toContainText('Requested permission: Write with public contributions');
+  await expect(allow).toBeFocused();
+  await allow.press('Enter');
+  await expect(row('alex').getByRole('status')).toHaveCount(0);
+  await expect(row('alex').getByRole('button', { name: 'Block contributions to folders with public links for alex' })).toBeFocused();
+  await expect(row('blair').getByRole('status')).toBeVisible();
+  await expect(dialog.getByText('Contributions to folders with public links allowed for alex.')).toBeVisible();
+  expect(changes).toEqual([3, 4].map(expected_version => ({ permission: 'write', allow_public_link_writes: true, expected_version })));
+});
+
+for (const scenario of [
+  { name: 'PATCH response', saved: true, lostResponse: false, failedReadback: false },
+  { name: 'immediate readback', saved: true, lostResponse: true, failedReadback: false },
+  { name: 'manual refresh', saved: true, lostResponse: true, failedReadback: true },
+  { name: 'unconfirmed readback', saved: false, lostResponse: true, failedReadback: false },
+  { name: 'unconfirmed manual refresh', saved: false, lostResponse: true, failedReadback: true },
+]) {
+  test(`reconciles a different explicit access choice after ${scenario.name}`, async ({ page }) => {
+    let grant = { id: 'alex', handle: 'alex', permission: 'write', allow_public_link_writes: false, permission_version: 3 };
+    let shared = false;
+    let failNextRead = false;
+    await mockPrivateLibraries(page);
+    await page.route('**/entries/field-work/direct-grants*', route => {
+      if (new URL(route.request().url()).searchParams.has('q')) return route.fulfill({ json: { items: ['alex'] } });
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({ handle: 'alex', permission: 'write', allow_public_link_writes: true });
+        shared = true;
+        return route.fulfill({ json: grant });
+      }
+      if (failNextRead) {
+        failNextRead = false;
+        return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+      }
+      return route.fulfill({ json: { items: shared ? [grant] : [], publication_id: null } });
+    });
+    await page.route('**/direct-grants/alex', route => {
+      expect(route.request().method()).toBe('PATCH');
+      expect(route.request().postDataJSON()).toEqual({ permission: 'read', allow_public_link_writes: false, expected_version: 3 });
+      if (scenario.saved) grant = { ...grant, permission: 'read', permission_version: 4 };
+      failNextRead = scenario.failedReadback;
+      return scenario.lostResponse ? route.abort('connectionreset') : route.fulfill({ json: grant });
+    });
+
+    await page.goto('/#libraries');
+    await signInLibraryOwner(page);
+    await page.getByRole('button', { name: 'Share Field work', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Share Field work' });
+    await dialog.getByRole('combobox', { name: 'Account name' }).fill('alex');
+    await dialog.getByRole('option', { name: 'alex', exact: true }).click();
+    await dialog.getByLabel('Permission').selectOption('write');
+    await dialog.getByRole('checkbox', { name: 'Allow contributions to folders with public links' }).check();
+    await dialog.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+
+    const row = dialog.getByRole('list', { name: 'Accounts with direct access' }).getByRole('listitem');
+    const priorNote = 'Existing access kept. Requested permission: Write with public contributions.';
+    await expect(row.getByRole('status')).toHaveText(priorNote);
+    await row.getByRole('button', { name: 'Make read-only for alex' }).press('Enter');
+    if (scenario.failedReadback) {
+      await expect(dialog.getByRole('alert')).toHaveText('Could not confirm the change. Refresh access before trying again.');
+      await dialog.getByRole('button', { name: 'Refresh access' }).press('Enter');
+    } else if (!scenario.saved) {
+      await expect(dialog.getByRole('alert')).toHaveText('Access differs from your request. Review the current access.');
+    }
+    if (scenario.saved) {
+      await expect(row.getByText('Read only', { exact: true })).toBeVisible();
+      await expect(row.getByRole('status')).toHaveCount(0);
+    } else {
+      await expect(row.getByText('Write with public contributions blocked', { exact: true })).toBeVisible();
+      await expect(row.getByRole('status')).toHaveText(priorNote);
+    }
+  });
+}

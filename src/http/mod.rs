@@ -167,7 +167,33 @@ pub fn router(state: AuthState) -> Router {
             get(entries::shared_listing_folder),
         )
         .route("/shared/search", get(entries::shared_search))
+        .route(
+            "/shared/grants/{grant}/search",
+            get(entries::selected_search),
+        )
         .route("/shared/entries/{id}", get(direct_grants::file))
+        .route(
+            "/shared/grants/{grant}/folders/{id}/path",
+            get(direct_grants::selected_path),
+        )
+        .route(
+            "/shared/grants/{grant}/folders/{id}/children",
+            get(entries::selected_listing_folder).post(direct_grants::create_folder),
+        )
+        .route(
+            "/shared/grants/{grant}/entries/{id}",
+            get(direct_grants::selected_file)
+                .patch(direct_grants::rename)
+                .delete(direct_grants::trash),
+        )
+        .route(
+            "/shared/grants/{grant}/entries/{id}/move",
+            post(direct_grants::move_entry),
+        )
+        .route(
+            "/shared/grants/{grant}/entries/{id}/content",
+            get(content::selected).head(content::selected),
+        )
         .route(
             "/shared/entries/{id}/content",
             get(content::shared_get).head(content::shared_head),
@@ -178,7 +204,7 @@ pub fn router(state: AuthState) -> Router {
         )
         .route(
             "/direct-grants/{id}",
-            axum::routing::delete(direct_grants::revoke),
+            axum::routing::patch(direct_grants::set_permission).delete(direct_grants::revoke),
         )
         .route("/folders/{folder_id}/path", get(entries::folder_path))
         .route(
