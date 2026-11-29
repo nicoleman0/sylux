@@ -18,7 +18,13 @@
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
   let selected = $state<string[]>([]);
-  const failed = new SvelteMap<string, 'retry' | 'unavailable' | 'uncertain'>();
+  const outcomeMessages = {
+    retry: 'Share failed. Try again.',
+    unavailable: 'Share failed. Account or folder unavailable.',
+    uncertain: 'Share unconfirmed',
+    'not-observed': 'No direct access when checked. You can retry.',
+  };
+  const outcomes = new SvelteMap<string, keyof typeof outcomeMessages>();
   let pickerOpen = $state(false);
   let selectionAnnouncement = $state('');
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
@@ -89,7 +95,7 @@
 
   async function removeAccount(account: string): Promise<void> {
     selected = selected.filter(item => item !== account);
-    failed.delete(account);
+    outcomes.delete(account);
     selectionAnnouncement = `Removed ${account}.`;
     await tick();
     accountInput?.focus();
@@ -103,11 +109,11 @@
         grants = response.items;
         publicationId = response.publication_id;
         const observed = new Set(grants.map(grant => grant.handle));
-        const confirmed = selected.filter(account => failed.get(account) === 'uncertain' && observed.has(account));
+        const confirmed = selected.filter(account => outcomes.get(account) === 'uncertain' && observed.has(account));
         selected = selected.filter(account => !observed.has(account));
-        for (const account of failed.keys()) {
-          if (observed.has(account)) failed.delete(account);
-          else if (failed.get(account) === 'uncertain') failed.set(account, 'retry');
+        for (const account of outcomes.keys()) {
+          if (observed.has(account)) outcomes.delete(account);
+          else if (outcomes.get(account) === 'uncertain') outcomes.set(account, 'not-observed');
         }
         if (confirmed.length) notice = `Direct access confirmed for ${confirmed.length} ${confirmed.length === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
@@ -132,19 +138,19 @@
           if (controller.signal.aborted) return;
           grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
           selected = selected.filter(account => account !== target);
-          failed.delete(target);
+          outcomes.delete(target);
           shared++;
         } catch (failure) {
           if (controller.signal.aborted) return;
           if (failure instanceof HttpError && [401, 403, 404].includes(failure.status)) {
-            failed.set(target, failure.status === 404 ? 'unavailable' : 'retry');
+            outcomes.set(target, failure.status === 404 ? 'unavailable' : 'retry');
           } else {
-            failed.set(target, 'uncertain');
+            outcomes.set(target, 'uncertain');
           }
         }
       }
       if (shared) notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
-      if (targets.some(target => failed.get(target) === 'uncertain')) {
+      if (targets.some(target => outcomes.get(target) === 'uncertain')) {
         loaded = false;
         error = 'Could not confirm some shares. Refresh access before trying again.';
       }
@@ -314,21 +320,25 @@
           <p class="text-sm text-destructive" role="status">Could not look up accounts.</p>
           <Button variant="outline" class="justify-self-start" onclick={() => { accountInput?.focus(); pickerOpen = true; lookupAttempt++; }}>Retry lookup</Button>
         {:else if lookup && !matches.length}
-          <p class="text-sm text-muted-foreground" role="status">No matching accounts.</p>
+          <p class="text-sm text-muted-foreground" role="status">
+            {lookup.items.length ? 'No new accounts in these results. Try a more specific search.' : 'No matching accounts.'}
+          </p>
         {/if}
         {#if selected.length}
           <ul aria-label="Selected accounts" class="flex flex-wrap gap-2">
             {#each selected as account (account)}
+              {@const outcome = outcomes.get(account)}
               <li class="flex min-w-0 max-w-full items-center gap-1 rounded-md bg-secondary pl-2.5 text-secondary-foreground">
                 <span class="min-w-0 [overflow-wrap:anywhere]">
                   {account}
-                  {#if failed.get(account)}
-                    <span class="block text-xs text-destructive" role="status">
-                      {failed.get(account) === 'unavailable' ? 'Share failed. Account or folder unavailable.' : 'Share failed. Try again.'}
+                  {#if outcome}
+                    <span class="block text-xs {outcome === 'not-observed' ? 'text-muted-foreground' : 'text-destructive'}" role="status">
+                      {outcomeMessages[outcome]}
                     </span>
                   {/if}
                 </span>
-                <Button variant="ghost" size="icon" aria-label={`Remove ${account}`} disabled={!!busy} onclick={() => removeAccount(account)}>
+                <Button variant="ghost" size="icon" class="pointer-coarse:min-w-[var(--control-height-touch)]"
+                  aria-label={`Remove ${account}`} disabled={!!busy} onclick={() => removeAccount(account)}>
                   <X aria-hidden="true" />
                 </Button>
               </li>
@@ -357,21 +367,38 @@
       {#if error}<p role="alert">{error}</p>{/if}
       {#if notice}<p role="status" class="[overflow-wrap:anywhere]">{notice}</p>{/if}
       {#if !loaded && selected.length}
-        <ul aria-label="Unresolved shares" class="grid gap-1 text-sm [overflow-wrap:anywhere]">
-          {#each selected as account (account)}
-            {@const outcome = failed.get(account)}
-            <li>
-              {account}
-              <span class="block text-xs text-muted-foreground">
-                {outcome === 'uncertain' ? 'Share unconfirmed' : outcome ? 'Share failed' : 'Selected'}
-              </span>
-            </li>
-          {/each}
-        </ul>
+        {@const attempted = selected.flatMap(account => {
+          const outcome = outcomes.get(account);
+          return outcome ? [{ account, outcome }] : [];
+        })}
+        {@const unsubmitted = selected.filter(account => !outcomes.has(account))}
+        {#if attempted.length}
+          <div class="grid gap-1">
+            <h2 id="unresolved-shares" class="font-medium">Unresolved shares</h2>
+            <ul aria-labelledby="unresolved-shares" class="grid gap-1 [overflow-wrap:anywhere]">
+              {#each attempted as { account, outcome } (account)}
+                <li>
+                  {account}
+                  <span class="block text-xs text-muted-foreground">{outcomeMessages[outcome]}</span>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+        {#if unsubmitted.length}
+          <div class="grid gap-1">
+            <h2 id="unsubmitted-share-accounts" class="font-medium">Unsubmitted selections</h2>
+            <ul aria-labelledby="unsubmitted-share-accounts" class="grid gap-1 [overflow-wrap:anywhere]">
+              {#each unsubmitted as account (account)}
+                <li>{account}</li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
       {/if}
       <Dialog.Footer>
         {#if !loaded && error}<Button id="direct-share-refresh" variant="outline" disabled={!!busy} onclick={async () => {
-          const reconciling = selected.some(account => failed.get(account) === 'uncertain');
+          const reconciling = selected.some(account => outcomes.get(account) === 'uncertain');
           await load();
           if (reconciling && loaded) {
             await tick();

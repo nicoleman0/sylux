@@ -20,7 +20,7 @@ for (const scenario of [
     let deletes = 0;
     let refreshFails = scenario.observed === 'unknown';
     await page.route('**/*', route => {
-      const { pathname } = new URL(route.request().url());
+      const { pathname, searchParams } = new URL(route.request().url());
       const json = (value: unknown, status = 200) => route.fulfill({ status, json: value });
       if (pathname === '/instance') return json({ name: 'Sylux' });
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
@@ -28,7 +28,9 @@ for (const scenario of [
       if (pathname === '/folders/children' || pathname === '/folders/root/children') {
         return json({ root, items: [folder], next_cursor: null, has_more: false });
       }
-      if (pathname === '/entries/project/direct-grants' && route.request().method() === 'GET') {
+      if (pathname === '/entries/project/direct-grants') {
+        expect(route.request().method()).toBe('GET');
+        if (searchParams.get('q') === 'new-reader') return json({ items: ['new-reader'] });
         reads++;
         if (deletes && refreshFails) return json({ code: 'unavailable' }, 503);
         const removed = deletes && scenario.observed === 'absent';
@@ -52,15 +54,23 @@ for (const scenario of [
 
     const dialog = page.getByRole('dialog', { name: 'Share Project' });
     const revoke = dialog.getByRole('button', { name: 'Revoke access for member' });
+    if (scenario.observed === 'unknown') {
+      await dialog.getByRole('combobox', { name: 'Account name' }).fill('new-reader');
+      await dialog.getByRole('option', { name: 'new-reader', exact: true }).click();
+    }
     await revoke.press('Enter');
     if (scenario.observed === 'unknown') {
       await expect(dialog.getByRole('alert')).toHaveText('Could not confirm revocation. Refresh access before trying again.');
       await expect(revoke).toHaveCount(0);
+      await expect(dialog.getByRole('heading', { name: 'Unsubmitted selections' })).toBeVisible();
+      await expect(dialog.getByRole('list', { name: 'Unsubmitted selections' })).toHaveText('new-reader');
+      await expect(dialog.getByRole('list', { name: 'Unresolved shares' })).toHaveCount(0);
       const refresh = dialog.getByRole('button', { name: 'Refresh access' });
       await expect(refresh).toBeFocused();
       refreshFails = false;
       await refresh.press('Enter');
       await expect(revoke).toBeEnabled();
+      await expect(dialog.getByRole('button', { name: 'Remove new-reader' })).toBeVisible();
       await expect(dialog.getByRole('alert')).toHaveCount(0);
     } else if (scenario.observed === 'absent') {
       await expect(dialog.getByRole('status')).toHaveText('member has no direct access to this folder.');
@@ -263,6 +273,8 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
 
     await expect(dialog.getByText('Shared with 1 account.')).toBeVisible();
     const unresolved = dialog.getByRole('list', { name: 'Unresolved shares' });
+    await expect(dialog.getByRole('heading', { name: 'Unresolved shares' })).toBeVisible();
+    await expect(dialog.getByRole('list', { name: 'Unsubmitted selections' })).toHaveCount(0);
     await expect(unresolved).toContainText('casey Share failed');
     await expect(unresolved).toContainText('drew Share unconfirmed');
     await expect(unresolved).toContainText('ellie Share unconfirmed');
@@ -281,7 +293,11 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     await expect(dialog.getByText('Direct access confirmed for 1 account.')).toBeVisible();
     await expect(staged.getByRole('listitem')).toHaveCount(2);
     await expect(staged).toContainText('casey');
-    await expect(staged).toContainText('ellie');
+    await expect(staged.getByRole('listitem').filter({ hasText: 'ellie' }))
+      .toContainText('No direct access when checked. You can retry.');
+    await expect(staged.getByRole('listitem').filter({ hasText: 'casey' }))
+      .toContainText('Share failed. Account or folder unavailable.');
+    expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie']);
     if (width === 390 && scheme === 'light') {
       await dialog.screenshot({ path: info.outputPath('retry-390-light.png'), animations: 'disabled' });
     }
@@ -292,3 +308,60 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     expect(writes).toEqual(['alex', 'casey', 'drew', 'ellie', 'casey', 'ellie']);
   });
 }
+
+test.describe('touch recipient picker', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 750 } });
+
+  test('finds an exact account beyond a fully staged page and keeps Remove touch-sized', async ({ page }, info) => {
+    const handles = Array.from({ length: 14 }, (_, index) => `user${String(index + 1).padStart(2, '0')}`);
+    await mockPrivateLibraries(page);
+    await page.route('**/entries/field-work/direct-grants*', route => {
+      expect(route.request().method()).toBe('GET');
+      const query = new URL(route.request().url()).searchParams.get('q');
+      if (!query) return route.fulfill({ json: { items: [], publication_id: null } });
+      const items = handles.filter(handle => handle.includes(query))
+        .sort((a, b) => Number(b === query) - Number(a === query) || a.localeCompare(b))
+        .slice(0, 10);
+      return route.fulfill({ json: { items } });
+    });
+    await page.goto('/#libraries');
+    await signInLibraryOwner(page);
+    await page.getByRole('button', { name: 'Share Field work', exact: true }).tap();
+    const dialog = page.getByRole('dialog', { name: 'Share Field work' });
+    const input = dialog.getByRole('combobox', { name: 'Account name' });
+    const staged = dialog.getByRole('list', { name: 'Selected accounts' });
+    for (const handle of handles.slice(0, 10)) {
+      await input.fill(handle);
+      await dialog.getByRole('option', { name: handle, exact: true }).tap();
+    }
+
+    await input.fill('user');
+    await expect(dialog.getByRole('status')).toHaveText('No new accounts in these results. Try a more specific search.');
+    await expect(dialog.getByRole('option')).toHaveCount(0);
+    await input.fill('nobody');
+    await expect(dialog.getByRole('status')).toHaveText('No matching accounts.');
+    await input.fill('user11');
+    await dialog.getByRole('option', { name: 'user11', exact: true }).tap();
+    await expect(staged.getByRole('listitem')).toHaveText(handles.slice(0, 11));
+
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    const sizes = await staged.getByRole('button', { name: /^Remove / }).evaluateAll(buttons =>
+      buttons.map(button => {
+        const { width, height } = button.getBoundingClientRect();
+        return { width, height };
+      }));
+    await info.attach('remove-touch-bounds', { body: JSON.stringify(sizes), contentType: 'application/json' });
+    expect(sizes).toHaveLength(11);
+    for (const { width, height } of sizes) {
+      expect(width).toBeGreaterThanOrEqual(44);
+      expect(height).toBeGreaterThanOrEqual(44);
+    }
+    const remove = staged.getByRole('button', { name: 'Remove user11', exact: true });
+    await input.press('Tab');
+    await expect(staged.getByRole('button', { name: 'Remove user01', exact: true })).toHaveCSS('outline-style', 'solid');
+    await dialog.screenshot({ path: info.outputPath('coarse-picker.png'), animations: 'disabled' });
+    await remove.tap();
+    await expect(input).toBeFocused();
+    await expect(staged.getByRole('listitem')).toHaveCount(10);
+  });
+});
