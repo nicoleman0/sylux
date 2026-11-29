@@ -819,32 +819,36 @@ test('logging out clears account form secrets before another sign-in', async ({ 
 test('late account list cannot replace the next session list', async ({ page }) => {
   await login(page);
   let release!: () => void;
-  let started!: () => void;
-  const waiting = new Promise<void>((resolve) => { started = resolve; });
+  let started!: (request: Request) => void;
+  const waiting = new Promise<Request>((resolve) => { started = resolve; });
   const gate = new Promise<void>((resolve) => { release = resolve; });
+  let settled!: () => void;
+  const oldRouteSettled = new Promise<void>(resolve => { settled = resolve; });
   let requests = 0;
   await page.route('**/accounts', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     requests++;
     if (requests === 1) {
-      started();
+      started(route.request());
       await gate;
-      return route.fulfill({ json: [{ account_id: 'old', handle: 'old-private-name', role: 'user', enabled: true }] });
+      await route.fulfill({ json: [{ account_id: 'old', handle: 'old-private-name', role: 'user', enabled: true }] });
+      return settled();
     }
     return route.fulfill({ json: [{ account_id: 'new', handle: 'new-account', role: 'user', enabled: true }] });
   });
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await waiting;
+  const oldRequest = await waiting;
+  const aborted = page.waitForEvent('requestfailed', request => request === oldRequest);
   await signOut(page);
+  await aborted;
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByText('new-account', { exact: true })).toBeVisible();
-  const oldResponse = page.waitForResponse((response) => response.url().endsWith('/accounts'));
   release();
-  await oldResponse;
+  await oldRouteSettled;
   await page.evaluate(() => new Promise(requestAnimationFrame));
   await expect(page.getByText('old-private-name')).toHaveCount(0);
   await expect(page.getByText('new-account', { exact: true })).toBeVisible();
@@ -1184,7 +1188,8 @@ for (const resource of ['accounts', 'trash'] as const) {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     await page.route(`**/${resource}${resource === 'trash' ? '?*' : ''}`, async (route) => { await gate; await route.fulfill({ status: 503 }); });
     await page.getByRole('button', { name: resource === 'accounts' ? 'Settings' : 'Trash', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: resource === 'accounts' ? 'Loading accounts' : 'Opening Trash' })).toBeVisible();
+    await expect(page.locator('#route-status')).toHaveText(resource === 'accounts' ? 'Opening Settings…' : 'Opening Trash…');
+    await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
     await expect(page.getByText(resource === 'accounts' ? 'No accounts to show.' : 'Trash is empty.', { exact: true })).toHaveCount(0);
     release();
     await expect(page.getByRole('alert')).toContainText(resource === 'accounts' ? 'Could not load accounts' : 'Could not load trash');

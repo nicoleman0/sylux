@@ -63,15 +63,15 @@ export class SessionApi {
   revokeOidc({ id, pending, generation }: OidcLink): Promise<void> {
     return this.client.request(`/auth/oidc/approvals/${id}/revoke`, { method: 'POST', body: { pending, generation } });
   }
-  accounts(): Promise<Account[]> { return this.client.request('/accounts'); }
+  accounts(signal?: AbortSignal): Promise<Account[]> { return this.client.request('/accounts', { signal }); }
   createAccount(handle: string, password: string): Promise<void> { return this.client.request('/accounts', { method: 'POST', body: { handle, password } }); }
   disableAccount(id: string): Promise<void> { return this.client.request(`/accounts/${id}/disable`, { method: 'POST' }); }
   enableAccount(id: string): Promise<void> { return this.client.request(`/accounts/${id}/enable`, { method: 'POST' }); }
   changeRole(id: string, role: Account['role']): Promise<void> { return this.client.request(`/accounts/${id}/role`, { method: 'POST', body: { role } }); }
   resetAccount(id: string, password: string): Promise<void> { return this.client.request(`/accounts/${id}/reset`, { method: 'POST', body: { password } }); }
   async usage(signal?: AbortSignal): Promise<Usage> { return validUsage(await this.client.request('/me/usage', { signal })); }
-  async accountsUsage(): Promise<AllUsage> {
-    const result = await this.client.request<AllUsage>('/accounts/usage');
+  async accountsUsage(signal?: AbortSignal): Promise<AllUsage> {
+    const result = await this.client.request<AllUsage>('/accounts/usage', { signal });
     const volume = result?.volume;
     if (!Array.isArray(result?.accounts) || (volume !== null && !(isBytes(volume?.available_bytes) && isBytes(volume?.total_bytes)))) throw new Error('Invalid usage response');
     return { volume, accounts: result.accounts.map((usage) => {

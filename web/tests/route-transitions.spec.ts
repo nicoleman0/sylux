@@ -6,12 +6,15 @@ const projects = { id: 'projects', name: 'Projects', kind: 'folder', parent_id: 
 const entry = (id: string, name: string, parent_id = 'root') => ({ id, name, parent_id, kind: 'file', etag: '"entry:1"', size: 4 });
 const list = (items: unknown[]) => ({ items, next_cursor: null, has_more: false });
 
-type Frame = { heading: string; content: boolean; pendingCopy: string[]; busy: boolean; ms: number };
+type Frame = {
+  heading: string; content: boolean; pendingCopy: string[]; busy: boolean; ms: number;
+  location: string; marker: string; text: string; geometry: number[]; inert: boolean;
+};
 declare global {
-  interface Window { routeFrames: Frame[]; }
+  interface Window { routeFrames: Frame[]; sampleBlankRoute: boolean; }
 }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, role = 'user') {
   let owner = 'owner';
   await page.route('**/*', async route => {
     const path = new URL(route.request().url()).pathname;
@@ -21,7 +24,10 @@ async function fixture(page: Page) {
       case '/auth/csrf': return route.fulfill({ json: { csrf_token: 'csrf' } });
       case '/auth/local':
         owner = route.request().postDataJSON().handle;
-        return route.fulfill({ json: { account_id: owner, handle: owner, role: 'user', csrf_token: 'csrf' } });
+        return route.fulfill({ json: { account_id: owner, handle: owner, role, csrf_token: 'csrf' } });
+      case '/accounts': return route.fulfill({ json: [{ account_id: owner, handle: owner, role, enabled: true }] });
+      case '/accounts/usage': return route.fulfill({ json: { accounts: [{ account_id: owner, files_bytes: 1536, trash_bytes: 4 }], volume: null } });
+      case '/share-links': return route.fulfill({ json: [] });
       case '/auth/logout': return route.fulfill({ json: {} });
       case '/libraries': return route.fulfill({ json: { items: [root] } });
       case '/folders/root/path': return route.fulfill({ json: { items: [root] } });
@@ -38,17 +44,31 @@ async function fixture(page: Page) {
     const sample = (ms: number) => {
       const main = document.getElementById('main-content');
       const heading = main?.querySelector('h1');
-      if (heading) {
-        const scope = heading.closest('.files-content, .trash-content, .account-content') ?? main!;
-        const content = scope.querySelector('.route-placeholder, .file-row, .trash-row, .account-details, form');
-        const pendingCopy = [...main!.querySelectorAll('[role=status], .usage-details dd, .list-summary')]
+      if (main && (heading || window.sampleBlankRoute)) {
+        const scope = heading?.closest<HTMLElement>('.files-content, .trash-content, .account-content, .settings-content, .libraries-content') ?? main;
+        const content = scope.querySelector('.route-placeholder, .file-row, .trash-row, .account-details, .account-row, [aria-label="Libraries"] li, form');
+        const pendingCopy = [...main.querySelectorAll('#route-status, [role=status], .usage-details dd, .list-summary, .volume-value')]
+          .filter(element => {
+            const box = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return box.width > 1 && box.height > 1 && style.visibility === 'visible' && style.opacity !== '0';
+          })
           .map(element => element.textContent?.trim() ?? '')
           .filter(copy => /Loading|Opening|Searching|Refreshing/.test(copy));
+        const bounds = (element: Element | null | undefined) => {
+          const rect = element?.getBoundingClientRect();
+          return rect ? [rect.x, rect.y, rect.width, rect.height] : [];
+        };
         window.routeFrames.push({
-          heading: heading.textContent?.trim() ?? '',
+          heading: heading?.textContent?.trim() ?? '',
           content: !!content?.getBoundingClientRect().height,
           pendingCopy,
           busy: scope.getAttribute('aria-busy') === 'true' || !!scope.querySelector('[aria-busy=true]'),
+          inert: scope.hasAttribute('inert'),
+          location: document.querySelector('.workspace-location .truncate')?.textContent?.trim() ?? '',
+          marker: content?.textContent?.trim() ?? '',
+          text: scope.innerText,
+          geometry: [...bounds(scope), ...bounds(heading), ...bounds(content)],
           ms,
         });
       }
@@ -158,20 +178,29 @@ test('slow route retains an inert view, reports pending once, and retries the fa
   const deferred = await hold(page, '**/trash?*');
   await sidebar(page, 'Trash');
   const request = await deferred();
-  const status = page.getByRole('status').filter({ hasText: 'Opening Trash' });
-  await expect(status).toBeVisible();
+  const status = page.locator('#route-status');
+  await expect(status).toHaveText('Opening Trash…');
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(status).toHaveAttribute('aria-atomic', 'true');
+  await expect(status).toHaveCSS('position', 'absolute');
+  await expect(status).toHaveCSS('height', '1px');
   await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
   await expect(page.locator('.files-content')).toContainText('owner-notes.txt');
   const trigger = page.getByRole('button', { name: 'Trash', exact: true });
   await expect(trigger).toHaveAttribute('aria-busy', 'true');
-  await page.getByRole('button', { name: 'Open Projects', exact: true }).evaluate(element => (element as HTMLElement).focus());
+  await page.locator('button[aria-label="Open Projects"]').evaluate(element => (element as HTMLElement).focus());
   await expect(trigger).toBeFocused();
+  const repeated: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/trash') repeated.push(request.url());
+  });
   await page.keyboard.press('Enter');
-  await expect(status).toBeVisible();
+  await expect(status).toHaveText('Opening Trash…');
   await page.screenshot({ path: info.outputPath('slow-trash.png') });
+  expect(repeated).toEqual([]);
   await request.fulfill({ status: 503 });
   await expect(page.getByRole('alert')).toHaveText('Could not load trash. Try again.');
-  await expect(status).toHaveCount(0);
+  await expect(status).toBeEmpty();
   const retry = page.getByRole('button', { name: 'Try again', exact: true });
   await expect(retry).toBeFocused();
   await page.keyboard.press('Enter');
@@ -255,7 +284,9 @@ test('toolbar Refresh recovers a failed folder route and restores listing contro
   await expect(page.locator('.files-content .list-summary')).toHaveCount(0);
   await refresh.click();
   const request = await retry();
-  await expect(page.getByText('Opening files…', { exact: true })).toBeVisible();
+  await expect(page.locator('#route-status')).toHaveText('Opening files…');
+  await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
+  await expect(page.locator('.files-content [role=alert]')).toContainText('Could not load this folder.');
   await expect(refresh).toBeDisabled();
   await expect(sort).toHaveCount(0);
   await expect(page.locator('.files-content .list-summary')).toHaveCount(0);
@@ -300,4 +331,101 @@ test('failed toolbar Refresh keeps route feedback actionable for Try again', asy
   await expect(folderSortHeader(page, 'Name').getByRole('button')).toBeEnabled();
   await page.goBack();
   await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+});
+
+const warmRoutes = [
+  { heading: 'Settings', path: '/accounts/usage', json: { accounts: [{ account_id: 'owner', files_bytes: 1536, trash_bytes: 4 }], volume: null }, marker: 'owner' },
+  { heading: 'Trash', path: '/trash', json: list([{ ...entry('deleted', 'deleted.txt'), library_name: 'Files', original_path: [] }]), marker: 'deleted.txt' },
+  { heading: 'Libraries', path: '/libraries', json: { items: [root] }, marker: 'Files' },
+  { heading: 'Files', path: '/folders/root/children', json: list([entry('notes', 'owner-notes.txt'), projects]), marker: 'owner-notes.txt' },
+];
+
+for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const) {
+  test(`warm route frames stay steady at ${width}px in ${theme}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    await fixture(page, 'administrator');
+    const publicLinksUnavailable = width === 1280 && theme === 'dark';
+    if (publicLinksUnavailable) await page.route('**/share-links', route => route.fulfill({ status: 503 }));
+    await page.goto('/#files/root'); await login(page);
+    await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+    if (publicLinksUnavailable) await expect(page.getByText(/^Could not check public links/)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    let source = 'Files';
+    for (const delay of [215, 500]) for (const { heading, path, json, marker } of warmRoutes) {
+      await page.route(url => url.pathname === path, async route => {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        await route.fulfill({ json });
+      }, { times: 1 });
+      await page.evaluate(() => {
+        window.routeFrames = [];
+        window.sampleBlankRoute = true;
+      });
+      await sidebar(page, heading, width === 390);
+      await expect(page.getByRole('heading', { name: heading, exact: true, level: 1 })).toBeFocused();
+      const frames = await page.evaluate(() => new Promise<Frame[]>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.routeFrames)));
+      }));
+      await info.attach(`${delay}ms-${source}-to-${heading}`, { body: JSON.stringify(frames), contentType: 'application/json' });
+      const firstDestination = frames.findIndex(frame => frame.heading === heading);
+      expect(firstDestination).toBeGreaterThan(0);
+      const old = frames.slice(0, firstDestination);
+      const pending = old.filter(frame => frame.inert);
+      expect(pending.length).toBeGreaterThan(1);
+      expect(frames[firstDestination].ms - pending[0].ms).toBeGreaterThan(delay - 36);
+      for (const frame of old) {
+        expect(frame.heading).toBe(source);
+        expect(frame.location).toBe(source);
+        expect(frame.text).toBe(old[0].text);
+        expect(frame.geometry).toEqual(old[0].geometry);
+      }
+      for (const frame of frames.slice(firstDestination)) {
+        expect(frame.heading).toBe(heading);
+        expect(frame.location).toBe(heading);
+        expect(frame.marker).toContain(marker);
+        expect(frame.busy || frame.inert).toBe(false);
+      }
+      expect(frames.filter(frame => !frame.content || frame.pendingCopy.length)).toEqual([]);
+      if (delay === 500) await page.screenshot({ path: info.outputPath(`${heading}.png`) });
+      source = heading;
+    }
+  });
+}
+
+test('Settings waits for the instance and shows its Reload action after a failed request', async ({ page }) => {
+  await fixture(page, 'administrator'); await page.goto('/#files/root'); await login(page);
+  await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+  await sidebar(page, 'Settings');
+  await page.getByRole('button', { name: 'Instance', exact: true }).click();
+  await expect(page.getByLabel('Instance name', { exact: true })).toHaveValue('Sylux');
+  await sidebar(page, 'Files');
+  await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+  const pending = await hold(page, '**/instance');
+  await sidebar(page, 'Settings');
+  const request = await pending();
+  await expect(page.locator('#route-status')).toHaveText('Opening Settings…');
+  await expect(page.locator('.files-content')).toContainText('owner-notes.txt');
+  await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
+  await request.fulfill({ status: 503 });
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
+  await expect(page.getByRole('alert')).toHaveText('Could not load the instance name. Try again.');
+  await page.getByRole('button', { name: 'Reload instance name' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByLabel('Instance name', { exact: true })).toHaveValue('Sylux');
+});
+
+test('superseding Settings aborts the route read and keeps the newer destination', async ({ page }) => {
+  await fixture(page, 'administrator'); await page.goto('/#files/root'); await login(page);
+  await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+  const pending = await hold(page, '**/accounts/usage');
+  await sidebar(page, 'Settings');
+  const route = await pending();
+  const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/accounts/usage');
+  await sidebar(page, 'Trash');
+  await canceled;
+  await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
+  await route.fulfill({ json: { accounts: [], volume: null } });
+  await expect(page.getByText('deleted.txt', { exact: true })).toBeVisible();
+  await expect(page.locator('#route-status')).toBeEmpty();
 });

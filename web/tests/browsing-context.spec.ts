@@ -501,31 +501,29 @@ test('search entered while the initial listing loads keeps its query and focus',
   await expect(page.getByRole('region', { name: 'Search results', exact: true })).toBeVisible();
 });
 
-test('clearing search after interrupting a folder load fetches that folder instead of showing prior rows', async ({ page }) => {
+test('search waits for the incoming folder and clears back to its listing', async ({ page }) => {
   await backend(page); await page.goto('/#files/root'); await signIn(page);
   let release!: () => void;
   let requested!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const pending = new Promise<void>(resolve => { requested = resolve; });
-  let reads = 0;
   await page.route('**/folders/projects/children*', async route => {
-    reads++;
-    const first = reads === 1;
-    if (first) { requested(); await gate; }
-    await route.fulfill({ json: { items: [{ ...file(0), id: first ? 'obsolete' : 'nested', name: first ? 'Obsolete.txt' : 'Nested.txt' }], next_cursor: null, has_more: false } });
+    requested(); await gate;
+    await route.fulfill({ json: { items: [{ ...file(0), id: 'nested', name: 'Nested.txt' }], next_cursor: null, has_more: false } });
   });
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await pending;
+  await expect(page.locator('#route-status')).toHaveText('Opening files…');
   const search = page.getByLabel('Search files and folders');
-  const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/folders/projects/children');
+  await expect(search).toBeDisabled();
+  await expect(page.locator('.files-content h1')).toHaveText('Files');
+  await expect(page.locator('.files-content')).toContainText('Match 0.txt');
+  release();
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeFocused();
   await search.fill('Match');
   await expect(page.getByRole('region', { name: 'Search results', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Preview Nested.txt', exact: true })).toBeVisible();
-  await canceled; release();
-  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Preview Nested.txt', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Preview Obsolete.txt', exact: true })).toHaveCount(0);
 });
 
 for (const action of ['Home', 'Files sidebar']) {
@@ -552,8 +550,11 @@ for (const action of ['Home', 'Files sidebar']) {
     if (action === 'Home') await page.getByRole('link', { name: 'Sylux', exact: true }).click();
     else await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
     await rootPending;
-    if (action === 'Home') await expect(page.getByRole('status')).toHaveText('Opening Libraries…');
-    else await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+    await expect(page.locator('#route-status')).toHaveText(action === 'Home' ? 'Opening Libraries…' : 'Opening files…');
+    const retained = page.locator('.files-content');
+    await expect(retained).toHaveAttribute('inert', '');
+    await expect(retained.locator('h1')).toHaveText('Projects');
+    await expect(retained).toContainText('Match 0.txt');
     const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === destination);
     await page.goBack(); await pathPending;
     await canceled; releaseRoot();
