@@ -1,5 +1,6 @@
 <script lang="ts">
   import FolderIcon from '@lucide/svelte/icons/folder';
+  import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -8,14 +9,16 @@
   import { HttpError } from '$lib/api';
   import type { Folder } from '$lib/listing';
 
-  let { items, publicFolderIds, pending, retaining, error, onopen, onretry, oncreate, onrename, onshare, onpubliclink }: {
+  let { items, publicFolderIds, pending, retaining, retrying, error, onopen, onretry, onreload, oncreate, onrename, onshare, onpubliclink }: {
     items: Folder[];
     publicFolderIds: ReadonlySet<string>;
     pending: boolean;
     retaining: boolean;
+    retrying: boolean;
     error: string;
     onopen: (folder: Folder) => void;
     onretry: () => void;
+    onreload: () => void;
     oncreate: (name: string) => Promise<Folder>;
     onrename: (folder: Folder, name: string) => Promise<Folder>;
     onshare: (folder: Folder, trigger: HTMLElement) => void;
@@ -76,7 +79,7 @@
   }
 </script>
 
-<div class="flex flex-wrap items-center justify-between gap-3">
+<div class="flex flex-wrap items-center justify-between gap-3" inert={retrying}>
   <h1 id="libraries-title" tabindex="-1">Libraries</h1>
   <Button disabled={pending || !!error} onclick={(event) => openEditor(event.currentTarget)}>
     <PlusIcon />New library
@@ -84,7 +87,10 @@
 </div>
 {#if error}
   <p role="alert">{error}</p>
-  <Button variant="outline" class="justify-self-start" onclick={onretry}>Try again</Button>
+  <Button variant="outline" class="justify-self-start aria-disabled:opacity-50" aria-busy={retrying}
+    aria-disabled={retrying || undefined} onclick={() => { if (!pending) onretry(); }}>
+    {#if retrying}<LoaderCircleIcon class="motion-safe:animate-spin" aria-hidden="true" />{/if}Try again
+  </Button>
 {:else}
   {#if notice}<p role="status" class="text-sm break-words">{notice}</p>{/if}
   {#if items.length}
@@ -117,7 +123,7 @@
     onCloseAutoFocus={(event) => {
       event.preventDefault();
       if (trigger?.isConnected) trigger.focus();
-      if (mustReload && trigger?.isConnected) onretry();
+      if (mustReload && trigger?.isConnected) onreload();
     }}>
     <Dialog.Header><Dialog.Title>{target ? 'Rename library' : 'New library'}</Dialog.Title></Dialog.Header>
     <form class="grid gap-4" onsubmit={save}>

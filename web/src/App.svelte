@@ -113,8 +113,9 @@
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('scroll', scheduleScrollSave, { passive: true });
     window.addEventListener('pagehide', saveNavigation);
-    window.addEventListener('popstate', restoreNavigation);
-    return () => { clearRouteFeedback(); preference.removeEventListener('change', onChange); window.removeEventListener('popstate', restoreNavigation); window.removeEventListener('scroll', scheduleScrollSave); if (scrollSaveTimer) clearTimeout(scrollSaveTimer); window.removeEventListener('pagehide', saveNavigation); window.removeEventListener('pageshow', onPageShow); window.history.scrollRestoration = previousScrollRestoration; };
+    const onPopState = () => void restoreNavigation();
+    window.addEventListener('popstate', onPopState);
+    return () => { clearRouteFeedback(); preference.removeEventListener('change', onChange); window.removeEventListener('popstate', onPopState); window.removeEventListener('scroll', scheduleScrollSave); if (scrollSaveTimer) clearTimeout(scrollSaveTimer); window.removeEventListener('pagehide', saveNavigation); window.removeEventListener('pageshow', onPageShow); window.history.scrollRestoration = previousScrollRestoration; };
   });
   let user = $state<User | null>(null);
   let textEdit = $state<{ ownerId: string; state: TextEditState } | null>(null);
@@ -249,6 +250,9 @@
   let routeFocus: ReturnType<typeof watchFocus> | null = null;
   let routeController: AbortController | null = null;
   let retainingRoute = $state(false);
+  // A failed view exposes only its Retry while the same route is being read again.
+  let retryingRoute = $state(false);
+  const routeDisablesControls = $derived(restorationPending && !retainingRoute);
   let initialSearchReady = $state(false);
   const routeName = $derived(pendingRoute ? parseLocation(pendingRoute).destination : null);
 
@@ -259,6 +263,7 @@
     routeFocus?.stop(); routeFocus = null;
     pendingRoute = null;
     retainingRoute = false;
+    retryingRoute = false;
     initialSearchReady = false;
     announcePendingRoute = false;
   }
@@ -291,8 +296,8 @@
     void navigate(sharedView ?? 'shared', undefined, { folder, file, grant });
   }
 
-  async function restoreNavigation(): Promise<void> {
-    if (!user) return;
+  async function restoreNavigation(retry = false): Promise<void> {
+    if (!user || (retry && restorationPending)) return;
     if (bulkBusy || accountBusy || instanceBusy || shareBusy || directShareBusy || (deferredShareOperation && (share || directShare))) {
       historyReady = false; deferredNavigation = true;
       deferredAccountOperation = accountBusy; deferredInstanceOperation = instanceBusy; deferredShareOperation = deferredShareOperation || shareBusy || !!directShareBusy;
@@ -301,14 +306,14 @@
     const state = window.history.state?.sylux;
     const location = state?.owner && state.owner !== user.id ? parseLocation('#libraries') : parseLocation(window.location.hash);
     const context = savedContext(state, user.id, location);
-    await presentRoute(location, context);
+    await presentRoute(location, context, undefined, retry);
   }
 
   function staleCursor(error: unknown): boolean {
     return error instanceof HttpError && (error.status === 409 || (error.status === 400 && error.code === 'invalid_cursor'));
   }
 
-  async function presentRoute(location: Location, context: BrowsingContext | null, path?: Folder[]): Promise<boolean> {
+  async function presentRoute(location: Location, context: BrowsingContext | null, path?: Folder[], retry = false): Promise<boolean> {
     if (!user) return false;
     const generation = sessionGeneration;
     const request = ++navigationRequest;
@@ -329,6 +334,7 @@
     const controller = routeController = new AbortController();
     pendingRoute = locationHash(location);
     retainingRoute = !useShell;
+    retryingRoute = retry;
     routeAnnouncementTimer = setTimeout(() => {
       if (!isCurrent()) return;
       announcePendingRoute = true;
@@ -502,7 +508,8 @@
           const restoreScroll = !pendingMove && (!active?.closest('.account-content, .files-content, .libraries-content, .trash-content, .settings-content') || watched.mayFocus());
           if (restoreScroll) window.scrollTo(0, scroll);
           const heading = document.getElementById(accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : librariesView ? 'libraries-title' : sharedView ? 'shared-title' : 'folder-title');
-          if ((pendingMove && active === heading) || watched.mayFocus() || active === document.body || leavingSheet) {
+          if (!(retry && active === trigger) &&
+              ((pendingMove && active === heading) || watched.mayFocus() || active === document.body || leavingSheet)) {
             const retry = document.getElementById(restorationFailed && !restorationUnavailable ? 'folder-page-retry' : destination === 'trash' && trashError ? 'trash-page-retry' : '');
             const items = pendingMove && active === heading ? listItems() : [];
             const moved = pendingMove ? items[moveIndex(-1, items.length, pendingMove)] : null;
@@ -733,7 +740,7 @@
   let folderSortAttempt = $state<{ request: number; sort: FolderSort; failed: boolean } | null>(null);
   const currentSortAttempt = $derived(folderSortAttempt?.request === listingRequest ? folderSortAttempt : null);
   const pendingFolderSort = $derived(currentSortAttempt?.failed ? undefined : currentSortAttempt?.sort);
-  const folderSortBlocked = $derived(loading || bulkBusy || bulkNeedsRefresh || restorationPending || restorationFailed);
+  const folderSortBlocked = $derived(loading || bulkBusy || bulkNeedsRefresh || restorationFailed);
   let searchSort = $state<ResultSort>('name_asc');
   let trashSort = $state<ResultSort>('name_asc');
   let accountSort = $state<AccountSort>('name_asc');
@@ -750,7 +757,7 @@
 
 
   async function setResultSort(surface: 'search' | 'trash', sort: ResultSort): Promise<void> {
-    if (resultSortBlocked) return;
+    if (restorationPending || resultSortBlocked) return;
     clearCompletedFeedback(); clearSelection();
     if (surface === 'search') { searchSort = sort; searchPageCursors = [null]; searchPageIndex = 0; searchNextCursor = null; searchHasMore = false; await runSearch(); }
     else { trashSort = sort; deletedItems = []; trashPageCursors = [null]; trashPageIndex = 0; trashNextCursor = null; trashHasMore = false; await loadTrash(); }
@@ -809,7 +816,7 @@
   const activeLibrary = $derived(filesView && !restorationFailed ? folderPath[0] : undefined);
   let trashError = $state('');
   let trashBusy = $state(false);
-  const resultSortBlocked = $derived(bulkBusy || bulkNeedsRefresh || restorationPending || trashBusy);
+  const resultSortBlocked = $derived(bulkBusy || bulkNeedsRefresh || trashBusy);
 
   let removalSelection = $state<string[]>([]);
   let removalPreview = $state<(RemovalPreview & { all: boolean }) | null>(null);
@@ -1057,6 +1064,7 @@
   let folderRetryBusy = $state(false);
   let folderRetryRequest = $state(0);
   const currentFolderRetryBusy = $derived(folderRetryBusy && folderRetryRequest === listingRequest);
+  const folderRetryActive = $derived(retryingRoute || currentFolderRetryBusy);
   let workspaceRefreshRequest = 0;
   async function refreshWorkspace(): Promise<void> {
     if (restorationPending) return;
@@ -1089,13 +1097,14 @@
     }
   }
 
-  async function retryFolder(): Promise<void> {
-    if (restorationFailed) { await restoreNavigation(); return; }
+  async function retryFolder(fromAlert = false): Promise<void> {
+    if (restorationPending) return;
+    if (restorationFailed) { await restoreNavigation(fromAlert); return; }
     if ((folderRetryBusy && folderRetryRequest === listingRequest) || loading) return;
     const generation = sessionGeneration;
     const request = listingRequest + 1;
     folderRetryBusy = true; folderRetryRequest = request;
-    try { await refresh(); }
+    try { await refresh(true); }
     finally { if (generation === sessionGeneration && request === folderRetryRequest) folderRetryBusy = false; }
   }
 
@@ -1137,7 +1146,9 @@
   }
   let unresolvedUploadResult: number | null = null;
   let replacementDecision: ((prompt: ReplacementPrompt | null) => void) | null = null;
-  const fileMutationBusy = $derived(restorationPending || restorationFailed || (workspaceRefreshing && loading) || bulkBusy || bulkNeedsRefresh || moveNeedsRefresh || !!dropPending || moveBusy || renameBusy || trashBusy || !!namespaceUnknown || folderBusy || transferBusy || uploadBatchBusy);
+  const fileControlsDisabled = $derived(restorationFailed || (workspaceRefreshing && loading) || bulkBusy || bulkNeedsRefresh || moveNeedsRefresh || !!dropPending || moveBusy || renameBusy || trashBusy || !!namespaceUnknown || folderBusy || transferBusy || uploadBatchBusy);
+  const fileMutationBusy = $derived(restorationPending || currentFolderRetryBusy || fileControlsDisabled);
+  const fileMutationDisabled = $derived(routeDisablesControls || fileControlsDisabled);
 
   function restoreFocus(trigger: HTMLElement | null, fallback = 'folder-title'): void {
     if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
@@ -1164,7 +1175,7 @@
     for (const folder of items) knownParents.set(folder.id, null);
   }
 
-  async function refresh(): Promise<boolean> {
+  async function refresh(keepError = false): Promise<boolean> {
     if (!user) return false;
     if (restorationFailed) return false;
     if (searchQuery) { browseDirty = true; return runSearch(); }
@@ -1175,10 +1186,11 @@
     const requestId = ++listingRequest;
     clearSelection();
     pendingMove = null; loading = true;
-    listingError = '';
+    if (!keepError) listingError = '';
     try {
       const page = await listing.children(folderId, null, sort);
       if (generation !== sessionGeneration || currentFolder.id !== folderId || requestId !== listingRequest) return false;
+      listingError = '';
       folderSort = sort;
       entriesFolderId = currentFolder.id; entries = page.items;
       for (const entry of page.items) knownParents.set(entry.id, entry.parent_id);
@@ -1191,7 +1203,7 @@
   }
 
   async function sortFolderBy(column: 'name' | 'modified' | 'size'): Promise<void> {
-    if (folderSortBlocked || searchQuery || accountView || settingsView || showTrash) return;
+    if (restorationPending || folderSortBlocked || searchQuery || accountView || settingsView || showTrash) return;
 
     const sort = nextSort(pendingFolderSort ?? folderSort, column);
     if (pendingFolderSort && sort === folderSort) {
@@ -3266,7 +3278,7 @@
         aria-label="Select all loaded items"
         checked={allLoadedSelected}
         indeterminate={selectedEntries.length > 0 && !allLoadedSelected}
-        disabled={disabled || fileMutationBusy || !activeEntries.length}
+        disabled={disabled || fileMutationDisabled || !activeEntries.length}
         onchange={(event) => {
           if (event.currentTarget.checked) selectedIds = activeEntries.map((entry) => entry.id);
           else clearSelection();
@@ -3281,7 +3293,7 @@
                 <span aria-live="polite">{selectedEntries.length} selected</span>
                 {#if searchQuery}<span class="text-xs text-muted-foreground">Current loaded page only</span>{/if}
                 <Button variant="ghost" size="sm" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>Clear selection</Button>
-                <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} onclick={() => downloadArchive(selectedEntries)}>{archiveBusy ? 'Preparing…' : 'Download'}</Button><Button variant="outline" size="sm" disabled={fileMutationBusy} onclick={(event) => beginBulk('move', event.currentTarget)}>Move selected</Button><Button variant="outline" size="sm" disabled={fileMutationBusy} onclick={(event) => beginBulk('trash', event.currentTarget)}>Move selected to trash</Button>
+                <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} onclick={() => downloadArchive(selectedEntries)}>{archiveBusy ? 'Preparing…' : 'Download'}</Button><Button variant="outline" size="sm" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move selected</Button><Button variant="outline" size="sm" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>Move selected to trash</Button>
               </div>
 {/snippet}
 
@@ -3553,10 +3565,10 @@
             {/if}
           </section>
         {:else if librariesView}
-          <section class="libraries-content grid gap-4" aria-labelledby="libraries-title" inert={retainingRoute} aria-busy={restorationPending}>
-            <LibraryHome items={libraries} {publicFolderIds} pending={restorationPending} retaining={retainingRoute} error={librariesError}
+          <section class="libraries-content grid gap-4" aria-labelledby="libraries-title" inert={retainingRoute && !retryingRoute} aria-busy={restorationPending && !retryingRoute}>
+            <LibraryHome items={libraries} {publicFolderIds} pending={restorationPending} retaining={retainingRoute} retrying={retryingRoute} error={librariesError}
               onopen={(folder) => void navigate('files', [folder])}
-              onretry={() => void navigate('libraries')} oncreate={createLibrary} onrename={renameLibrary}
+              onretry={() => void restoreNavigation(true)} onreload={() => void navigate('libraries')} oncreate={createLibrary} onrename={renameLibrary}
               onshare={(folder, trigger) => directShare = { folder, trigger }}
               onpubliclink={(folder, trigger) => share = { entry: folder, trigger }} />
             {@render publicLinksStatus()}
@@ -3564,25 +3576,25 @@
           </section>
         {:else if sharedView}
           <SharedWorkspace {client} destination={sharedView} location={sharedLocation} refreshRevision={sharedRefresh}
-            uploadsBlocked={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt}
+            retained={retainingRoute} uploadsBlocked={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt}
             {folderChooserSupported} onnavigate={navigateShared} onupload={chooseSharedUploads} onrefresh={clearCompletedFeedback} />
         {:else if showTrash}
             {@const trashEmpty = !initialRoutePending && !trashLoading && !trashError && deletedItems.length === 0}
             <section class="trash-content grid gap-4" aria-labelledby="trash-heading" inert={retainingRoute} aria-busy={trashLoading || restorationPending}>
-              <div class="trash-heading-row"><h1 id="trash-heading" tabindex="-1">Trash</h1><div class="flex flex-wrap justify-end gap-2"><RefreshButton label="Refresh trash" busyLabel="Refreshing trash…" busy={trashLoading} disabled={restorationPending || trashBusy || removalSubmitting} onclick={refreshWorkspace} /><Button variant="outline" size="sm" disabled={removalBlocked || !deletedItems.length} aria-busy={removalPreparing === 'all'} onclick={(event) => prepareRemoval(true, event.currentTarget)}>{removalPreparing === 'all' ? 'Preparing…' : 'Empty Trash'}</Button></div></div>
+              <div class="trash-heading-row"><h1 id="trash-heading" tabindex="-1">Trash</h1><div class="flex flex-wrap justify-end gap-2"><RefreshButton label="Refresh trash" busyLabel="Refreshing trash…" busy={trashLoading} disabled={routeDisablesControls || trashBusy || removalSubmitting} onclick={refreshWorkspace} /><Button variant="outline" size="sm" disabled={removalBlocked || !deletedItems.length} aria-busy={removalPreparing === 'all'} onclick={(event) => prepareRemoval(true, event.currentTarget)}>{removalPreparing === 'all' ? 'Preparing…' : 'Empty Trash'}</Button></div></div>
               {#if removalError}<p role="alert">{removalError}</p>{/if}
               {#if deletedItems.length}<div class="flex flex-wrap items-center gap-3"><label class="flex items-center gap-2"><input type="checkbox" aria-label="Select all items on this page" disabled={removalBlocked} checked={!!deletedItems.length && removalSelection.length === deletedItems.length} onchange={(event) => removalSelection = event.currentTarget.checked ? deletedItems.map(item => item.id) : []} />Select page</label>{#if removalSelection.length}<span>{removalSelection.length} selected</span><Button variant="destructive" size="sm" disabled={removalBlocked} aria-busy={removalPreparing === 'selected'} onclick={(event) => prepareRemoval(false, event.currentTarget)}>{removalPreparing === 'selected' ? 'Preparing…' : 'Remove permanently'}</Button>{/if}</div>{/if}
               {#if trashNotice}<p role="status">{trashNotice}</p>{/if}
               {#if trashError}<p role="alert">{trashError}</p>{#if trashRetry}<Button id="trash-page-retry" variant="outline" class="justify-self-start" disabled={trashLoading || trashBusy} aria-busy={trashPaging === 'retry' && trashLoading} onclick={() => pageTrash('retry')}>{trashPaging === 'retry' && trashLoading ? 'Retrying…' : 'Try again'}</Button>{/if}{/if}
               {#if initialRoutePending}{@render routePlaceholder()}{:else if trashLoading && !initialRoutePending}<p role="status">Loading trash…</p>{/if}
               <p id="trash-empty-status" class="sr-only" aria-live="polite">{trashEmpty ? 'Trash is empty.' : ''}</p>
-              <div class="narrow-sort"><Label for="trash-sort">Sort Trash by</Label><select id="trash-sort" aria-busy={trashLoading} value={trashSort} disabled={resultSortBlocked} onchange={(event) => setResultSort('trash', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
+              <div class="narrow-sort"><Label for="trash-sort">Sort Trash by</Label><select id="trash-sort" aria-busy={trashLoading} value={trashSort} disabled={routeDisablesControls || resultSortBlocked} onchange={(event) => setResultSort('trash', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
               <div role="table" aria-label="Trash items" aria-describedby={trashEmpty ? 'trash-empty-status' : undefined}>
                 <div class="trash-sort" role="row">
-                  <SortHeader label="Name" column="name" sort={trashSort} busy={trashLoading && trashSort.startsWith('name_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'name'))} />
-                  <SortHeader label="Location" column="location" sort={trashSort} busy={trashLoading && trashSort.startsWith('location_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'location'))} />
-                  <SortHeader label="Modified" column="modified" sort={trashSort} busy={trashLoading && trashSort.startsWith('modified_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'modified'))} />
-                  <SortHeader label="Size" column="size" class="trash-size-sort" sort={trashSort} busy={trashLoading && trashSort.startsWith('size_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'size'))} />
+                  <SortHeader label="Name" column="name" sort={trashSort} busy={trashLoading && trashSort.startsWith('name_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'name'))} />
+                  <SortHeader label="Location" column="location" sort={trashSort} busy={trashLoading && trashSort.startsWith('location_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'location'))} />
+                  <SortHeader label="Modified" column="modified" sort={trashSort} busy={trashLoading && trashSort.startsWith('modified_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'modified'))} />
+                  <SortHeader label="Size" column="size" class="trash-size-sort" sort={trashSort} busy={trashLoading && trashSort.startsWith('size_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'size'))} />
                   <span role="columnheader" aria-label="Selection"></span>
                   <span role="columnheader"><span class="sr-only">Actions</span></span>
                 </div>
@@ -3613,37 +3625,35 @@
             </section>
 
         {:else}
-          <section class="files-content" aria-labelledby="folder-title" inert={retainingRoute} aria-busy={restorationPending}>
-
-
-            <div class="page-heading">
+          <section class="files-content" aria-labelledby="folder-title" inert={retainingRoute && !retryingRoute} aria-busy={restorationPending && !retryingRoute}>
+            <div class="page-heading" inert={folderRetryActive}>
               {#if folderPath.length > 1}<nav class="breadcrumb" aria-label="Folder path">{#each folderPath.slice(0, -1) as folder (folder.id)}<Button variant="link" class="h-auto p-0 break-all whitespace-normal" onclick={() => openFolder(folder)}>{folder.name}</Button><span aria-hidden="true">/</span>{/each}</nav>{/if}
               <h1 id="folder-title" tabindex="-1">{currentFolder.name}</h1>
               {#if publicFolderIds.has(currentFolder.id)}
                 <Button variant="link" size="sm" class="px-0" aria-label={`Public link active for ${currentFolder.name}. Manage public links`} onclick={(event) => { share = { entry: currentFolder, trigger: event.currentTarget }; }}>Public link active</Button>
               {/if}
             </div>
-            <div class="search-toolbar">
-              <div class="search-controls"><Input id="file-search" aria-label="Search files and folders" disabled={bulkBusy || (restorationPending && !initialSearchReady) || restorationFailed} type="search" placeholder={folderPath.length > 1 ? 'Search this folder by name' : 'Search this library by name'} maxlength={255} bind:value={searchInput} oninput={(event) => { searchInput = event.currentTarget.value; searchChanged(); }} onkeydown={searchKeydown}
+            <div class="search-toolbar" inert={folderRetryActive}>
+              <div class="search-controls"><Input id="file-search" aria-label="Search files and folders" disabled={bulkBusy || (routeDisablesControls && !initialSearchReady) || restorationFailed} type="search" placeholder={folderPath.length > 1 ? 'Search this folder by name' : 'Search this library by name'} maxlength={255} bind:value={searchInput} oninput={(event) => { searchInput = event.currentTarget.value; searchChanged(); }} onkeydown={searchKeydown}
                   oncompositionstart={searchCompositionStarted} oncompositionend={(event) => { searchComposing = false; searchInput = event.currentTarget.value; searchChanged(); }} />
-                {#if searchQuery}<Button variant="outline" type="button" disabled={bulkBusy || restorationPending || restorationFailed} onclick={clearSearchFromButton}>Clear search</Button>{/if}
+                {#if searchQuery}<Button variant="outline" type="button" disabled={bulkBusy || routeDisablesControls || restorationFailed} onclick={clearSearchFromButton}>Clear search</Button>{/if}
               </div>
             </div>
             {#if searchQuery}
               <section aria-label="Search results" aria-busy={searchLoading} class="search-results">
-                <div class="narrow-sort"><Label for="search-sort">Sort search by</Label><select id="search-sort" aria-busy={searchLoading} value={searchSort} disabled={resultSortBlocked} onchange={(event) => setResultSort('search', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
+                <div class="narrow-sort"><Label for="search-sort">Sort search by</Label><select id="search-sort" aria-busy={searchLoading} value={searchSort} disabled={routeDisablesControls || resultSortBlocked} onchange={(event) => setResultSort('search', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
                 {#if searchLoading && !initialRoutePending}<p role="status">Searching…</p>
                 {:else if searchInputError}<p role="alert">{searchInputError}</p>
                 {:else if searchError}<Alert.Root variant="destructive" role="alert"><Alert.Title>Search failed</Alert.Title><Alert.Description><p>{searchError}</p><Button id="search-page-retry" variant="outline" size="sm" class="mt-2" onclick={() => runSearch(searchRetryCursor, searchRetryPage)}>Try again</Button></Alert.Description></Alert.Root>
                 {:else if searchItems.length === 0}<p>No matching files or folders.</p>
                 {/if}
-                <div role="table" aria-label="Search matches"><div role="rowgroup" class="file-list"><div role="row" class="list-head selectable-head modified-head search-head">{@render selectionHeader(searchLoading || !!searchInputError || !!searchError)}<SortHeader label="Name" column="name" sort={searchSort} busy={searchLoading && searchSort.startsWith('name_')} disabled={resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'name'))} /><SortHeader label="Location" column="location" class="file-location" sort={searchSort} busy={searchLoading && searchSort.startsWith('location_')} disabled={resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'location'))} /><SortHeader label="Modified" column="modified" sort={searchSort} busy={searchLoading && searchSort.startsWith('modified_')} class="file-modified" disabled={resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'modified'))} /><SortHeader label="Size" column="size" sort={searchSort} busy={searchLoading && searchSort.startsWith('size_')} class="file-size" disabled={resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'size'))} /><span role="columnheader"><span class="sr-only">Options</span></span></div></div>
+                <div role="table" aria-label="Search matches"><div role="rowgroup" class="file-list"><div role="row" class="list-head selectable-head modified-head search-head">{@render selectionHeader(searchLoading || !!searchInputError || !!searchError)}<SortHeader label="Name" column="name" sort={searchSort} busy={searchLoading && searchSort.startsWith('name_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'name'))} /><SortHeader label="Location" column="location" class="file-location" sort={searchSort} busy={searchLoading && searchSort.startsWith('location_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'location'))} /><SortHeader label="Modified" column="modified" sort={searchSort} busy={searchLoading && searchSort.startsWith('modified_')} class="file-modified" disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'modified'))} /><SortHeader label="Size" column="size" sort={searchSort} busy={searchLoading && searchSort.startsWith('size_')} class="file-size" disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'size'))} /><span role="columnheader"><span class="sr-only">Options</span></span></div></div>
                 {#if selectedEntries.length}<div role="row"><div role="cell" aria-colspan="6">{@render selectionToolbar()}</div></div>{/if}
                 <div role="rowgroup" class="file-list">
                 {#if !searchLoading && !searchInputError && !searchError}
                   {#each searchItems as hit (hit.entry.id)}
                     <div role="row" aria-label={hit.entry.name} data-entry-id={hit.entry.id} class={`file-row search-row selectable-row modified-row ${selectedIds.includes(hit.entry.id) ? 'selected-row' : ''}`}>
-                      <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${hit.entry.name} in ${searchLocation(hit)}`} checked={selectedIds.includes(hit.entry.id)} disabled={fileMutationBusy} onclick={(event) => selectEntry(hit.entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, hit.entry.id)} /></label></div>
+                      <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${hit.entry.name} in ${searchLocation(hit)}`} checked={selectedIds.includes(hit.entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(hit.entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, hit.entry.id)} /></label></div>
                       <div role="cell" class="search-item-main name-cell"><button type="button" class="item-name" disabled={bulkBusy} title={hit.entry.name} aria-label={`${hit.entry.kind === 'folder' ? 'Open' : 'Preview'} ${hit.entry.name}`} aria-describedby={publicFolderIds.has(hit.entry.id) ? `search-row-public-link-${hit.entry.id}` : undefined} onclick={(event) => hit.entry.kind === 'folder' ? openSearchFolder(hit) : openPreview(hit.entry, event.currentTarget)}><span class:folder-icon={hit.entry.kind === 'folder'} aria-hidden="true">{#if hit.entry.kind === 'folder'}<FolderIcon />{:else}<FileIcon />{/if}</span><span class="item-label"><span class="filename">{hit.entry.name}</span>{#if publicFolderIds.has(hit.entry.id)}<span id={`search-row-public-link-${hit.entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}<span class="mobile-file-size" aria-hidden="true">{typeof hit.entry.size === 'number' ? formatSize(hit.entry.size) : 'Size unknown'} · {@render modifiedDateLabel(hit.entry)}</span></span></button></div>
                         <div role="cell" class="search-location file-location"><span>{searchLocation(hit)}</span><Button variant="link" size="sm" disabled={bulkBusy} onclick={() => openSearchFolder(hit, true)} aria-label={`Open containing folder for ${hit.entry.name}`}>Open folder</Button></div>
                       <span role="cell" class="file-modified">{@render modifiedDateLabel(hit.entry)}</span><span role="cell" class="file-size">{hit.entry.kind === 'folder' ? '—' : typeof hit.entry.size === 'number' ? formatSize(hit.entry.size) : '—'}</span>
@@ -3655,17 +3665,17 @@
                 {#if !searchLoading && !searchError && !searchInputError}<p class="list-summary">{searchItems.length} {searchItems.length === 1 ? 'result' : 'results'}{searchHasMore || searchPageIndex > 0 ? ' on this page' : ''}</p>{/if}
               </section>
             {:else}
-            <section class="upload-toolbar" aria-label="Upload files">
-              <Button variant="outline" disabled={fileMutationBusy || !currentFolder.id} onclick={(event) => beginCreate(event.currentTarget as HTMLElement)}><PlusIcon />New folder</Button>
+            <section class="upload-toolbar" aria-label="Upload files" inert={folderRetryActive}>
+              <Button variant="outline" disabled={fileMutationDisabled || !currentFolder.id} onclick={(event) => beginCreate(event.currentTarget as HTMLElement)}><PlusIcon />New folder</Button>
               <div class="upload-form">
-                <input class="sr-only" id="upload-file" type="file" multiple tabindex={-1} aria-label="Choose files to upload" disabled={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseUploads} />
-                <Button id="choose-file" variant="outline" type="button" disabled={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-file')?.click()}>Choose files</Button>
+                <input class="sr-only" id="upload-file" type="file" multiple tabindex={-1} aria-label="Choose files to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseUploads} />
+                <Button id="choose-file" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-file')?.click()}>Choose files</Button>
                 {#if folderChooserSupported}
-                  <input class="sr-only" id="upload-folder" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose folder to upload" disabled={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseFolderUploads} />
-                  <Button id="choose-folder" variant="outline" type="button" disabled={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-folder')?.click()}>Choose folder</Button>
+                  <input class="sr-only" id="upload-folder" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose folder to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseFolderUploads} />
+                  <Button id="choose-folder" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-folder')?.click()}>Choose folder</Button>
                 {/if}
               </div>
-              <RefreshButton size="default" label="Refresh" busyLabel="Refreshing…" busy={loading || searchLoading} disabled={restorationPending || bulkBusy || bulkNeedsRefresh} onclick={() => { if (restorationPending || loading || searchLoading || bulkBusy || bulkNeedsRefresh) return; void refreshWorkspace(); }} aria-label="Refresh folder" />
+              <RefreshButton size="default" label="Refresh" busyLabel="Refreshing…" busy={loading || searchLoading} disabled={routeDisablesControls || bulkBusy || bulkNeedsRefresh} onclick={() => { if (restorationPending || loading || searchLoading || bulkBusy || bulkNeedsRefresh) return; void refreshWorkspace(); }} aria-label="Refresh folder" />
             </section>
             {#if !folderChooserSupported}<p id="folder-upload-help" class="text-xs text-muted-foreground mb-3">Folder selection is unavailable in this browser. Choose files or drop a folder instead.</p>{/if}
             {#if currentSortAttempt?.failed}<p class="mb-2 text-sm text-destructive" role="alert">Could not sort files. Choose a column to try again.</p>{/if}
@@ -3674,21 +3684,21 @@
               <div role="rowgroup" class="file-list">
                 <div role="row" class="list-head selectable-head modified-head folder-sort-head">
                   {@render selectionHeader(loading)}
-                  <SortHeader label="Name" column="name" sort={folderSort} pendingSort={pendingFolderSort} disabled={folderSortBlocked} onclick={() => sortFolderBy('name')} />
-                  <SortHeader label="Modified" column="modified" sort={folderSort} pendingSort={pendingFolderSort} disabled={folderSortBlocked} onclick={() => sortFolderBy('modified')} />
-                  <SortHeader label="Size" column="size" sort={folderSort} pendingSort={pendingFolderSort} disabled={folderSortBlocked} onclick={() => sortFolderBy('size')} />
+                  <SortHeader label="Name" column="name" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('name')} />
+                  <SortHeader label="Modified" column="modified" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('modified')} />
+                  <SortHeader label="Size" column="size" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('size')} />
                   <span role="columnheader"><span class="sr-only">Options</span></span>
                 </div>
               </div>
             {/if}
             {#if selectedEntries.length}<div role="row"><div role="cell" aria-colspan="5">{@render selectionToolbar()}</div></div>{/if}
-            {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={currentFolderRetryBusy || (restorationPending && !restorationFailed)} class="mt-2" onclick={retryFolder} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
+            {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={folderRetryActive} keepFocus class="mt-2" onclick={() => retryFolder(true)} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
             {:else if initialRoutePending}{@render routePlaceholder()}
             {:else if loading && !initialRoutePending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
             {:else if entries.length === 0}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong><p class="text-muted-foreground text-sm">Upload a file or create a folder.</p></div>
             {:else}<div role="rowgroup" class="file-list">{#each entries as entry (entry.id)}
-              <div role="row" tabindex="-1" aria-label={entry.name} data-entry-id={entry.id} draggable={!fileMutationBusy && !moveNeedsRefresh} ondragstart={(event) => startDrag(event, entry)} ondragend={endDrag} ondragover={(event) => entry.kind === 'folder' && dragOver(event, entry)} ondragleave={(event) => entry.kind === 'folder' && dragLeave(event, entry)} ondrop={(event) => entry.kind === 'folder' && dropEntry(event, entry)} data-drop-target={entry.kind === 'folder' ? entry.id : undefined} data-drop-active={dropTarget === entry.id} class={`file-row selectable-row modified-row ${selectedIds.includes(entry.id) ? 'selected-row' : ''} ${dropTarget === entry.id ? 'drop-active' : ''}`}>
-                <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${entry.name}`} checked={selectedIds.includes(entry.id)} disabled={fileMutationBusy} onclick={(event) => selectEntry(entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, entry.id)} /></label></div>
+              <div role="row" tabindex="-1" aria-label={entry.name} data-entry-id={entry.id} draggable={!fileMutationDisabled && !moveNeedsRefresh} ondragstart={(event) => startDrag(event, entry)} ondragend={endDrag} ondragover={(event) => entry.kind === 'folder' && dragOver(event, entry)} ondragleave={(event) => entry.kind === 'folder' && dragLeave(event, entry)} ondrop={(event) => entry.kind === 'folder' && dropEntry(event, entry)} data-drop-target={entry.kind === 'folder' ? entry.id : undefined} data-drop-active={dropTarget === entry.id} class={`file-row selectable-row modified-row ${selectedIds.includes(entry.id) ? 'selected-row' : ''} ${dropTarget === entry.id ? 'drop-active' : ''}`}>
+                <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${entry.name}`} checked={selectedIds.includes(entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, entry.id)} /></label></div>
                 <div role="cell" class="name-cell"><button type="button" class="item-name" title={entry.name} aria-label={`${entry.kind === 'folder' ? 'Open' : 'Preview'} ${entry.name}`} aria-describedby={publicFolderIds.has(entry.id) ? `folder-row-public-link-${entry.id}` : undefined} disabled={loading || bulkBusy} onclick={(event) => entry.kind === 'folder' ? openFolder(entry) : openPreview(entry, event.currentTarget)}><span class:folder-icon={entry.kind === 'folder'} aria-hidden="true">{#if entry.kind === 'folder'}<FolderIcon />{:else}<FileIcon />{/if}</span><span class="item-label"><span class="filename">{entry.name}</span>{#if publicFolderIds.has(entry.id)}<span id={`folder-row-public-link-${entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}<span class="mobile-file-size" aria-hidden="true">{typeof entry.size === 'number' && Number.isFinite(entry.size) ? formatSize(entry.size) : 'Size unknown'} · {@render modifiedDateLabel(entry)}</span></span></button></div><span role="cell" class="file-modified">{@render modifiedDateLabel(entry)}</span><span role="cell" class="file-size">{typeof entry.size === 'number' && Number.isFinite(entry.size) ? formatSize(entry.size) : 'Size unknown'}</span>
                 <div role="cell" class="options-cell"><EntryOptions {entry} disabled={loading || bulkBusy || bulkNeedsRefresh || !!dropPending || moveBusy} moveDisabled={moveNeedsRefresh} copyDisabled={moveNeedsRefresh || !!pendingCopy} downloadDisabled={archiveBusy} downloading={archiveBusy && archiveTargets.includes(entry.id)} onaction={(action, trigger) => entryAction(action, entry, trigger)} /></div>
               </div>
@@ -3696,7 +3706,7 @@
             </section>
             {#if dropPending}<p role="status">Moving {dropPending.entry.name} to {dropPending.destination.name}…</p>{/if}
             {#if dropError}<p role="alert">{dropError}</p>{/if}
-            {#if pageIndex > 0 || hasMore}<div class="flex flex-wrap gap-2">{#if pageIndex > 0}<Button variant="outline" size="sm" onclick={loadPrevious} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Previous page</Button>{/if}{#if hasMore}<Button variant="outline" size="sm" onclick={loadMore} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Next page</Button>{/if}</div>{/if}
+            {#if pageIndex > 0 || hasMore}<div class="flex flex-wrap gap-2" inert={folderRetryActive}>{#if pageIndex > 0}<Button variant="outline" size="sm" onclick={loadPrevious} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Previous page</Button>{/if}{#if hasMore}<Button variant="outline" size="sm" onclick={loadMore} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Next page</Button>{/if}</div>{/if}
             {#if !initialRoutePending && !listingError}
               <p class="list-summary" role={loading && workspaceRefreshing && entries.length ? 'status' : undefined}>{loading && !initialRoutePending ? 'Loading…' : `${entries.length} ${entries.length === 1 ? 'item' : 'items'}${hasMore || pageIndex > 0 ? ' on this page' : ''}`}</p>
             {/if}

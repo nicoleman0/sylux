@@ -9,6 +9,7 @@ const list = (items: unknown[]) => ({ items, next_cursor: null, has_more: false 
 type Frame = {
   heading: string; content: boolean; pendingCopy: string[]; busy: boolean; ms: number;
   location: string; marker: string; text: string; geometry: number[]; inert: boolean;
+  controls: { label: string; disabled: boolean; ariaDisabled: string | null; opacity: string }[];
 };
 declare global {
   interface Window { routeFrames: Frame[]; sampleBlankRoute: boolean; }
@@ -59,6 +60,14 @@ async function fixture(page: Page, role = 'user') {
           const rect = element?.getBoundingClientRect();
           return rect ? [rect.x, rect.y, rect.width, rect.height] : [];
         };
+        const controls = scope.matches('.files-content, .trash-content')
+          ? [...scope.querySelectorAll('button, input, select')].filter(element => element.getBoundingClientRect().width > 1).map(element => ({
+            label: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '',
+            disabled: element.matches(':disabled'),
+            ariaDisabled: element.getAttribute('aria-disabled'),
+            opacity: getComputedStyle(element).opacity,
+          }))
+          : [];
         window.routeFrames.push({
           heading: heading?.textContent?.trim() ?? '',
           content: !!content?.getBoundingClientRect().height,
@@ -68,6 +77,7 @@ async function fixture(page: Page, role = 'user') {
           location: document.querySelector('.workspace-location .truncate')?.textContent?.trim() ?? '',
           marker: content?.textContent?.trim() ?? '',
           text: scope.innerText,
+          controls,
           geometry: [...bounds(scope), ...bounds(heading), ...bounds(content)],
           ms,
         });
@@ -85,7 +95,11 @@ async function login(page: Page, owner = 'owner') {
 }
 
 async function sidebar(page: Page, destination: string, narrow = false) {
-  if (narrow) await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+  if (narrow) {
+    await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+    const sheet = page.locator('[data-mobile="true"][data-state="open"]');
+    await sheet.evaluate(element => Promise.allSettled(element.getAnimations().map(animation => animation.finished)));
+  }
   const button = page.getByRole('button', { name: destination, exact: true });
   await button.focus();
   await page.keyboard.press('Enter');
@@ -277,7 +291,7 @@ test('toolbar Refresh recovers a failed folder route and restores listing contro
   await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open Projects', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('Could not load this folder. Check your connection and try again.');
-  const refresh = page.getByRole('button', { name: 'Refresh folder', exact: true });
+  const refresh = page.locator('button[aria-label="Refresh folder"]');
   const sort = folderSortHeader(page, 'Name');
   const retry = await hold(page, '**/folders/projects/children**');
   await expect(sort).toHaveCount(0);
@@ -287,7 +301,7 @@ test('toolbar Refresh recovers a failed folder route and restores listing contro
   await expect(page.locator('#route-status')).toHaveText('Opening files…');
   await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
   await expect(page.locator('.files-content [role=alert]')).toContainText('Could not load this folder.');
-  await expect(refresh).toBeDisabled();
+  await expect(refresh).toBeEnabled();
   await expect(sort).toHaveCount(0);
   await expect(page.locator('.files-content .list-summary')).toHaveCount(0);
   await request.fulfill({ json: list([entry('project', 'project.txt', 'projects')]) });
@@ -343,7 +357,7 @@ const warmRoutes = [
 for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const) {
   test(`warm route frames stay steady at ${width}px in ${theme}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 850 });
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'no-preference' });
     await fixture(page, 'administrator');
     const publicLinksUnavailable = width === 1280 && theme === 'dark';
     if (publicLinksUnavailable) await page.route('**/share-links', route => route.fulfill({ status: 503 }));
@@ -352,14 +366,17 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     if (publicLinksUnavailable) await expect(page.getByText(/^Could not check public links/)).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     let source = 'Files';
-    for (const delay of [215, 500]) for (const { heading, path, json, marker } of warmRoutes) {
+    for (const delay of [60, 215, 500]) for (const { heading, path, json, marker } of warmRoutes) {
       await page.route(url => url.pathname === path, async route => {
         await new Promise(resolve => setTimeout(resolve, delay));
         await route.fulfill({ json });
       }, { times: 1 });
-      await page.evaluate(() => {
+      await page.evaluate(async () => {
+        const workspace = document.querySelector('#main-content');
+        await Promise.allSettled(workspace?.getAnimations({ subtree: true }).map(animation => animation.finished) ?? []);
         window.routeFrames = [];
         window.sampleBlankRoute = true;
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       });
       await sidebar(page, heading, width === 390);
       await expect(page.getByRole('heading', { name: heading, exact: true, level: 1 })).toBeFocused();
@@ -371,13 +388,15 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       expect(firstDestination).toBeGreaterThan(0);
       const old = frames.slice(0, firstDestination);
       const pending = old.filter(frame => frame.inert);
-      expect(pending.length).toBeGreaterThan(1);
+      expect(old[0].inert).toBe(false);
+      expect(pending.length).toBeGreaterThan(0);
       expect(frames[firstDestination].ms - pending[0].ms).toBeGreaterThan(delay - 36);
       for (const frame of old) {
         expect(frame.heading).toBe(source);
         expect(frame.location).toBe(source);
         expect(frame.text).toBe(old[0].text);
         expect(frame.geometry).toEqual(old[0].geometry);
+        expect(frame.controls).toEqual(old[0].controls);
       }
       for (const frame of frames.slice(firstDestination)) {
         expect(frame.heading).toBe(heading);
@@ -428,4 +447,108 @@ test('superseding Settings aborts the route read and keeps the newer destination
   await route.fulfill({ json: { accounts: [], volume: null } });
   await expect(page.getByText('deleted.txt', { exact: true })).toBeVisible();
   await expect(page.locator('#route-status')).toBeEmpty();
+});
+
+for (const surface of [
+  { hash: 'files/projects', title: 'Projects', path: '**/folders/projects/children**',
+    error: 'Could not load this folder. Check your connection and try again.', success: list([entry('project', 'project.txt', 'projects')]), marker: 'project.txt' },
+  { hash: 'libraries', title: 'Libraries', path: '**/libraries',
+    error: 'Could not load your libraries.', success: { items: [root] }, marker: 'Files' },
+]) {
+  test(`${surface.title} Retry keeps its failure and keyboard focus until settlement`, async ({ page }, info) => {
+    await fixture(page);
+    await page.route(surface.path, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goto(`/#${surface.hash}`); await login(page);
+    const retry = page.getByRole('button', { name: 'Try again', exact: true });
+    await expect(page.getByText(surface.error, { exact: true })).toBeVisible();
+    await retry.focus();
+    const requests: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path === (surface.title === 'Libraries' ? '/libraries' : '/folders/projects/children')) requests.push(path);
+    });
+
+    const failed = await hold(page, surface.path);
+    await page.keyboard.press('Enter');
+    const failedRequest = await failed();
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await expect(retry).toBeFocused();
+    await expect(page.getByText(surface.error, { exact: true })).toBeVisible();
+    const blocked = page.locator(surface.title === 'Libraries' ? '.libraries-content [inert] button' : '.upload-toolbar[inert] button').first();
+    await blocked.evaluate(element => (element as HTMLElement).focus());
+    await expect(retry).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await page.screenshot({ path: info.outputPath('retry-held.png') });
+    expect(requests).toHaveLength(1);
+    await failedRequest.fulfill({ status: 503 });
+    await expect(retry).toHaveAttribute('aria-busy', 'false');
+    await expect(retry).toBeFocused();
+    await expect(page.getByText(surface.error, { exact: true })).toBeVisible();
+
+    const superseded = await hold(page, surface.path);
+    await page.keyboard.press('Enter');
+    const stale = await superseded();
+    const canceled = page.waitForEvent('requestfailed', request => request.url() === stale.request().url());
+    await sidebar(page, 'Trash');
+    await canceled;
+    await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
+    await stale.fulfill({ json: surface.success });
+    await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
+    await expect(retry).toHaveCount(0);
+
+    await page.route(surface.path, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goBack();
+    await expect(page.getByText(surface.error, { exact: true })).toBeVisible();
+    const recovered = await hold(page, surface.path);
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    const recoveredRequest = await recovered();
+    await expect(retry).toBeFocused();
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await recoveredRequest.fulfill({ json: surface.success });
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: surface.title, level: 1 })).toBeFocused();
+    if (surface.title === 'Libraries') await expect(page.getByRole('link', { name: surface.marker, exact: true })).toBeVisible();
+    else await expect(page.getByText(surface.marker, { exact: true })).toBeVisible();
+  });
+}
+
+test('retained writable Shared folder blocks read and write controls without moving the workspace', async ({ page }, info) => {
+  await fixture(page, 'administrator');
+  const shared = { ...root, id: 'shared-folder', name: 'Field work' };
+  let sharedReads = 0;
+  await page.route('**/shared', route => route.fulfill({ json: { items: [{ entry: shared, owner: 'alex', grant_id: 'grant', permission: 'write' }] } }));
+  await page.route('**/shared/grants/grant/folders/shared-folder/path', route => {
+    sharedReads++;
+    return route.fulfill({ json: { items: [shared], permission: 'write', permission_version: 1 } });
+  });
+  await page.route('**/shared/grants/grant/folders/shared-folder/children?*', route => route.fulfill({ json: list([]) }));
+  await page.goto('/#shared'); await login(page);
+  await page.getByRole('link', { name: 'Field work' }).click();
+  const workspace = page.locator('.files-content');
+  const refresh = workspace.locator('button[aria-label="Refresh shared files"]');
+  const create = workspace.locator('button').filter({ hasText: 'New folder' });
+  await expect(create).toBeEnabled();
+  await expect(refresh).toBeEnabled();
+  const before = await workspace.boundingBox();
+  const refreshBox = (await refresh.boundingBox())!;
+  const createBox = (await create.boundingBox())!;
+  const pending = await hold(page, '**/accounts/usage');
+  await sidebar(page, 'Settings');
+  const request = await pending();
+  await expect(workspace).toHaveAttribute('inert', '');
+  await expect(workspace.locator('h1')).toHaveText('Field work');
+  expect(await workspace.boundingBox()).toEqual(before);
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  await refresh.evaluate(element => element.focus());
+  await create.evaluate(element => element.focus());
+  await expect(settings).toBeFocused();
+  for (const box of [refreshBox, createBox]) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.locator('[role=dialog]')).toHaveCount(0);
+  expect(sharedReads).toBe(1);
+  await page.screenshot({ path: info.outputPath('shared-held.png') });
+  await request.fulfill({ json: { accounts: [], volume: null } });
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
 });

@@ -18,11 +18,12 @@
   import type { TextEditState } from './text-edit';
 
   type SharedLocation = { folder: string; file?: string; grant?: string };
-  let { client, destination, location, refreshRevision, uploadsBlocked, folderChooserSupported, onnavigate, onupload, onrefresh }: {
+  let { client, destination, location, refreshRevision, retained, uploadsBlocked, folderChooserSupported, onnavigate, onupload, onrefresh }: {
     client: ApiClient;
     destination: SharingDestination;
     location: SharedLocation;
     refreshRevision: number;
+    retained: boolean;
     uploadsBlocked: boolean;
     folderChooserSupported: boolean;
     onnavigate: (folder?: string, file?: string, grant?: string) => void;
@@ -318,7 +319,7 @@
   </li>
 {/snippet}
 
-<section class="files-content grid gap-4" aria-labelledby="shared-title" aria-busy={busy}>
+<section class="files-content grid gap-4" aria-labelledby="shared-title" aria-busy={busy} inert={retained}>
   <div>
     {#if location.folder || location.file}
       <nav class="breadcrumb flex-wrap" aria-label="Shared folder path">
@@ -356,7 +357,7 @@
   {#if busy}<p role="status">Loading shared files…</p>{/if}
   {#if file && !pdf}<Button variant="outline" class="justify-self-start" onclick={() => file && download(file)}><DownloadIcon />Download file</Button>{/if}
   {#if pdf}
-    <FilePreview entry={pdf} url={sharing.content(pdf.id, location.grant)} {client} readOnly bind:edit editSignal={editSession.signal}
+    <FilePreview entry={pdf} url={sharing.content(pdf.id, location.grant)} {client} readOnly inert={retained} bind:edit editSignal={editSession.signal}
       onclose={() => onnavigate(folder?.id, undefined, location.grant)} ondownload={() => pdf && download(pdf)} onresume={() => {}} onsaved={() => {}} />
   {:else if !location.file && !error}
     {#if query && results.length}
@@ -380,9 +381,9 @@
   {#if next && !error}<Button variant="outline" class="justify-self-start" disabled={busy} onclick={() => { onrefresh(); notice = ''; void load(location, next); }}>Load more</Button>{/if}
 </section>
 
-<Dialog.Root open={!!change} onOpenChange={(open) => { if (!open) closeChange(); }}>
+<Dialog.Root open={!!change} onOpenChange={(open) => { if (!open && !retained) closeChange(); }}>
   {#if change}
-    <Dialog.Content class="max-h-[85dvh] overflow-y-auto"
+    <Dialog.Content class="max-h-[85dvh] overflow-y-auto" inert={retained}
       showCloseButton={!mutationBusy} escapeKeydownBehavior={mutationBusy ? 'ignore' : 'close'}
       interactOutsideBehavior={mutationBusy ? 'ignore' : 'close'}
       onOpenAutoFocus={(event) => { if (nameInput) { event.preventDefault(); nameInput.focus(); nameInput.select(); } }}
@@ -390,6 +391,7 @@
         event.preventDefault();
         const trigger = restoreTrigger; restoreTrigger = undefined;
         await tick();
+        if (retained) return;
         const focus = trigger?.isConnected && !trigger.matches(':disabled') ? trigger : document.getElementById('shared-title');
         focus?.focus();
       }}>

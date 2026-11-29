@@ -515,7 +515,8 @@ test('search waits for the incoming folder and clears back to its listing', asyn
   await pending;
   await expect(page.locator('#route-status')).toHaveText('Opening files…');
   const search = page.getByLabel('Search files and folders');
-  await expect(search).toBeDisabled();
+  await expect(search).toBeEnabled();
+  await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
   await expect(page.locator('.files-content h1')).toHaveText('Files');
   await expect(page.locator('.files-content')).toContainText('Match 0.txt');
   release();
