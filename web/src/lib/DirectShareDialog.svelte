@@ -14,6 +14,10 @@
   const sharing = $derived(new DirectSharingApi(client));
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
+  let selected = $state('');
+  let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
+  let lookupAttempt = $state(0);
+  let accountInput = $state<HTMLInputElement | null>(null);
   let error = $state('');
   let notice = $state('');
   let loaded = $state(false);
@@ -25,6 +29,48 @@
     void load();
     return () => controller.abort();
   });
+
+  $effect(() => {
+    const query = handle.trim();
+    const folderId = folder.id;
+    const api = sharing;
+    if (!query || selected || !loaded || busy || confirmingPublication) {
+      lookup = null;
+      return;
+    }
+    return lookupAccounts(api, folderId, query, lookupAttempt);
+  });
+
+  function lookupAccounts(api: DirectSharingApi, folderId: string, query: string, attempt: number): () => void {
+    const request = new AbortController();
+    lookup = 'pending';
+    const timer = setTimeout(async () => {
+      try {
+        const { items } = await api.recipients(folderId, query, request.signal);
+        if (!request.signal.aborted) lookup = { query, items };
+      } catch {
+        if (!request.signal.aborted) lookup = 'failed';
+      }
+    }, attempt ? 0 : 200);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }
+
+  function editAccount(event: Event & { currentTarget: HTMLInputElement }): void {
+    if (handle === event.currentTarget.value) return;
+    handle = event.currentTarget.value;
+    selected = ''; lookupAttempt = 0; lookup = null; error = ''; notice = '';
+  }
+
+  function selectAccount(account: string): void {
+    if (busy || lookup === null || typeof lookup === 'string' ||
+        lookup.query !== handle.trim() || !lookup.items.includes(account)) return;
+    selected = handle = account;
+    lookup = null; error = '';
+    accountInput?.focus();
+  }
 
   async function load(): Promise<void> {
     busy = 'load'; error = ''; notice = '';
@@ -40,25 +86,29 @@
     } finally { busy = ''; }
   }
 
-  async function add(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (busy || !loaded) return;
-    const target = handle.trim();
-    if (!target) return;
+  async function add(): Promise<void> {
+    if (busy || !loaded || !selected || handle !== selected) return;
+    const target = selected;
     busy = 'add'; error = ''; notice = '';
     try {
       const saved = await sharing.grant(folder.id, target, controller.signal);
       if (controller.signal.aborted) return;
       grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-      handle = ''; notice = `Shared with ${saved.handle}.`;
+      handle = ''; selected = ''; notice = `Shared with ${saved.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof HttpError && failure.status === 404) {
-        error = 'Could not share. Check the account name and make sure the folder is available.';
+        selected = '';
+        error = 'Could not share. The account or folder may no longer be available.';
       } else {
-        loaded = false; error = 'Could not confirm the share. Refresh access before trying again.';
+        selected = ''; loaded = false; error = 'Could not confirm the share. Refresh access before trying again.';
       }
     } finally { busy = ''; }
+    await tick();
+    if (!controller.signal.aborted && document.activeElement === document.body) {
+      if (loaded) accountInput?.focus();
+      else document.getElementById('direct-share-refresh')?.focus();
+    }
   }
 
   async function revoke(grant: DirectGrant): Promise<void> {
@@ -192,13 +242,34 @@
           </Button>
         </section>
       {/if}
-      <form class="grid gap-2" onsubmit={add}>
+      <div class="grid gap-2">
         <Label for="direct-share-handle">Account name</Label>
-        <div class="flex flex-wrap gap-2">
-          <Input id="direct-share-handle" class="min-w-36 flex-1" bind:value={handle} maxlength={64} disabled={!!busy} required />
-          <Button type="submit" disabled={!!busy || !handle.trim()} aria-busy={busy === 'add'}>{busy === 'add' ? 'Sharing…' : 'Share'}</Button>
-        </div>
-      </form>
+        <Input id="direct-share-handle" bind:ref={accountInput} value={handle} oninput={editAccount}
+          maxlength={64} autocomplete="off" disabled={!!busy} />
+        {#if handle.trim()}<p class="text-sm text-muted-foreground empty:absolute [overflow-wrap:anywhere]" role="status">
+          {#if lookup === 'pending'}Looking up accounts…
+          {:else if lookup === 'failed'}Could not look up accounts.
+          {:else if lookup && lookup.items.length === 0}No matching accounts.
+          {:else if lookup}{lookup.items.length} {lookup.items.length === 1 ? 'account shown' : 'accounts shown'}.
+          {:else if selected}Selected {selected}.
+          {/if}
+        </p>{/if}
+        {#if lookup === 'failed'}
+          <Button variant="outline" class="justify-self-start" onclick={() => { accountInput?.focus(); lookupAttempt++; }}>Retry lookup</Button>
+        {:else if lookup && lookup !== 'pending' && lookup.items.length}
+          <ul aria-label="Matching accounts" class="max-h-32 divide-y overflow-auto rounded-md border">
+            {#each lookup.items as account (account)}
+              <li>
+                <Button variant="ghost" class="min-h-11 w-full justify-start whitespace-normal text-left focus-visible:-outline-offset-2 [overflow-wrap:anywhere]"
+                  onclick={() => selectAccount(account)}>{account}</Button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <Button class="justify-self-start" disabled={!!busy || !selected} aria-busy={busy === 'add'} onclick={add}>
+          {busy === 'add' ? 'Sharing…' : 'Share'}
+        </Button>
+      </div>
       {#if grants.length}
         <ul aria-label="Accounts with direct access" class="max-h-48 divide-y overflow-auto">
           {#each grants as item (item.id)}

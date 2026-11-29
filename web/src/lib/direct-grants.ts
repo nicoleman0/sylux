@@ -65,6 +65,11 @@ export class DirectSharingApi {
     return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { signal });
   }
 
+  recipients(id: string, query: string, signal: AbortSignal): Promise<{ items: string[] }> {
+    const params = new URLSearchParams({ q: query });
+    return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants?${params}`, { signal });
+  }
+
   publish(root: string, signal: AbortSignal): Promise<{ id: string }> {
     return this.client.request(`/libraries/${encodeURIComponent(root)}/publication`, { method: 'POST', signal });
   }
