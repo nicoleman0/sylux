@@ -12,13 +12,17 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     let writeRequests = 0;
     const held = Promise.withResolvers<void>();
     await page.route('**/*', async route => {
-      const { pathname } = new URL(route.request().url());
+      const { pathname, searchParams } = new URL(route.request().url());
       const json = (value: unknown) => route.fulfill({ json: value });
       if (pathname === '/instance') return json({ name: 'Sylux' });
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
       if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
       if (pathname === '/libraries') return json({ items: [root, library] });
-      if (pathname === '/entries/library/direct-grants') return json({ items: [{ id: 'direct', handle: 'reader' }], publication_id: publication });
+      if (pathname === '/entries/library/direct-grants') {
+        expect(route.request().method()).toBe('GET');
+        if (searchParams.get('q') === 'new-reader') return json({ items: ['new-reader'] });
+        return json({ items: [{ id: 'direct', handle: 'reader' }], publication_id: publication });
+      }
       if (pathname === '/libraries/library/publication') {
         writeRequests++;
         await held.promise;
@@ -41,6 +45,8 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     const share = button(`Share ${name}`);
     await share.press('Enter');
     const popup = page.getByRole('dialog', { name: /^(Share|Publish|Withdraw publication of) Reference library/ });
+    await popup.getByRole('combobox', { name: 'Account name' }).fill('new-reader');
+    await popup.getByRole('option', { name: 'new-reader', exact: true }).click();
     const review = button('Publish library…');
     await review.press('Enter');
     await expect(button('Cancel')).toBeFocused();
@@ -66,10 +72,17 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     }
     const refresh = button('Refresh access');
     await expect(popup.getByRole('alert')).toContainText('Could not confirm the change.');
+    await expect(popup.getByRole('heading', { name: 'Unsubmitted selections' })).toBeVisible();
+    await expect(popup.getByRole('list', { name: 'Unsubmitted selections' })).toHaveText('new-reader');
+    await expect(popup.getByRole('list', { name: 'Unresolved shares' })).toHaveCount(0);
     await expect(refresh).toBeFocused();
+    if (width === 390) {
+      await popup.screenshot({ path: info.outputPath('publication-unsubmitted-390-dark.png'), animations: 'disabled' });
+    }
     await refresh.press('Enter');
     const withdraw = button('Withdraw publication…');
     await expect(withdraw).toBeFocused();
+    await expect(popup.getByRole('button', { name: 'Remove new-reader' })).toBeVisible();
     await expect(popup.getByText('Read-only access for everyone signed in.')).toBeVisible();
     expect(writeRequests).toBe(1);
     await withdraw.press('Enter');
