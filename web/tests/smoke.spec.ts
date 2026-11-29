@@ -1497,20 +1497,26 @@ test('browser history cannot reveal a previous account folder after reload', asy
 test('sidebar collapses to named icons and preserves navigation', async ({ page }) => {
   await login(page);
   const sidebar = page.locator('[data-slot="sidebar"]').first();
-  const iconSpread = () => sidebar.locator('[data-sidebar="menu-button"] > svg').evaluateAll((icons) => {
-    const centers = icons.map((icon) => { const rect = icon.getBoundingClientRect(); return rect.x + rect.width / 2; });
-    return Math.max(...centers) - Math.min(...centers);
+  const button = (name: string) => sidebar.getByRole('button', { name, exact: true });
+  const shortcut = button('Files');
+  const iconCenter = (name: string) => button(name).locator('svg').evaluate(icon => {
+    const { x, width } = icon.getBoundingClientRect();
+    return x + width / 2;
   });
-  const navigationSpacing = async () => {
-    const centers = await Promise.all(['Files', 'Trash', 'Settings'].map(name =>
-      sidebar.getByRole('button', { name, exact: true }).evaluate(element => {
-        const rect = element.getBoundingClientRect();
-        return rect.y + rect.height / 2;
-      })));
-    return Math.abs((centers[1] - centers[0]) - (centers[2] - centers[1]));
+  const topLevelIconSpread = async () => {
+    const centers = await Promise.all(['Libraries', 'Shared with me', 'Shared with all', 'Trash', 'Settings'].map(iconCenter));
+    return Math.max(...centers) - Math.min(...centers);
   };
-  expect(await iconSpread()).toBeLessThan(1);
-  expect(await navigationSpacing()).toBeLessThan(1);
+  const shortcutIndent = async () => (await iconCenter('Files')) - (await iconCenter('Libraries'));
+  const storageSpacing = async () => {
+    const boxes = await Promise.all(['Libraries', 'Files', 'Shared with me', 'Shared with all', 'Trash'].map(name => button(name).boundingBox()));
+    const gaps = boxes.slice(1).map((box, index) => box!.y - boxes[index]!.y - boxes[index]!.height);
+    return { min: Math.min(...gaps), spread: Math.max(...gaps) - Math.min(...gaps) };
+  };
+  expect(await topLevelIconSpread()).toBeLessThan(1);
+  expect(await shortcutIndent()).toBeGreaterThan(0);
+  expect((await storageSpacing()).min).toBeGreaterThanOrEqual(0);
+  expect((await storageSpacing()).spread).toBeLessThan(1);
   const workspace = await page.locator('[data-slot="sidebar-inset"]').boundingBox();
   const footer = await page.locator('.beta-notice').boundingBox();
   expect(footer!.x).toBeCloseTo(workspace!.x, 0);
@@ -1523,8 +1529,10 @@ test('sidebar collapses to named icons and preserves navigation', async ({ page 
   await expect(page.locator('.sidebar-brand')).toBeHidden();
   await expect(page.locator('.sidebar-account-role')).toHaveText('Administrator');
   await expect(page.locator('.sidebar-account')).toBeHidden();
-  await expect.poll(iconSpread).toBeLessThan(1);
-  await expect.poll(navigationSpacing).toBeLessThan(1);
+  await expect.poll(topLevelIconSpread).toBeLessThan(1);
+  await expect.poll(async () => Math.abs(await shortcutIndent())).toBeLessThan(1);
+  await expect.poll(async () => (await storageSpacing()).min).toBeGreaterThanOrEqual(0);
+  await expect.poll(async () => (await storageSpacing()).spread).toBeLessThan(1);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   const accountRow = await page.locator('.account-row').first().boundingBox();
@@ -1533,8 +1541,13 @@ test('sidebar collapses to named icons and preserves navigation', async ({ page 
 
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Files', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+  await button('Libraries').press('Enter');
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
+  await shortcut.focus();
+  await expect(shortcut).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
+  await expect(shortcut).toHaveAttribute('aria-current', 'page');
   const newFolder = page.getByRole('button', { name: 'New folder', exact: true });
   expect((await newFolder.boundingBox())!.height).toBeLessThan(40);
   await page.locator('[data-slot=sidebar-trigger]').focus();

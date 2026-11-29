@@ -41,6 +41,14 @@ async function signIn(tab = page): Promise<void> {
   await expect(tab.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 }
 
+async function createOwnedLibrary(name: string): Promise<void> {
+  await page.getByRole('button', { name: 'New library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'New library', exact: true });
+  await dialog.getByLabel('Library name').fill(name);
+  await dialog.getByRole('button', { name: 'Create library', exact: true }).press('Enter');
+  await expect(dialog).toBeHidden();
+}
+
 function markListingProgress(marker: string): void {
   test.info().annotations.push({ type: 's1_listing_progress', description: marker });
 }
@@ -643,11 +651,10 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   await page.getByLabel('Password', { exact: true }).fill(sharingPassword);
   await button(page, 'Sign in').click();
 
-  await button(page, 'Libraries').click();
-  await button(page, 'New library').click();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
   const libraryName = `Archive ${phase}`;
-  await page.getByLabel('Library name').fill(libraryName);
-  await button(page, 'Create library').click();
+  await createOwnedLibrary(libraryName);
   await button(page, `Share ${libraryName}`).press('Enter');
 
   async function grant(name: string) {
@@ -660,7 +667,10 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   }
 
   await grant(libraryName);
-  await button(page, 'Files').click();
+  const privateLibrary = `Private workspace ${phase}`;
+  await createOwnedLibrary(privateLibrary);
+  await button(page, privateLibrary).press('Enter');
+  await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   async function createFolder(name: string) {
     await button(page, 'New folder').click();
     await page.getByLabel('Folder name').fill(name);
@@ -804,7 +814,12 @@ test('owners publish and withdraw a library and readers follow its live contents
   await page.getByLabel('Account name').fill(owner);
   await page.getByLabel('Password', { exact: true }).fill(memberPassword);
   await button(page, 'Sign in').click();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  const privateLibrary = `Private workspace ${phase}`;
+  await createOwnedLibrary(privateLibrary);
+  await button(page, privateLibrary).press('Enter');
+  await expect(page.getByRole('heading', { name: privateLibrary, exact: true })).toBeVisible();
   await button(page, 'New folder').click();
   await page.getByLabel('Folder name').fill(privateName);
   await button(page, 'Create folder').press('Enter');
@@ -814,10 +829,7 @@ test('owners publish and withdraw a library and readers follow its live contents
   const sourceUrl = page.url();
 
   await button(page, 'Libraries').click();
-  await button(page, 'New library').click();
-  await page.getByLabel('Library name').fill(library);
-  await button(page, 'Create library').press('Enter');
-  await expect(page.getByRole('dialog', { name: 'New library' })).toBeHidden();
+  await createOwnedLibrary(library);
   const ownerShare = button(page, `Share ${library}`);
   await ownerShare.press('Enter');
   const share = page.getByRole('dialog', { name: new RegExp(`^(Share|Publish|Withdraw publication of) ${library}`) });

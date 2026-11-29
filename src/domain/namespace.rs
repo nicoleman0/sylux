@@ -423,14 +423,14 @@ pub fn rename(
         folder_path(db, owner, parent_id)?;
         (
             name,
-            "UPDATE entry SET original_name=?1,name_key=?2,generation=generation+1
+            "UPDATE entry SET original_name=?1,name_key=?2,name_key_version=?6,generation=generation+1
                     WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
         )
     } else if kind == "folder" {
         let name = library_name(db, owner, Some(entry), new_name)?;
         (
             name,
-            "UPDATE entry SET library_name=?1,library_name_key=?2,generation=generation+1,
+            "UPDATE entry SET library_name=?1,library_name_key=?2,name_key_version=?6,generation=generation+1,
                     legacy_default=(legacy_default=1 OR library_name IS NULL)
                     WHERE entry_id=?3 AND owner_account_id=?4 AND generation=?5",
         )
@@ -443,7 +443,14 @@ pub fn rename(
     let changed = db
         .execute(
             update,
-            params![name.display, name.key, entry, owner, generation],
+            params![
+                name.display,
+                name.key,
+                entry,
+                owner,
+                generation,
+                NAME_KEY_VERSION
+            ],
         )
         .map_err(|error| match error {
             rusqlite::Error::SqliteFailure(code, _)

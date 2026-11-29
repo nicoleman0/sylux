@@ -196,5 +196,7 @@ test('created account can sign in through verified TLS', { annotation: { type: '
   await page.getByLabel('Account name').fill(handle);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
+  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New library', exact: true })).toBeEnabled();
 });

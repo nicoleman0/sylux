@@ -172,6 +172,20 @@ async fn webdav_option_credentials_read_only_and_owner_isolation() {
             404
         );
     }
+    for (path, visible_path) in [("/dav/", "/dav/Archive/"), ("/dav/Files/", "/dav/Files/")] {
+        let (status, _, body) = fixture
+            .request("PROPFIND", path, None, &[owner.clone(), depth.clone()], "")
+            .await;
+        assert_eq!(status, 207);
+        let xml = std::str::from_utf8(&body).unwrap();
+        assert!(xml.contains(&format!(">{visible_path}</")));
+        if path == "/dav/Files/" {
+            assert!(xml.contains(">/dav/Files/private-file.bin</"));
+            assert!(!xml.contains(">/dav/Archive/"));
+        } else {
+            assert!(!xml.contains(">/dav/Files/"));
+        }
+    }
     let (status, _, body) = fixture
         .request("GET", "/folders/children", cookie(0), &[], "")
         .await;
@@ -220,6 +234,29 @@ async fn webdav_option_credentials_read_only_and_owner_isolation() {
         fixture.request("GET", source, None, &[owner], "").await.0,
         401
     );
+
+    let (_, writer) = fixture.credential(0, "Writer", false).await;
+    let destination = "/dav/Files/moved-through-alias.bin";
+    assert_eq!(
+        fixture
+            .request(
+                "MOVE",
+                "/dav/Archive/private-file.bin",
+                None,
+                &[writer.clone(), ("Destination", destination.into())],
+                "",
+            )
+            .await
+            .0,
+        201
+    );
+    for path in [destination, "/dav/Archive/moved-through-alias.bin"] {
+        let (status, _, bytes) = fixture
+            .request("GET", path, None, std::slice::from_ref(&writer), "")
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(bytes, b"synthetic isolation payload");
+    }
 
     let admin_headers = fixture.mutation_headers(ADMIN_CSRF);
     assert_eq!(
