@@ -23,7 +23,7 @@ Use `--font-ui` for interface prose and table headings. Use `--font-code` for fi
 | Brand | `--type-brand` | Instance name in the sidebar |
 | Interface | `--type-ui` | File names, body text, controls and navigation |
 | Metadata | `--type-meta` | Compact column labels (UI font), secondary file details and account roles (data font) |
-| Note | `--type-note` | The persistent beta notice |
+| Note | `--type-note` | Design catalogue captions |
 
 Tailwind `text-sm` maps to the interface role; `text-xs` maps to metadata. Use these for shared controls. Heading line heights and responsive layout belong in app.css. Do not resize the root font to change interface text: rem units also size the sidebar, spacing and controls.
 

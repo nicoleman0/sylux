@@ -129,7 +129,7 @@ test('setup is explicit and returns to login rather than creating a session', as
   await expect(page.getByRole('status')).toContainText('Setup complete');
   await expect(page.getByLabel('Password')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
-  await expect(page.locator('footer')).toHaveText('Durability not qualified. Keep independent copies.');
+  await expect(page.locator('footer')).toHaveCount(0);
 });
 
 test('login, folder create/rename, and upload work with mocked API', async ({ page }) => {
@@ -387,11 +387,11 @@ test('successful search refresh clears move uncertainty', async ({ page }) => {
   await expect(page.getByRole('menuitem', { name: 'Move' })).toBeEnabled();
 });
 
-test('narrow viewport keeps sign-in and durability warning visible', async ({ page }) => {
+test('narrow viewport keeps sign-in visible', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/');
   await expect(page.getByLabel('Account name')).toBeVisible();
-  await expect(page.locator('footer')).toHaveText('Durability not qualified. Keep independent copies.');
+  await expect(page.locator('footer')).toHaveCount(0);
   expect(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
@@ -1512,7 +1512,7 @@ test('sidebar collapses to named icons and preserves navigation', async ({ page 
   expect(await iconSpread()).toBeLessThan(1);
   expect(await navigationSpacing()).toBeLessThan(1);
   const workspace = await page.locator('[data-slot="sidebar-inset"]').boundingBox();
-  const footer = await page.locator('.beta-notice').boundingBox();
+  const footer = await page.locator('footer').boundingBox();
   expect(footer!.x).toBeCloseTo(workspace!.x, 0);
   expect(footer!.width).toBeCloseTo(workspace!.width, 0);
   expect(footer!.y + footer!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
