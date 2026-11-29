@@ -1,7 +1,7 @@
 {
-  "sync_commit": "b3c5d33e29282906417c8103030e8430a5e63747",
+  "sync_commit": "c9be2f6043655fa4cd0e6378af14fac109ce505d",
   "files": {
-    "src/http/accounts.rs": "d351de22b9685db5970017bf4362ecd3132066f54613f9db819a8022b57e1ddb",
+    "src/http/accounts.rs": "1f1c439ddd186d4eb352b902771b19af22e3df97d4413ea5304590e17e7bb954",
     "src/domain/authz.rs": "eb849c7bada269a283ba0ae4441a8732e32ede270c33bdad3bd45f6653db2f8c",
     "src/persistence/sqlite.rs": "86f290e5c29488f72504b5b05ba21d9f3b49bce56188d507b5f724e3bc62beb5",
     "tests/contract/setup_auth.rs": "aeaf2f744a1dc8d21bbac32acfa2026de4e54e07eb1c89497435aef8eb5fa52c"
