@@ -3,7 +3,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{ProtocolError, protocol::valid_subject};
 use crate::{
-    domain::names::NAME_KEY_VERSION,
     http::{accounts, auth::now},
     persistence::sqlite::SqliteWorkers,
 };
@@ -458,14 +457,9 @@ fn activate(
                 return Err(DENIED);
             }
             let account = accounts::random_id()?;
-            let root = accounts::random_id()?;
             db.execute(
                 "INSERT INTO account(account_id,handle,role,enabled,credential_epoch,credential_mode)
                  VALUES(?1,?2,'user',1,0,'external')", params![account,handle],
-            ).map_err(|_| INTERNAL)?;
-            db.execute(
-                "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version)
-                 VALUES(?1,?2,NULL,'folder','','',?3)", params![root,account,NAME_KEY_VERSION],
             ).map_err(|_| INTERNAL)?;
             (account, 0)
         }
