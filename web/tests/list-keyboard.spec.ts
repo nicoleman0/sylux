@@ -67,6 +67,7 @@ const box = (page: Page, name: string) => page.getByRole('checkbox', { name: `Se
 test('the footer shortcut button is keyboard reachable and regains focus after help', async ({ page }) => {
   await open(page);
   const trigger = page.getByRole('button', { name: 'Keyboard shortcuts', exact: true });
+  await expect(page.locator('footer')).toHaveText('Keyboard shortcuts');
   await expect(trigger).toHaveCount(1);
   await expect(page.locator('footer').getByRole('button', { name: 'Keyboard shortcuts', exact: true })).toBeVisible();
   await trigger.focus();
