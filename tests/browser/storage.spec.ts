@@ -626,7 +626,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     const dialog = page.getByRole('dialog', { name: `Share ${name}`, exact: true });
     const input = dialog.getByLabel('Account name');
     const share = dialog.getByRole('button', { name: 'Share', exact: true });
-    const suggestion = dialog.getByRole('button', { name: handle, exact: true });
+    const suggestion = dialog.getByRole('option', { name: handle, exact: true });
     const directAccess = dialog.getByRole('list', { name: 'Accounts with direct access' });
     const writes: Request[] = [];
     const track = (request: Request) => {
@@ -638,28 +638,28 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await input.fill(`recipient-${phase}`);
     await expect(suggestion).toBeVisible();
     await expect(share).toBeDisabled();
-    await input.press('Enter');
     if (keyboard) {
-      await input.press('Tab');
-      await expect(suggestion).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(input).toBeFocused();
+      await input.press('ArrowDown');
       await input.press('Enter');
+      await expect(input).toBeFocused();
     } else {
       await suggestion.click();
     }
-    await expect(input).toHaveValue(handle);
+    await expect(input).toHaveValue('');
+    await expect(dialog.getByRole('list', { name: 'Selected accounts' })).toContainText(handle);
     await expect(share).toBeEnabled();
     await expect(directAccess).toHaveCount(0);
     expect(writes).toHaveLength(0);
     if (keyboard) {
+      await page.keyboard.press('Tab');
+      await expect(dialog.getByRole('button', { name: `Remove ${handle}` })).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(share).toBeFocused();
       await page.keyboard.press('Enter');
     } else {
       await share.click();
     }
-    await expect(dialog.getByRole('status')).toHaveText(`Shared with ${handle}.`);
+    await expect(dialog.getByRole('status')).toHaveText('Shared with 1 account.');
     expect(writes).toHaveLength(1);
     page.off('request', track);
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();

@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import { Combobox } from 'bits-ui';
+  import X from '@lucide/svelte/icons/x';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -14,8 +17,15 @@
   const sharing = $derived(new DirectSharingApi(client));
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
-  let selected = $state('');
+  let selected = $state<string[]>([]);
+  const failed = new SvelteMap<string, 'retry' | 'unavailable' | 'uncertain'>();
+  let pickerOpen = $state(false);
+  let selectionAnnouncement = $state('');
   let lookup = $state<{ query: string; items: string[] } | 'pending' | 'failed' | null>(null);
+  const matches = $derived(lookup && typeof lookup !== 'string' && lookup.query === handle.trim()
+    ? [...new Set(lookup.items)].filter(account => !selected.includes(account) && !grants.some(grant => grant.handle === account))
+    : []);
+  const showMatches = $derived(pickerOpen && !busy && matches.length > 0);
   let lookupAttempt = $state(0);
   let accountInput = $state<HTMLInputElement | null>(null);
   let error = $state('');
@@ -34,7 +44,7 @@
     const query = handle.trim();
     const folderId = folder.id;
     const api = sharing;
-    if (!query || selected || !loaded || busy || confirmingPublication) {
+    if (!query || !loaded || busy || confirmingPublication) {
       lookup = null;
       return;
     }
@@ -61,14 +71,27 @@
   function editAccount(event: Event & { currentTarget: HTMLInputElement }): void {
     if (handle === event.currentTarget.value) return;
     handle = event.currentTarget.value;
-    selected = ''; lookupAttempt = 0; lookup = null; error = ''; notice = '';
+    lookupAttempt = 0;
+    lookup = null;
+    pickerOpen = true;
   }
 
-  function selectAccount(account: string): void {
-    if (busy || lookup === null || typeof lookup === 'string' ||
-        lookup.query !== handle.trim() || !lookup.items.includes(account)) return;
-    selected = handle = account;
-    lookup = null; error = '';
+  function selectAccount(values: string[]): void {
+    const account = values.at(-1);
+    if (busy || !account || !matches.includes(account)) return;
+    selected = [...selected, account];
+    selectionAnnouncement = `Selected ${account}.`;
+    handle = '';
+    lookup = null;
+    lookupAttempt = 0;
+    pickerOpen = false;
+  }
+
+  async function removeAccount(account: string): Promise<void> {
+    selected = selected.filter(item => item !== account);
+    failed.delete(account);
+    selectionAnnouncement = `Removed ${account}.`;
+    await tick();
     accountInput?.focus();
   }
 
@@ -79,6 +102,14 @@
       if (!controller.signal.aborted) {
         grants = response.items;
         publicationId = response.publication_id;
+        const observed = new Set(grants.map(grant => grant.handle));
+        const confirmed = selected.filter(account => failed.get(account) === 'uncertain' && observed.has(account));
+        selected = selected.filter(account => !observed.has(account));
+        for (const account of failed.keys()) {
+          if (observed.has(account)) failed.delete(account);
+          else if (failed.get(account) === 'uncertain') failed.set(account, 'retry');
+        }
+        if (confirmed.length) notice = `Direct access confirmed for ${confirmed.length} ${confirmed.length === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
       }
     } catch {
@@ -87,25 +118,39 @@
   }
 
   async function add(): Promise<void> {
-    if (busy || !loaded || !selected || handle !== selected) return;
-    const target = selected;
+    if (busy || !loaded || !selected.length) return;
+    const targets = [...selected];
+    const trigger = document.activeElement;
     busy = 'add'; error = ''; notice = '';
+    pickerOpen = false;
+    selectionAnnouncement = '';
+    let shared = 0;
     try {
-      const saved = await sharing.grant(folder.id, target, controller.signal);
-      if (controller.signal.aborted) return;
-      grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-      handle = ''; selected = ''; notice = `Shared with ${saved.handle}.`;
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (failure instanceof HttpError && failure.status === 404) {
-        selected = '';
-        error = 'Could not share. The account or folder may no longer be available.';
-      } else {
-        selected = ''; loaded = false; error = 'Could not confirm the share. Refresh access before trying again.';
+      for (const target of targets) {
+        try {
+          const saved = await sharing.grant(folder.id, target, controller.signal);
+          if (controller.signal.aborted) return;
+          grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
+          selected = selected.filter(account => account !== target);
+          failed.delete(target);
+          shared++;
+        } catch (failure) {
+          if (controller.signal.aborted) return;
+          if (failure instanceof HttpError && [401, 403, 404].includes(failure.status)) {
+            failed.set(target, failure.status === 404 ? 'unavailable' : 'retry');
+          } else {
+            failed.set(target, 'uncertain');
+          }
+        }
+      }
+      if (shared) notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
+      if (targets.some(target => failed.get(target) === 'uncertain')) {
+        loaded = false;
+        error = 'Could not confirm some shares. Refresh access before trying again.';
       }
     } finally { busy = ''; }
     await tick();
-    if (!controller.signal.aborted && document.activeElement === document.body) {
+    if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
       if (loaded) accountInput?.focus();
       else document.getElementById('direct-share-refresh')?.focus();
     }
@@ -236,7 +281,7 @@
       {#if folder.parent_id === null}
         <section class="grid gap-2 border-b pb-4" aria-labelledby="library-publication-heading">
           <h2 id="library-publication-heading" class="font-medium">Shared with all</h2>
-          <p class="text-muted-foreground">{publicationId ? 'Read-only access for everyone signed in.' : 'This library is unpublished.'}</p>
+          {#if publicationId}<p class="text-muted-foreground">Read-only access for everyone signed in.</p>{/if}
           <Button id="review-publication" variant="outline" class="justify-self-start" disabled={!!busy} onclick={reviewPublication}>
             {publicationId ? 'Withdraw publication…' : 'Publish library…'}
           </Button>
@@ -244,38 +289,63 @@
       {/if}
       <div class="grid gap-2">
         <Label for="direct-share-handle">Account name</Label>
-        <Input id="direct-share-handle" bind:ref={accountInput} value={handle} oninput={editAccount}
-          maxlength={64} autocomplete="off" disabled={!!busy} />
-        {#if handle.trim()}<p class="text-sm text-muted-foreground empty:absolute [overflow-wrap:anywhere]" role="status">
-          {#if lookup === 'pending'}Looking up accounts…
-          {:else if lookup === 'failed'}Could not look up accounts.
-          {:else if lookup && lookup.items.length === 0}No matching accounts.
-          {:else if lookup}{lookup.items.length} {lookup.items.length === 1 ? 'account shown' : 'accounts shown'}.
-          {:else if selected}Selected {selected}.
-          {/if}
-        </p>{/if}
-        {#if lookup === 'failed'}
-          <Button variant="outline" class="justify-self-start" onclick={() => { accountInput?.focus(); lookupAttempt++; }}>Retry lookup</Button>
-        {:else if lookup && lookup !== 'pending' && lookup.items.length}
-          <ul aria-label="Matching accounts" class="max-h-32 divide-y overflow-auto rounded-md border">
-            {#each lookup.items as account (account)}
-              <li>
-                <Button variant="ghost" class="min-h-11 w-full justify-start whitespace-normal text-left focus-visible:-outline-offset-2 [overflow-wrap:anywhere]"
-                  onclick={() => selectAccount(account)}>{account}</Button>
+        <Combobox.Root type="multiple" value={selected} onValueChange={selectAccount}
+          inputValue={handle} open={showMatches} onOpenChange={(open) => { pickerOpen = open; }} disabled={!!busy}>
+          <Combobox.Input id="direct-share-handle" bind:ref={accountInput} oninput={editAccount} onblur={() => { pickerOpen = false; }}
+            maxlength={64} autocomplete="off" aria-controls={showMatches ? 'direct-share-matches' : undefined}>
+            {#snippet child({ props })}
+              <Input {...props} />
+            {/snippet}
+          </Combobox.Input>
+          <Combobox.ContentStatic id="direct-share-matches" aria-label="Matching accounts"
+            class="max-h-32 overflow-auto rounded-md border bg-popover text-popover-foreground">
+            {#each matches as account (account)}
+              <Combobox.Item value={account}
+                class="flex min-h-11 cursor-pointer items-center px-2.5 data-highlighted:bg-accent data-highlighted:text-accent-foreground [overflow-wrap:anywhere]">
+                <span class="min-w-0">{account}</span>
+              </Combobox.Item>
+            {/each}
+          </Combobox.ContentStatic>
+        </Combobox.Root>
+        <span class="sr-only" aria-live="polite">{selectionAnnouncement}</span>
+        {#if lookup === 'pending'}
+          <p class="text-sm text-muted-foreground" role="status">Looking up accounts…</p>
+        {:else if lookup === 'failed'}
+          <p class="text-sm text-destructive" role="status">Could not look up accounts.</p>
+          <Button variant="outline" class="justify-self-start" onclick={() => { accountInput?.focus(); pickerOpen = true; lookupAttempt++; }}>Retry lookup</Button>
+        {:else if lookup && !matches.length}
+          <p class="text-sm text-muted-foreground" role="status">No matching accounts.</p>
+        {/if}
+        {#if selected.length}
+          <ul aria-label="Selected accounts" class="flex flex-wrap gap-2">
+            {#each selected as account (account)}
+              <li class="flex min-w-0 max-w-full items-center gap-1 rounded-md bg-secondary pl-2.5 text-secondary-foreground">
+                <span class="min-w-0 [overflow-wrap:anywhere]">
+                  {account}
+                  {#if failed.get(account)}
+                    <span class="block text-xs text-destructive" role="status">
+                      {failed.get(account) === 'unavailable' ? 'Share failed. Account or folder unavailable.' : 'Share failed. Try again.'}
+                    </span>
+                  {/if}
+                </span>
+                <Button variant="ghost" size="icon" aria-label={`Remove ${account}`} disabled={!!busy} onclick={() => removeAccount(account)}>
+                  <X aria-hidden="true" />
+                </Button>
               </li>
             {/each}
           </ul>
         {/if}
-        <Button class="justify-self-start" disabled={!!busy || !selected} aria-busy={busy === 'add'} onclick={add}>
+        <Button class="justify-self-start" disabled={!selected.length && busy !== 'add'}
+          aria-disabled={!!busy || !selected.length} aria-busy={busy === 'add'} onclick={add}>
           {busy === 'add' ? 'Sharing…' : 'Share'}
         </Button>
       </div>
       {#if grants.length}
-        <ul aria-label="Accounts with direct access" class="max-h-48 divide-y overflow-auto">
+        <ul aria-label="Accounts with direct access" class="-mx-1.5 max-h-48 divide-y overflow-auto px-1.5">
           {#each grants as item (item.id)}
             <li class="flex min-h-11 items-center justify-between gap-3 py-1">
               <span class="min-w-0 [overflow-wrap:anywhere]">{item.handle}<span class="block text-xs text-muted-foreground">Read only</span></span>
-              <Button variant="ghost" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
+              <Button variant="destructive" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
             </li>
           {/each}
         </ul>
@@ -286,8 +356,28 @@
     {#if !confirmingPublication}
       {#if error}<p role="alert">{error}</p>{/if}
       {#if notice}<p role="status" class="[overflow-wrap:anywhere]">{notice}</p>{/if}
+      {#if !loaded && selected.length}
+        <ul aria-label="Unresolved shares" class="grid gap-1 text-sm [overflow-wrap:anywhere]">
+          {#each selected as account (account)}
+            {@const outcome = failed.get(account)}
+            <li>
+              {account}
+              <span class="block text-xs text-muted-foreground">
+                {outcome === 'uncertain' ? 'Share unconfirmed' : outcome ? 'Share failed' : 'Selected'}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <Dialog.Footer>
-        {#if !loaded && error}<Button id="direct-share-refresh" variant="outline" disabled={!!busy} onclick={async () => { await load(); await focusAccessAction(); }}>Refresh access</Button>{/if}
+        {#if !loaded && error}<Button id="direct-share-refresh" variant="outline" disabled={!!busy} onclick={async () => {
+          const reconciling = selected.some(account => failed.get(account) === 'uncertain');
+          await load();
+          if (reconciling && loaded) {
+            await tick();
+            accountInput?.focus();
+          } else await focusAccessAction();
+        }}>Refresh access</Button>{/if}
         <Button variant="outline" disabled={!!busy} onclick={onclose}>Close</Button>
       </Dialog.Footer>
     {/if}
