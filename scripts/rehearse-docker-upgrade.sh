@@ -89,6 +89,10 @@ evidence() {
   printf -- '- %s\n' "$*" >>"${GITHUB_STEP_SUMMARY:?}"
 }
 
+fixture_http() {
+  python3 scripts/rehearse-docker-upgrade.py "$1" "$fixture" "$2" >&3 2>&3
+}
+
 prepare_release() {
   local release=$1 manifest_hash=$2 release_dir="$fixture/$1"
   local revision image_id archive_hash existing_image package
@@ -214,11 +218,11 @@ rollback() {
   start_release "$prior" "$prior_dir/rollback.env" "$restored"
 
   stage='comparing the rollback with the pre-upgrade baseline'
-  python3 scripts/rehearse-docker-upgrade.py verify "$fixture" >&3 2>&3
-  python3 scripts/rehearse-docker-upgrade.py trash-bytes "$fixture" >&3 2>&3
+  fixture_http verify "$prior"
+  fixture_http trash-bytes "$prior"
   if [[ -n "$candidate_bundle" ]]; then
     stage='comparing named grants after rollback'
-    python3 scripts/rehearse-docker-upgrade.py verify-grants "$fixture" >&3 2>&3
+    fixture_http verify-grants "$prior"
   fi
   [[ "$(stat -c '%d:%i' "$fixture/live")" == "$live_identity" ]]
   require_loopback_listener
@@ -283,13 +287,13 @@ rehearsal_compose "$prior" "$fixture/$prior/.env" run --rm -T --pull never sylux
 start_release "$prior" "$fixture/$prior/.env" "$fixture/live"
 stage="seeding and comparing the $prior fixture"
 sudo cat "$fixture/live/secrets/setup.authorization" |
-  python3 scripts/rehearse-docker-upgrade.py seed "$fixture" >&3 2>&3
-python3 scripts/rehearse-docker-upgrade.py verify "$fixture" >&3 2>&3
+  fixture_http seed "$prior"
+fixture_http verify "$prior"
 
 if [[ -n "$candidate_bundle" ]]; then
   stage='establishing and comparing named grants before the archive'
-  python3 scripts/rehearse-docker-upgrade.py grants "$fixture" >&3 2>&3
-  python3 scripts/rehearse-docker-upgrade.py verify-grants "$fixture" >&3 2>&3
+  fixture_http grants "$prior"
+  fixture_http verify-grants "$prior"
 fi
 stage="stopping $prior and verifying its pre-upgrade archive"
 stop_release "$prior"
@@ -307,14 +311,14 @@ prepare_release "$candidate" "$candidate_manifest"
 stage="starting $candidate on the existing root"
 start_release "$candidate" "$fixture/$candidate/.env" "$fixture/live"
 stage="comparing $candidate with the $prior baseline"
-python3 scripts/rehearse-docker-upgrade.py verify "$fixture" >&3 2>&3
+fixture_http verify "$candidate"
 stage='verifying the original bytes of retained Trash'
-python3 scripts/rehearse-docker-upgrade.py trash-bytes "$fixture" >&3 2>&3
+fixture_http trash-bytes "$candidate"
 stage='checking named library grant and revocation on the upgraded service'
 if [[ -z "$candidate_bundle" ]]; then
-  python3 scripts/rehearse-docker-upgrade.py grants "$fixture" >&3 2>&3
+  fixture_http grants "$candidate"
 fi
-python3 scripts/rehearse-docker-upgrade.py verify-grants "$fixture" >&3 2>&3
+fixture_http verify-grants "$candidate"
 stage='checking retained rollback inputs'
 verify_pre_upgrade_archive
 [[ "$(inspect_image "sylux:$prior" "$prior" "$(jq -r .source_commit "$fixture/$prior/release.json")")" == \

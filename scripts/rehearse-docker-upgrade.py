@@ -13,6 +13,7 @@ import time
 
 ORIGIN = "https://127.0.0.1:3000"
 ACCOUNTS = {"fixture-admin": "administrator", "fixture-member": "user"}
+FIXTURE_LIBRARY = "Files"
 PAYLOADS = {
     "notes.txt": b"Disposable upgrade rehearsal notes.\n" * 19,
     "photos.bin": bytes(range(256)) * 3073,
@@ -37,9 +38,10 @@ def evidence(message):
 
 
 class Client:
-    def __init__(self, trust):
+    def __init__(self, trust, release=None):
         self.context = ssl.create_default_context(cafile=str(trust))
         self.session = {}
+        self.implicit_root_listing = release == "v0.1.0-beta.9"
 
     def request(self, label, method, path, status, body=None, headers=None):
         outgoing = {"Origin": ORIGIN, **self.session, **(headers or {})}
@@ -87,8 +89,14 @@ def listing(client, folder=None):
 
 
 def root(client):
-    libraries = client.data("private libraries", "GET", "/libraries", 200)["items"]
-    check(len(libraries) == 1, "Expected one fixture library.")
+    if client.implicit_root_listing:
+        entry = client.data("implicit private root", "GET", "/folders/children", 200)["root"]
+        check(entry["name"] == "" and entry["parent_id"] is None and entry["kind"] == "folder",
+              "Expected the unnamed fixture root.")
+        return entry
+    libraries = [entry for entry in items(client, "private libraries", "/libraries")
+                 if entry["name"] == FIXTURE_LIBRARY]
+    check(len(libraries) == 1, "Expected one Files library.")
     return libraries[0]
 
 
@@ -121,10 +129,10 @@ def download(client, label, path, name):
     return {"size": len(received), "sha256": digest(received)}
 
 
-def sign_in_both(trust, credentials):
+def sign_in_both(trust, credentials, release=None):
     sessions, identities = {}, {}
     for handle, role in ACCOUNTS.items():
-        client = Client(trust)
+        client = Client(trust, release)
         me = client.sign_in(credentials[handle])
         check(me["handle"] == handle and me["role"] == role, "Signed-in account identity or role differed.")
         sessions[role] = client
@@ -140,7 +148,14 @@ def link_path(link):
     return url.removeprefix(ORIGIN)
 
 
-def seed(trust, authorization):
+def file_link_metadata(link):
+    metadata = dict(link)
+    # The published beta links predate the file/folder kind field.
+    check(metadata.pop("kind", "file") == "file", "Expected a file download link.")
+    return metadata
+
+
+def seed(trust, authorization, release):
     anonymous = Client(trust)
     credentials = {handle: {"handle": handle, "password": secrets.token_urlsafe(30)} for handle in ACCOUNTS}
     owner, member = credentials.values()
@@ -149,10 +164,10 @@ def seed(trust, authorization):
     admin = Client(trust)
     admin.sign_in(owner)
     admin.request("member creation", "POST", "/accounts", 204, member)
-    admin, user, _ = sign_in_both(trust, credentials)
+    admin, user, _ = sign_in_both(trust, credentials, release)
     for client in (admin, user):
-        if not items(client, "private libraries", "/libraries"):
-            client.request("create fixture library", "POST", "/libraries", 201, {"name": "Files"})
+        if not client.implicit_root_listing and not items(client, "private libraries", "/libraries"):
+            client.request("create fixture library", "POST", "/libraries", 201, {"name": FIXTURE_LIBRARY})
     notes = upload(admin, None, "notes.txt")
     admin_root = root(admin)
     folder = admin.data("nested folder creation", "POST", f"/folders/{admin_root['id']}/children", 201,
@@ -178,8 +193,8 @@ def inventory(entry):
     return {field: entry.get(field) for field in ("id", "parent_id", "name", "kind", "size", "modified_at")}
 
 
-def snapshot(trust, state):
-    admin, user, identities = sign_in_both(trust, state["credentials"])
+def snapshot(trust, state, release):
+    admin, user, identities = sign_in_both(trust, state["credentials"], release)
     anonymous = Client(trust)
 
     accounts = admin.data("administrator account inventory", "GET", "/accounts", 200)
@@ -212,8 +227,10 @@ def snapshot(trust, state):
 
     active, revoked = state["active"], state["revoked"]
     links = admin.data("owner download-link inventory", "GET", "/share-links", 200)
-    check(len(links) == 1 and all(active[key] == value for key, value in links[0].items())
-          and links[0]["id"] == active["id"], "Owner download-link inventory differed.")
+    expected_link = file_link_metadata(active)
+    del expected_link["url"]
+    check(len(links) == 1 and file_link_metadata(links[0]) == expected_link,
+          "Owner download-link inventory differed.")
     check(user.data("member download-link inventory", "GET", "/share-links", 200) == [],
           "Member saw another account's download links.")
     downloads["anonymous active link"] = download(anonymous, "anonymous active download link",
@@ -228,8 +245,8 @@ def snapshot(trust, state):
     }
 
 
-def trash_bytes(trust, state):
-    admin = Client(trust)
+def trash_bytes(trust, state, release):
+    admin = Client(trust, release)
     admin.sign_in(state["credentials"]["fixture-admin"])
     original = state["snapshot"]["trash"][0]
     retained, = items(admin, "administrator Trash before restore", "/trash")
@@ -328,7 +345,9 @@ def save(path, value):
 
 
 def main():
-    phase, directory = sys.argv[1:]
+    check(3 <= len(sys.argv) <= 4, "Usage: fixture phase directory [release].")
+    phase, directory, *release_arg = sys.argv[1:]
+    release = release_arg[0] if release_arg else None
     fixture = Path(directory)
     trust = fixture / "trust.pem"
     baseline = fixture / "expected.json"
@@ -345,8 +364,8 @@ def main():
                     raise CheckFailed("Certificate-verified readiness timed out.") from None
                 time.sleep(0.25)
     elif phase == "seed":
-        state = seed(trust, sys.stdin.read().strip())
-        state["snapshot"] = snapshot(trust, state)
+        state = seed(trust, sys.stdin.read().strip(), release)
+        state["snapshot"] = snapshot(trust, state, release)
         save(baseline, state)
         evidence("Seeded two local accounts, a nested folder, four original files, retained Trash and active/revoked download links.")
     elif phase in ("verify", "trash-bytes", "grants", "verify-grants"):
@@ -358,9 +377,9 @@ def main():
             verify_grants(trust, state, json.loads(grant_baseline.read_text()))
             return
         if phase == "trash-bytes":
-            trash_bytes(trust, state)
+            trash_bytes(trust, state, release)
             return
-        check(snapshot(trust, state) == state["snapshot"], "Read-equivalent inventory or download comparison differed.")
+        check(snapshot(trust, state, release) == state["snapshot"], "Read-equivalent inventory or download comparison differed.")
         evidence("Baseline matched for both fresh sign-ins, private inventory, retained Trash, account isolation, exact file downloads and anonymous active/revoked links.")
         for label, download_result in enumerate(state["snapshot"]["downloads"].values(), start=1):
             evidence(f"Download {label} matched {download_result['size']} bytes and SHA-256 {download_result['sha256']}.")
