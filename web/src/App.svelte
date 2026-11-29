@@ -3242,7 +3242,7 @@
 
 {#snippet betaNotice(withShortcuts: boolean)}
   <footer class="beta-notice" class:beta-notice-with-shortcuts={withShortcuts}>
-    <span>Beta · Durability not qualified. Keep independent copies.</span>
+    <span>Durability not qualified. Keep independent copies.</span>
     {#if withShortcuts}
       <Button variant="link" size="xs" class="footer-shortcuts" aria-haspopup="dialog" onclick={(event) => openShortcuts(event.currentTarget)}>Keyboard shortcuts</Button>
     {/if}

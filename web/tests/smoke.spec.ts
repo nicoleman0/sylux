@@ -129,7 +129,7 @@ test('setup is explicit and returns to login rather than creating a session', as
   await expect(page.getByRole('status')).toContainText('Setup complete');
   await expect(page.getByLabel('Password')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
-  await expect(page.locator('footer')).toContainText('Durability not qualified');
+  await expect(page.locator('footer')).toHaveText('Durability not qualified. Keep independent copies.');
 });
 
 test('login, folder create/rename, and upload work with mocked API', async ({ page }) => {
@@ -391,7 +391,7 @@ test('narrow viewport keeps sign-in and durability warning visible', async ({ pa
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/');
   await expect(page.getByLabel('Account name')).toBeVisible();
-  await expect(page.locator('footer')).toContainText('Durability not qualified');
+  await expect(page.locator('footer')).toHaveText('Durability not qualified. Keep independent copies.');
   expect(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
