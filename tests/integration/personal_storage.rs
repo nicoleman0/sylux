@@ -167,6 +167,21 @@ impl Fixture {
             )
             .await;
         assert_eq!(response.status, 201, "{}", response.text());
+        let auth = self.login().await;
+        let library = self
+            .request(
+                "POST",
+                "/libraries",
+                Some(&auth.cookie),
+                &[
+                    ("Origin", self.origin.clone()),
+                    ("X-CSRF-Token", auth.csrf),
+                    ("Content-Type", "application/json".to_owned()),
+                ],
+                br#"{"name":"Files"}"#,
+            )
+            .await;
+        assert_eq!(library.status, 201, "{}", library.text());
     }
 
     async fn login(&self) -> Auth {
@@ -196,16 +211,24 @@ impl Fixture {
 
     async fn root_listing(&self, auth: &Auth) -> Value {
         let response = self
+            .request("GET", "/libraries", Some(&auth.cookie), &[], &[])
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let root = response.json()["items"][0].clone();
+        let id = root["id"].as_str().unwrap();
+        let response = self
             .request(
                 "GET",
-                "/folders/children?limit=5",
+                &format!("/folders/{id}/children?limit=5"),
                 Some(&auth.cookie),
                 &[],
                 &[],
             )
             .await;
         assert_eq!(response.status, 200, "{}", response.text());
-        response.json()
+        let mut listing = response.json();
+        listing["root"] = root;
+        listing
     }
 
     async fn upload(&self, auth: &Auth, parent_id: &str, name: &str, bytes: &[u8]) -> Value {
@@ -574,7 +597,7 @@ async fn moves_enforce_owner_boundaries_and_preserve_subtrees_and_bytes_after_re
     let foreign_root = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     fixture.workers.as_ref().unwrap().transact(move |tx| {
         tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','other-owner','user',1,0)", [])?;
-        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,'folder','',x'',1)", [foreign_root])?;
+        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,library_name,library_name_key) VALUES(?1,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,'folder','',x'',1,'Files',x'46696c6573')", [foreign_root])?;
         Ok(())
     }).await.unwrap();
     let move_request = |id: &str, tag: &str, parent: &str| {
@@ -748,7 +771,7 @@ async fn moving_a_subtree_enforces_the_depth_limit_without_partial_changes() {
                 [],
                 |row| row.get(0),
             )?;
-            let root = namespace::root_entry(tx, &owner).unwrap().id;
+            let root = namespace::libraries(tx, &owner).unwrap()[0].id.clone();
             let source = namespace::create_folder(tx, &owner, &root, "Subtree").unwrap();
             namespace::create_folder(tx, &owner, &source.id, "Child").unwrap();
             let mut parent = root.clone();

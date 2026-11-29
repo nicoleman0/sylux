@@ -9,7 +9,8 @@ async function workspace(page: Page, search: boolean) {
     if (url.pathname === '/instance') return json({ name: 'Sylux' });
     if (url.pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (url.pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user' });
-    if (url.pathname === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
+    if (url.pathname === '/folders/root/path') return json({ items: [root] });
+    if (url.pathname === '/libraries') return json({ items: [root] });
     if (url.pathname === '/folders/root/children' || url.pathname === '/entries/search') {
       const last = url.searchParams.has('cursor');
       const item = entry(last ? 'Last' : 'First');
@@ -17,7 +18,7 @@ async function workspace(page: Page, search: boolean) {
     }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

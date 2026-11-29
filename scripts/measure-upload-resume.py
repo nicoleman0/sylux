@@ -153,18 +153,6 @@ class Client:
                 f'{method} {path}: HTTP {response.status}: {data[:500]!r}')
         return json.loads(data) if data else None
 
-    def root_child(self, entry_id):
-        cursor = None
-        while True:
-            query = '?limit=500' + (f'&cursor={urllib.parse.quote(cursor)}' if cursor else '')
-            page = self.request('GET', '/folders/children' + query)
-            for item in page['items']:
-                if item.get('id') == entry_id:
-                    require(bool(item.get('etag')), f'Folder has no ETag: {item}')
-                    return item
-            cursor = page.get('next_cursor')
-            require(page.get('has_more') and cursor, f'Seeded folder {entry_id} not found in root listing')
-
     def append(self, upload_id, offset, data, extra, interruptions):
         # A killed request can still be claiming the writer when the next PATCH arrives.
         # Follow the client protocol: confirm the offset from status, wait for release, retry.
@@ -190,10 +178,8 @@ class Client:
                 interruptions.append({'case': 'writer-busy-retry', 'offset': offset, 'error': str(error)[:120]})
 
     def run(self, source, length, expected, mode, name, sampler, interrupt=False, barrier=None, own_folder=False):
-        if own_folder:
-            parent = self.root_child(self.folder)
-        else:
-            parent = self.request('GET', '/folders/children')['root']
+        path = self.request('GET', f'/folders/{self.folder}/path')['items']
+        parent = path[-1] if own_folder else path[0]
         body = {'parent_id': parent['id'], 'parent_etag': parent['etag'], 'name': name, 'length': length}
         ticket = self.request('POST', '/mutation-tickets', json.dumps(dict(body, scope='upload_create')),
                               {'Content-Type': 'application/json'})

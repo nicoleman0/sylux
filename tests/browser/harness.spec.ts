@@ -81,8 +81,8 @@ test('trusted_api_routes', { annotation: { type: 'harness_case', description: 't
   const page = await context.newPage();
   try {
     await page.goto(origin, { waitUntil: 'networkidle' });
-    const result = await page.evaluate(async ({ handle, password, folderName, nestedId, fileName }: {
-      handle: string; password: string; folderName: string; nestedId: string; fileName: string;
+    const result = await page.evaluate(async ({ handle, password, folderName, libraryId, nestedId, fileName }: {
+      handle: string; password: string; folderName: string; libraryId: string; nestedId: string; fileName: string;
     }) => {
       const pre = await fetch('/auth/csrf');
       const preBody = await pre.json();
@@ -92,7 +92,7 @@ test('trusted_api_routes', { annotation: { type: 'harness_case', description: 't
         body: JSON.stringify({ handle, password }),
       });
       const loginBody = await login.json();
-      const rootResponse = await fetch('/folders/children');
+      const rootResponse = await fetch(`/folders/${encodeURIComponent(libraryId)}/children`);
       const root = await rootResponse.json();
       const folder = root.items.find((item: { name: string }) => item.name === folderName);
       const nestedResponse = await fetch(`/folders/${encodeURIComponent(nestedId)}/children`);
@@ -110,6 +110,7 @@ test('trusted_api_routes', { annotation: { type: 'harness_case', description: 't
       handle: env.S1_BROWSER_HANDLE!,
       password: env.S1_BROWSER_PASSWORD!,
       folderName: apiFixture.folder,
+      libraryId: apiFixture.library_id,
       nestedId: apiFixture.nested_id,
       fileName: apiFixture.file,
     });

@@ -35,7 +35,7 @@ async function fixture(page: Page, accentColor: string | null = null) {
     if (path === '/me') return route.fulfill({ status: 401 });
     if (path === '/accounts') return json([{ account_id: 'owner', handle: 'owner', role: 'administrator', enabled: true }]);
     if (path === '/setup') return json({ setup_required: false });
-    if (path === '/folders/children') return json({ items: [], root, next_cursor: null, has_more: false });
+    if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items, next_cursor: null, has_more: false });
     if (path === '/folders/root/path') return json({ items: [root] });
     return route.continue();
@@ -43,7 +43,7 @@ async function fixture(page: Page, accentColor: string | null = null) {
   return { get calls() { return calls; }, get body() { return lastBody; }, fail: (status: number) => fail = status, delay: () => delay = true, release: () => release() };
 }
 async function settings(page: Page) {
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('test-password-long');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -133,7 +133,7 @@ test('appearance form fits both themes and narrow layout with keyboard focus', a
 
 test('custom accents have readable foreground pairs against rendered surfaces', async ({ page }) => {
   await fixture(page);
-  await page.goto('/');
+  await page.goto('/#files/root');
   for (const dark of [false, true]) {
     await page.locator('html').evaluate((node, value) => node.classList.toggle('dark', value), dark);
     const surfaces = await page.evaluate(() => {
@@ -154,7 +154,7 @@ test('custom accents have readable foreground pairs against rendered surfaces', 
 test('saved accent stays readable on hovered files across theme changes and reload', async ({ page }) => {
   await fixture(page, '#96c33c');
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.goto('/');
+  await page.goto('/#files/root');
   await page.getByLabel('Account name', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('test-password-long');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

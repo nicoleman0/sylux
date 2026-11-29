@@ -223,6 +223,16 @@ impl Server {
         )
         .await
         .expect(201);
+        let auth = self.login().await;
+        self.send(
+            "POST",
+            "/libraries",
+            Some(&auth),
+            &[("Content-Type", "application/json")],
+            br#"{"name":"Files"}"#,
+        )
+        .await
+        .expect(201);
     }
 
     async fn login(&self) -> Auth {
@@ -251,10 +261,26 @@ impl Server {
     }
 
     async fn listing(&self, auth: &Auth) -> Value {
-        self.send("GET", "/folders/children", Some(auth), &[], &[])
+        let libraries = self
+            .send("GET", "/libraries", Some(auth), &[], &[])
             .await
             .expect(200)
-            .json()
+            .json();
+        let root = libraries["items"][0].clone();
+        let id = root["id"].as_str().unwrap();
+        let mut listing = self
+            .send(
+                "GET",
+                &format!("/folders/{id}/children"),
+                Some(auth),
+                &[],
+                &[],
+            )
+            .await
+            .expect(200)
+            .json();
+        listing["root"] = root;
+        listing
     }
 
     async fn admit(&self, auth: &Auth, name: &str, bytes: &[u8]) -> Upload {

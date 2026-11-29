@@ -6,7 +6,7 @@ Use the same HTTPS origin as the browser, with a certificate the client trusts. 
 
 Open **Account → Manage app passwords**. Choose a name for the client and select **Read only** if it should only browse and download. Create the password and copy it from the one-time display. Enter the server URL ending in `/dav/`, your Sylux account name, and that app password in the client. You can revoke each password from Account. Account password or authority changes invalidate existing app passwords. Turning WebDAV off hides app password management and keeps existing credentials stored. They work again when WebDAV is re-enabled unless they were invalidated. Revoke unwanted app passwords before turning WebDAV off.
 
-In Thunar, enter `davs://ACCOUNT@HOST:PORT/dav/` in the location bar. In clients with separate connection settings, select **WebDAV (HTTPS)** and use `/dav/` as the starting path. Browse **Files** for the default library or open any other library you own. Create library roots in Sylux.
+In Thunar, enter `davs://ACCOUNT@HOST:PORT/dav/` in the location bar. In clients with separate connection settings, select **WebDAV (HTTPS)** and use `/dav/` as the starting path. Open any library you own. Create libraries in Sylux. WebDAV paths use the current library name. After a rename, open the library again from `/dav/` to get its new path.
 
 ## Method limits
 

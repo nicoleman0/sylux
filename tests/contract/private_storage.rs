@@ -63,7 +63,7 @@ impl Fixture {
             .unwrap()
             .as_secs() as i64;
         db.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'synthetic-owner','user',1,0)", [ACCOUNT]).unwrap();
-        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)", params![ROOT, ACCOUNT]).unwrap();
+        db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')", params![ROOT, ACCOUNT]).unwrap();
         if with_entries {
             db.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES('00000000000000000000000000000111',?1,?2,'folder','alpha',x'616c706861',1,1),('00000000000000000000000000000112',?1,?2,'folder','beta',x'62657461',1,1)", params![ACCOUNT, ROOT]).unwrap();
         }
@@ -162,12 +162,20 @@ async fn missing_folder_is_not_disclosed_as_an_empty_listing() {
 #[tokio::test]
 async fn private_root_listing_returns_an_empty_page_with_generation() {
     let fixture = Fixture::new("empty-listing").await;
-    let (status, body) = fixture.request("GET", "/folders/children", "", "").await;
+    let (status, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/children"), "", "")
+        .await;
     assert_eq!(status, 200, "an existing empty private root is listable");
     let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(page["items"].as_array().unwrap().len(), 0);
-    assert_eq!(page["root"]["id"], ROOT);
-    assert_eq!(page["root"]["generation"], 1);
+    let (status, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/path"), "", "")
+        .await;
+    assert_eq!(status, 200);
+    let path: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(path["items"][0]["id"], ROOT);
+    assert_eq!(path["items"][0]["name"], "Files");
+    assert_eq!(path["items"][0]["generation"], 1);
     assert_eq!(page["has_more"], false);
     fixture.close().await;
 }
@@ -207,10 +215,18 @@ async fn stale_if_match_returns_412_without_renaming_or_advancing_generation() {
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
         "stale_etag"
     );
-    let (status, body) = fixture.request("GET", "/folders/children", "", "").await;
+    let (status, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/children"), "", "")
+        .await;
     assert_eq!(status, 200);
     let listing: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(listing["root"]["generation"], 1);
+    let (_, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/path"), "", "")
+        .await;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"][0]["generation"],
+        1
+    );
     assert_eq!(listing["items"][0]["name"], "alpha");
     assert_eq!(listing["items"][0]["generation"], 1);
     fixture.close().await;
@@ -232,10 +248,18 @@ async fn duplicate_sibling_name_returns_409_without_changing_listing() {
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
         "name_conflict"
     );
-    let (status, body) = fixture.request("GET", "/folders/children", "", "").await;
+    let (status, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/children"), "", "")
+        .await;
     assert_eq!(status, 200);
     let listing: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(listing["root"]["generation"], 1);
+    let (_, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/path"), "", "")
+        .await;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"][0]["generation"],
+        1
+    );
     assert_eq!(listing["items"].as_array().unwrap().len(), 2);
     assert_eq!(listing["items"][0]["name"], "alpha");
     assert_eq!(listing["items"][1]["name"], "beta");
@@ -283,10 +307,18 @@ async fn move_and_trash_require_if_match_without_changing_the_namespace() {
             "if_match_required"
         );
     }
-    let (status, body) = fixture.request("GET", "/folders/children", "", "").await;
+    let (status, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/children"), "", "")
+        .await;
     assert_eq!(status, 200);
     let listing: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(listing["root"]["generation"], 1);
+    let (_, body) = fixture
+        .request("GET", &format!("/folders/{ROOT}/path"), "", "")
+        .await;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"][0]["generation"],
+        1
+    );
     assert_eq!(listing["items"].as_array().unwrap().len(), 2);
     assert_eq!(listing["items"][0]["name"], "alpha");
     assert_eq!(listing["items"][0]["generation"], 1);

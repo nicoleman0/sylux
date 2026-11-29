@@ -152,20 +152,24 @@ pub(crate) fn incoming(
     scope: IncomingScope,
 ) -> rusqlite::Result<Vec<Incoming>> {
     let mut stmt = db.prepare(match scope {
-        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_display_name,e.original_name),e.generation,a.handle
+        IncomingScope::Direct => {
+            "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle
             FROM direct_grant g
             JOIN account a ON a.account_id=g.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
             WHERE g.recipient_account_id=?1 AND e.state='active' AND e.kind='folder'
-            ORDER BY 2,a.handle,e.entry_id",
-        IncomingScope::Published => "SELECT e.entry_id,e.library_display_name,e.generation,a.handle
+            ORDER BY 2,a.handle,e.entry_id"
+        }
+        IncomingScope::Published => {
+            "SELECT e.entry_id,e.library_name,e.generation,a.handle
             FROM library_publication p
             JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=?1 AND r.enabled=1
             JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
-            WHERE e.state='active' AND e.library_display_name IS NOT NULL
-            ORDER BY 2,a.handle,e.entry_id",
+            WHERE e.state='active' AND e.library_name IS NOT NULL
+            ORDER BY 2,a.handle,e.entry_id"
+        }
     })?;
     stmt.query_map([recipient], |row| {
         let id: String = row.get(0)?;
@@ -244,9 +248,6 @@ fn resolve_path(
         folders.drain(..first.ok_or(NamespaceError::NotFound)?);
     }
     folders[0].parent_id = None;
-    if folders[0].name.is_empty() {
-        folders[0].name = "Files".into();
-    }
     Ok(SharedPath {
         owner,
         folders,

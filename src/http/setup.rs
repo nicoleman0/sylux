@@ -1,7 +1,4 @@
-use crate::{
-    domain::{authz, names::NAME_KEY_VERSION},
-    http::AuthState,
-};
+use crate::{domain::authz, http::AuthState};
 
 use axum::{
     Json,
@@ -176,12 +173,11 @@ pub async fn create(
     else {
         return reply(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
     };
-    let mut ids = [0u8; 32];
+    let mut ids = [0u8; 16];
     if getrandom::fill(&mut ids).is_err() {
         return reply(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
     }
-    let account: String = ids[..16].iter().map(|b| format!("{b:02x}")).collect();
-    let root: String = ids[16..].iter().map(|b| format!("{b:02x}")).collect();
+    let account: String = ids.iter().map(|b| format!("{b:02x}")).collect();
     #[cfg(feature = "test-harness")]
     {
         // The transaction repeats this check atomically with verifier consumption.
@@ -214,7 +210,6 @@ pub async fn create(
             return Ok(false);
         }
         tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier) VALUES(?1,?2,'administrator',1,0,?3)",params![account,input.handle,verifier])?;
-        tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','','',?3)",params![root,account,NAME_KEY_VERSION])?;
         tx.execute("UPDATE installation SET setup_consumed=1,setup_verifier=zeroblob(32) WHERE singleton=1 AND setup_consumed=0",[])?;
         Ok(true)
     }).await;

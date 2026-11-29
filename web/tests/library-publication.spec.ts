@@ -17,8 +17,6 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
       if (pathname === '/instance') return json({ name: 'Sylux' });
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
       if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
-      if (pathname === '/folders/children') return json({ root, items: [], next_cursor: null, has_more: false });
-      if (pathname === '/folders/root/children') return json({ items: [], next_cursor: null, has_more: false });
       if (pathname === '/libraries') return json({ items: [root, library] });
       if (pathname === '/entries/library/direct-grants') return json({ items: [{ id: 'direct', handle: 'reader' }], publication_id: publication });
       if (pathname === '/libraries/library/publication') {
@@ -39,9 +37,7 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     await page.getByLabel('Account name').fill('owner');
     await page.getByLabel('Password', { exact: true }).fill('disposable password');
     await button('Sign in').click();
-    await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
-    if (width === 390) await button('Toggle Sidebar').click();
-    await button('My libraries').click();
+    await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeFocused();
     const share = button(`Share ${name}`);
     await share.press('Enter');
     const popup = page.getByRole('dialog', { name: /^(Share|Publish|Withdraw publication of) Reference library/ });

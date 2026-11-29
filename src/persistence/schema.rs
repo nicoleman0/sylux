@@ -6,7 +6,7 @@ use super::{root::InstallationIdentity, sqlite};
 
 /// Versions this build understands and serves. A bound database reporting
 /// anything else refuses startup instead of migrating guesses.
-pub const SUPPORTED_SCHEMA_VERSION: i64 = 9;
+pub const SUPPORTED_SCHEMA_VERSION: i64 = 10;
 
 pub fn is_older_schema(version: i64) -> bool {
     (1..SUPPORTED_SCHEMA_VERSION).contains(&version)
@@ -35,7 +35,6 @@ const CORE_TABLES: &[&str] = &[
 ];
 const CORE_INDEXES: &[&str] = &[
     "entry_active_sibling",
-    "entry_one_root",
     "entry_active_listing",
     "revision_entry_time",
     "revision_blob",
@@ -150,6 +149,7 @@ pub fn apply_migrations(connection: &Connection) -> Result<MigrationOutcome, Sch
             migrate_library_publication(connection, None)?;
             migrate_external_identity(connection, None)?;
             migrate_folder_links(connection, None)?;
+            migrate_named_libraries(connection, None)?;
             Ok(MigrationOutcome::Applied)
         }
         _ => Err(SchemaError::Inconsistent("unsupported user_version")),
@@ -173,6 +173,22 @@ pub(super) fn verify_schema_at(connection: &Connection, version: i64) -> Result<
             },
         ),
         ("index", CORE_INDEXES),
+        (
+            "index",
+            if version < 10 {
+                &["entry_one_root"]
+            } else {
+                &[]
+            },
+        ),
+        (
+            "trigger",
+            if version >= 10 {
+                &["entry_insert_named_library", "entry_update_named_library"]
+            } else {
+                &[]
+            },
+        ),
         ("trigger", CORE_TRIGGERS),
         (
             "index",
@@ -444,6 +460,19 @@ pub fn migrate_folder_links(
         connection,
         9,
         include_str!("../../migrations/sqlite/0009_folder_links.sql"),
+        manifest_hash,
+    )
+}
+
+pub fn migrate_named_libraries(
+    connection: &Connection,
+    manifest_hash: Option<&[u8]>,
+) -> Result<(), SchemaError> {
+    verify_schema_at(connection, 9)?;
+    migrate(
+        connection,
+        10,
+        include_str!("../../migrations/sqlite/0010_named_libraries.sql"),
         manifest_hash,
     )
 }

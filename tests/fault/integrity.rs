@@ -79,7 +79,7 @@ impl Fixture {
             [OWNER],
         ).unwrap();
         connection.execute(
-            "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation) VALUES(?1,?2,NULL,'folder','',x'',1,1)",
+            "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version,generation,library_name,library_name_key) VALUES(?1,?2,NULL,'folder','',x'',1,1,'Files',x'46696c6573')",
             params![OWNER_ROOT, OWNER],
         ).unwrap();
         connection.execute(

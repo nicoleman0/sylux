@@ -226,10 +226,8 @@ export async function qualifySylux(fixture, executable, browser, provider) {
         }
         return response.status();
     }
-    async function upload(context, csrf, name, library) {
-        if (!library) {
-            [library] = (await json(context, 'GET', '/libraries', 200)).items;
-        }
+    async function upload(context, csrf, name, libraryId) {
+        const { items: [library] } = await json(context, 'GET', `/folders/${libraryId}/path`, 200);
         const bytes = Buffer.from(`disposable ${name} hello\n`);
         const sha256 = createHash('sha256').update(bytes).digest('hex');
         const data = { parent_id: library.id, parent_etag: library.etag, name, length: bytes.length, sha256 };
@@ -255,13 +253,13 @@ export async function qualifySylux(fixture, executable, browser, provider) {
         const csrf = owner.csrf_token;
         const root = await json(ownerContext, 'POST', '/libraries', 201,
             { csrf, data: { name: `Direct grant fixture to ${handle}` } });
-        const file = await upload(ownerContext, csrf, 'granted.txt', root);
+        const file = await upload(ownerContext, csrf, 'granted.txt', root.id);
         const grantPath = `/entries/${root.id}/direct-grants`;
         const grant = await json(ownerContext, 'POST', grantPath, 200, { csrf, data: { handle } });
         check(!!grant.id && grant.handle === handle, 'Fixture grant was not created');
         const library = await json(ownerContext, 'POST', '/libraries', 201,
             { csrf, data: { name: `Published fixture for ${handle}` } });
-        const published = await upload(ownerContext, csrf, 'published.txt', library);
+        const published = await upload(ownerContext, csrf, 'published.txt', library.id);
         const publication = await json(ownerContext, 'POST', `/libraries/${library.id}/publication`, 200, { csrf });
         check(!!publication.id, 'Fixture publication was not created');
 
@@ -595,9 +593,12 @@ export async function qualifySylux(fixture, executable, browser, provider) {
         const staleLocal = await context();
         await local(staleLocal, 'alice');
         const previousCookie = await sessionCookie(staleLocal);
-        const liveFile = await upload(ownerContext, owner.csrf_token, 'owner-live.txt');
-        const trashFile = await upload(ownerContext, owner.csrf_token, 'owner-trash.txt');
-        const files = await json(ownerContext, 'GET', '/folders/children', 200);
+        const ownerLibrary = await json(ownerContext, 'POST', '/libraries', 201, {
+            csrf: owner.csrf_token, data: { name: 'Files' },
+        });
+        const liveFile = await upload(ownerContext, owner.csrf_token, 'owner-live.txt', ownerLibrary.id);
+        const trashFile = await upload(ownerContext, owner.csrf_token, 'owner-trash.txt', ownerLibrary.id);
+        const files = await json(ownerContext, 'GET', `/folders/${ownerLibrary.id}/children`, 200);
         const trashEntry = files.items.find((entry) => entry.id === trashFile.id);
         check(!!trashEntry, 'Uploaded Trash fixture missing from listing');
         await api(ownerContext, 'DELETE', `/entries/${trashFile.id}`, 204, {
@@ -762,9 +763,15 @@ export async function qualifySylux(fixture, executable, browser, provider) {
         await screenshot(bobPage, 'oidc-signin-desktop-light');
         await keycloakUi(bobPage, 'bob');
         await bobPage.reload();
-        await bobPage.getByRole('navigation', { name: 'Files', exact: true }).waitFor();
+        await bobPage.getByRole('navigation', { name: 'Storage', exact: true }).waitFor();
         const other = await me(bobBrowser);
-        const otherFile = await upload(bobBrowser, other.csrf_token, 'other-live.txt');
+        const initialLibraries = await json(bobBrowser, 'GET', '/libraries', 200);
+        check(initialLibraries.items.length === 0,
+            'New Keycloak account should start without a library');
+        const otherLibrary = await json(bobBrowser, 'POST', '/libraries', 201, {
+            csrf: other.csrf_token, data: { name: 'Isolation fixture' },
+        });
+        const otherFile = await upload(bobBrowser, other.csrf_token, 'other-live.txt', otherLibrary.id);
         await api(bobBrowser, 'GET', `/entries/${liveFile.id}/content`, 404);
         await api(ownerContext, 'GET', `/entries/${otherFile.id}/content`, 404);
         await api(adminContext, 'GET', `/entries/${liveFile.id}/content`, 404);

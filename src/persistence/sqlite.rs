@@ -911,10 +911,10 @@ mod tests {
                 transaction.execute(
                     "INSERT INTO entry (
                         entry_id, owner_account_id, parent_id, kind, original_name,
-                        name_key, name_key_version
+                        name_key, name_key_version, library_name, library_name_key
                      ) VALUES (
                         '00000000000000000000000000000003',
-                        '00000000000000000000000000000001', NULL, 'folder', '', ?1, 1
+                        '00000000000000000000000000000001', NULL, 'folder', '', ?1, 1, 'Files', x'46696c6573'
                      )",
                     params![Vec::<u8>::new()],
                 )?;
