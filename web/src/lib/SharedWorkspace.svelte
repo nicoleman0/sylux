@@ -174,6 +174,7 @@
   let needsCheck = $state(false);
   let name = $state('');
   let nameInput: HTMLInputElement | null = $state(null);
+  let checkButton = $state<HTMLButtonElement | null>(null);
   let movePath = $state<Folder[]>([]);
   let moveFolders = $state<Folder[]>([]);
   let moveNext = $state<string | null>(null);
@@ -263,6 +264,10 @@
     if (message) {
       closeChange();
       if (location.grant === selected.id) { notice = message; await load(); }
+    } else if (mutationError) {
+      await tick();
+      if (needsCheck) checkButton?.focus();
+      else if (!document.activeElement || document.activeElement === document.body) nameInput?.focus();
     }
   }
 
@@ -400,7 +405,9 @@
         {#if change.action === 'create' || change.action === 'rename'}
           <div class="grid gap-2">
             <Label for="shared-item-name">{change.action === 'create' ? 'Folder name' : 'New name'}</Label>
-            <Input id="shared-item-name" bind:ref={nameInput} bind:value={name} maxlength={255} required disabled={mutationBusy || needsCheck} />
+            <Input id="shared-item-name" bind:ref={nameInput} bind:value={name} maxlength={255} required
+              readonly={mutationBusy} disabled={needsCheck} aria-invalid={!!mutationError && !needsCheck}
+              aria-describedby={mutationError ? 'shared-change-error' : undefined} />
           </div>
         {:else if change.action === 'move'}
           <nav class="breadcrumb flex-wrap" aria-label="Move destination path">
@@ -423,11 +430,11 @@
             {#if moveNext}<Button type="button" variant="outline" disabled={moveBusy || mutationBusy || needsCheck} onclick={() => loadMove(movePath, moveNext)}>More destination folders</Button>{/if}
           </div>
         {/if}
-        {#if mutationError}<p role="alert">{mutationError}</p>{/if}
+        {#if mutationError}<p id="shared-change-error" role="alert">{mutationError}</p>{/if}
         <Dialog.Footer>
           <Button type="button" variant="outline" disabled={mutationBusy} onclick={closeChange}>Cancel</Button>
           {#if needsCheck}
-            <Button type="button" disabled={mutationBusy} onclick={checkChange}>Check shared files</Button>
+            <Button type="button" bind:ref={checkButton} disabled={mutationBusy} onclick={checkChange}>Check shared files</Button>
           {:else}
             <Button type="submit" variant={change.action === 'delete' ? 'destructive' : 'default'}
               aria-busy={mutationBusy}

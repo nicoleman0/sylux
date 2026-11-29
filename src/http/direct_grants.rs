@@ -272,8 +272,27 @@ async fn change(
             tag.ok_or_else(|| error(StatusCode::PRECONDITION_REQUIRED, "if_match_required"))?;
         let entry = match change {
             Change::Rename(name) => namespace::rename(tx, owner, &id, &name, &tag),
-            Change::Move(destination) => namespace::move_entry(tx, owner, &id, &destination, &tag),
+            Change::Move(destination) => namespace::move_with_sharing_check(
+                tx,
+                owner,
+                &id,
+                &destination,
+                &tag,
+                None,
+                |source, destination| {
+                    direct_grants::protect_existing_move_audience(
+                        tx,
+                        owner,
+                        &id,
+                        source,
+                        destination,
+                        now(),
+                    )
+                },
+            ),
             Change::Trash => {
+                direct_grants::protect_existing_shares(tx, owner, &id, now())
+                    .map_err(change_error)?;
                 namespace::trash(tx, owner, &id, &tag).map_err(change_error)?;
                 return Ok(StatusCode::NO_CONTENT.into_response());
             }

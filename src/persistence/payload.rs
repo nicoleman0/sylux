@@ -1173,7 +1173,22 @@ mod tests {
             store.unlink_canceled(&canceled(length)),
             Ok(CanceledUnlink::Unpublished)
         );
+        let mut incorrect_digest = canceled(length);
+        incorrect_digest.direct_digest = Some([0; 32]);
+        assert_eq!(
+            store.unlink_canceled(&incorrect_digest),
+            Err(PayloadError::DigestMismatch)
+        );
+        assert!(
+            root.join("staging")
+                .join(&incorrect_digest.staging_name)
+                .is_file()
+        );
         staging.publish(digest).unwrap();
+        assert_eq!(
+            store.unlink_canceled(&incorrect_digest),
+            Err(PayloadError::Integrity)
+        );
         assert_eq!(
             store.unlink_canceled(&canceled(length + 1)),
             Err(PayloadError::Integrity)

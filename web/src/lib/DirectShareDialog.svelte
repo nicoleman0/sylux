@@ -96,7 +96,7 @@
       const saved = await sharing.grant(folder.id, target, controller.signal, requestedPermission === 'write' ? 'write' : undefined);
       if (controller.signal.aborted) return;
       grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
-      handle = ''; selected = '';
+      handle = ''; selected = ''; permission = 'read';
       notice = saved.permission && saved.permission !== requestedPermission
         ? `${saved.handle} already has ${saved.permission === 'write' ? 'write' : 'read-only'} access.`
         : `Shared with ${saved.handle}.`;
@@ -328,8 +328,9 @@
               <span class="min-w-0 [overflow-wrap:anywhere]">{item.handle}<span class="block text-xs text-muted-foreground">{item.permission === 'write' ? 'Write' : 'Read only'}</span></span>
               <div class="flex flex-wrap justify-end gap-1">
                 {#if folder.parent_id === null && item.permission_version}
-                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`Change permission for ${item.handle}`} onclick={() => changePermission(item)}>
-                    {busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
+                  {@const action = busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
+                  <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`${action} for ${item.handle}`} onclick={() => changePermission(item)}>
+                    {action}
                   </Button>
                 {/if}
                 <Button variant="ghost" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>

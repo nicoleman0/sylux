@@ -1444,6 +1444,245 @@ async fn direct_grant_listing_and_search_paginate_with_isolated_cursors() {
 }
 
 #[tokio::test]
+async fn delegated_namespace_changes_preserve_existing_owner_shares() {
+    use serde_json::json;
+    use sylux::domain::upload::folder_etag;
+    let f = Fixture::new("direct-existing-shares").await;
+    f.seed_grant_admin().await;
+    let ancestor = f.share_folder(ROOT, "Shared subtree").await;
+    let nested = f.share_folder(&ancestor, "Named share").await;
+    let named_item = f.share_folder(&nested, "Named contents").await;
+    let linked = f.share_folder(ROOT, "Linked folder").await;
+    let linked_item = f.share_folder(&linked, "Linked contents").await;
+    let destination = f.share_folder(ROOT, "Destination").await;
+    let third_party = f.share_grant(&nested, "unrelated-admin").await;
+    let (status, bearer) = f
+        .share_request(
+            "POST",
+            "/share-links",
+            GRANT_OWNER_ACTOR,
+            json!({"entry_id":linked}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 201, "{bearer}");
+    let (status, grant) = f
+        .share_request(
+            "POST",
+            &format!("/entries/{ROOT}/direct-grants"),
+            GRANT_OWNER_ACTOR,
+            json!({"handle":"other", "permission":"write"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{grant}");
+    let base = format!("/shared/grants/{}", grant["id"].as_str().unwrap());
+    for (method, target) in [
+        ("DELETE", &ancestor),
+        ("DELETE", &linked),
+        ("POST", &ancestor),
+        ("POST", &named_item),
+        ("POST", &linked_item),
+    ] {
+        let path = format!("{base}/folders/{target}/path");
+        let (_, before) = f.share_get(&path, GRANT_RECIPIENT_ACTOR).await;
+        let before_entry = before["items"].as_array().unwrap().last().unwrap();
+        let generation = before_entry["generation"].as_u64().unwrap();
+        let route = format!(
+            "{base}/entries/{target}{}",
+            if method == "POST" { "/move" } else { "" }
+        );
+        let body = if method == "POST" {
+            json!({"parent_id":destination})
+        } else {
+            json!(null)
+        };
+        let (status, refusal) = f
+            .direct_change(
+                method,
+                &route,
+                1,
+                body,
+                Some(&folder_etag(target, generation)),
+            )
+            .await;
+        assert_eq!(status, 409, "{refusal}");
+        assert_eq!(refusal, json!({"code":"owner_action_required"}));
+        let (status, after) = f.share_get(&path, GRANT_RECIPIENT_ACTOR).await;
+        assert_eq!(status, 200);
+        assert_eq!(after, before);
+    }
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{third_party}/folders/{named_item}/path"),
+            GRANT_ADMIN_ACTOR,
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        f.request("GET", public_path(&bearer), None, &[]).await.0,
+        200
+    );
+    let (status, file_bearer) = issue_share(&f, None).await;
+    assert_eq!(status, 201);
+    let file = format!("{base}/entries/{SHARE_FILE}");
+    let (_, before) = f.share_get(&file, GRANT_RECIPIENT_ACTOR).await;
+    let (status, failure) = f
+        .direct_change(
+            "DELETE",
+            &file,
+            1,
+            json!(null),
+            before["entry"]["etag"].as_str(),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(failure, json!({"code":"owner_action_required"}));
+    assert_eq!(f.share_get(&file, GRANT_RECIPIENT_ACTOR).await.1, before);
+    assert_eq!(
+        f.request("GET", public_path(&file_bearer), None, &[])
+            .await
+            .2,
+        BINARY_FILE.1
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+async fn selected_grant_reads_clip_paths_and_bind_cursors_to_the_grant() {
+    use serde_json::json;
+    let f = Fixture::new("selected-grant-reads").await;
+    f.seed_grant_admin().await;
+    let shared = f.share_folder(ROOT, "Selected root").await;
+    let first = f.share_folder(&shared, "Report A").await;
+    let second = f.share_folder(&shared, "Report B").await;
+    let sibling = f.share_folder(ROOT, "Sibling").await;
+    let (status, library) = f
+        .share_request(
+            "POST",
+            "/libraries",
+            GRANT_OWNER_ACTOR,
+            json!({"name":"Sibling library"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 201);
+    let other_library = library["id"].as_str().unwrap();
+    f.share_grant(other_library, "other").await;
+    let (status, _) = f
+        .share_request(
+            "POST",
+            &format!("/entries/{SHARE_FILE}/move"),
+            GRANT_OWNER_ACTOR,
+            json!({"parent_id":first}),
+            Some(&sylux::domain::upload::folder_etag(SHARE_FILE, 1)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    f.share_grant(ROOT, "other").await;
+    let grant = f.share_grant(&shared, "other").await;
+    let other_grant = f.share_grant(&shared, "unrelated-admin").await;
+    let base = format!("/shared/grants/{grant}");
+    let (status, file) = f
+        .share_get(
+            &format!("{base}/entries/{SHARE_FILE}"),
+            GRANT_RECIPIENT_ACTOR,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(file["entry"]["id"], SHARE_FILE);
+    assert_eq!(file["location"][0]["id"], shared);
+    assert!(file["location"][0]["parent_id"].is_null());
+    assert_eq!(file["location"][1]["id"], first);
+    for url in [
+        format!("{base}/folders/{sibling}/children"),
+        format!("{base}/search?q=Report&folder_id={sibling}"),
+        format!("{base}/folders/{other_library}/children"),
+    ] {
+        assert_eq!(f.share_get(&url, GRANT_RECIPIENT_ACTOR).await.0, 404);
+    }
+    let mut cursors = Vec::new();
+    for (suffix, legacy, pointer, version) in [
+        (
+            format!("/folders/{shared}/children?limit=1"),
+            format!("/shared/folders/{shared}/children?limit=1"),
+            "/id",
+            5,
+        ),
+        (
+            format!("/search?q=Report&folder_id={shared}&limit=1"),
+            format!("/shared/search?q=Report&folder_id={shared}&limit=1"),
+            "/entry/id",
+            6,
+        ),
+    ] {
+        let selected = format!("{base}{suffix}");
+        let (status, page) = f.share_get(&selected, GRANT_RECIPIENT_ACTOR).await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["items"][0].pointer(pointer), Some(&json!(first)));
+        if version == 6 {
+            assert_eq!(page["items"][0]["location"][0]["id"], shared);
+            assert!(page["items"][0]["location"][0]["parent_id"].is_null());
+        }
+        let cursor = page["next_cursor"].as_str().unwrap();
+        let (body, _) = cursor.split_once('.').unwrap();
+        let token: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
+        assert_eq!(token["version"], version);
+        assert_eq!(token["grant"], grant);
+        let (status, next) = f
+            .share_get(
+                &format!("{selected}&cursor={cursor}"),
+                GRANT_RECIPIENT_ACTOR,
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(next["items"][0].pointer(pointer), Some(&json!(second)));
+        for (url, actor) in [
+            (legacy, GRANT_RECIPIENT_ACTOR),
+            (
+                format!("/shared/grants/{other_grant}{suffix}"),
+                GRANT_ADMIN_ACTOR,
+            ),
+        ] {
+            let (status, failure) = f.share_get(&format!("{url}&cursor={cursor}"), actor).await;
+            assert_eq!(status, 400, "{failure}");
+            assert_eq!(failure["code"], "invalid_cursor");
+        }
+        cursors.push((suffix, cursor.to_owned()));
+    }
+    f.share_revoke(&grant).await;
+    assert_eq!(
+        f.share_get(
+            &format!("{base}/entries/{SHARE_FILE}"),
+            GRANT_RECIPIENT_ACTOR
+        )
+        .await
+        .0,
+        404
+    );
+    let replacement = f.share_grant(&shared, "other").await;
+    assert_ne!(replacement, grant);
+    for (suffix, cursor) in cursors {
+        let (status, failure) = f
+            .share_get(
+                &format!("/shared/grants/{replacement}{suffix}&cursor={cursor}"),
+                GRANT_RECIPIENT_ACTOR,
+            )
+            .await;
+        assert_eq!(status, 400, "{failure}");
+        assert_eq!(failure["code"], "invalid_cursor");
+    }
+    f.close().await;
+}
+
+#[tokio::test]
 async fn direct_grant_does_not_authorize_upload_admission_or_text_edit() {
     use serde_json::json;
     use sylux::domain::upload::{folder_etag, hex, revision_etag};

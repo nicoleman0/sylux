@@ -654,7 +654,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     expect(writes).toHaveLength(0);
     if (keyboard) {
       const permission = dialog.getByLabel('Permission');
-      if (await permission.count()) {
+      if (name === libraryName) {
         await page.keyboard.press('Tab');
         await expect(permission).toBeFocused();
         await expect(permission).toHaveValue('read');
@@ -827,6 +827,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
   await button(page, 'Create library').click();
   const share = page.getByRole('dialog', { name: `Share ${library}`, exact: true });
   await button(page, `Share ${library}`).press('Enter');
+  await page.setViewportSize({ width: 390, height: 850 });
   await share.getByLabel('Account name').fill(recipient);
   await share.getByRole('button', { name: recipient, exact: true }).click();
   const permission = share.getByLabel('Permission');
@@ -835,11 +836,23 @@ test('a named writer works in the selected library and the owner keeps recovery'
   await expect(permission).toBeFocused();
   await permission.selectOption('write');
   await expect(permission).toHaveValue('write');
+  await page.route('**/entries/*/direct-grants', async route => {
+    await route.fulfill({ status: 503, json: { code: 'mutation_unavailable' } });
+  }, { times: 1 });
+  await share.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+  await share.getByRole('button', { name: 'Refresh access', exact: true }).press('Enter');
+  await expect(permission).toHaveValue('write');
+  await share.getByRole('button', { name: recipient, exact: true }).click();
   await share.getByRole('button', { name: 'Share', exact: true }).press('Enter');
   await expect(share.getByRole('status')).toHaveText(`Shared with ${recipient}.`);
-  const changePermission = share.getByRole('button', { name: `Change permission for ${recipient}` });
+  await expect(permission).toHaveValue('read');
+  const changePermission = share.getByRole('button', { name: `Make read-only for ${recipient}`, exact: true });
+  await expect(changePermission).toBeVisible();
+  await expect(share.getByRole('button', { name: `Revoke access for ${recipient}`, exact: true })).toBeVisible();
+  expect(await share.evaluate(dialog => dialog.scrollWidth)).toBeLessThanOrEqual(390);
   const closeShare = share.getByRole('button', { name: 'Close', exact: true }).last();
   await closeShare.click();
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   const reader = await storageContext();
   try {
@@ -870,6 +883,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await input.setInputFiles(file('added.bin', 'replacement bytes'));
     const replace = tab.getByRole('dialog', { name: 'Replace added.bin?', exact: true });
     await replace.getByRole('button', { name: 'Replace file' }).press('Enter');
+    await expect.poll(() => tab.evaluate(() => document.activeElement?.id)).toMatch(/^shared-(title|choose-file)$/);
     await expect(tab.getByText('The previous file is in the owner’s Trash.', { exact: true })).toBeVisible();
 
     async function entryAction(name: string, action: string) {
@@ -880,15 +894,49 @@ test('a named writer works in the selected library and the owner keeps recovery'
     }
     await entryAction('added.bin', 'Rename');
     const rename = tab.getByRole('dialog', { name: 'Rename added.bin', exact: true });
-    await rename.getByLabel('New name').fill('renamed.bin');
-    await rename.getByLabel('New name').press('Enter');
+    const newName = rename.getByLabel('New name');
+    await newName.fill('Destination');
+    await newName.press('Enter');
+    await expect(rename.getByRole('alert')).toHaveText('An item with this name already exists.');
+    await expect(newName).toBeFocused();
+    await expect(newName).toHaveAccessibleDescription('An item with this name already exists.');
+
+    await page.getByRole('link', { name: library, exact: true }).click();
+    await button(page, 'Options for added.bin').click();
+    await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    await page.getByLabel('New name').fill('owner-renamed.bin');
+    await button(page, 'Save name').click();
+    await expect(button(page, 'Options for owner-renamed.bin')).toBeVisible();
+    await newName.fill('stale.bin');
+    await newName.press('Enter');
+    const check = rename.getByRole('button', { name: 'Check shared files' });
+    await expect(check).toBeFocused();
+    await expect(rename.getByRole('alert')).toHaveText('The item or your access changed. Refresh shared files before trying again.');
+    await check.press('Enter');
+    await expect(tab.getByRole('link', { name: 'owner-renamed.bin', exact: true })).toBeVisible();
+    await entryAction('owner-renamed.bin', 'Rename');
+    const currentName = tab.getByRole('dialog', { name: 'Rename owner-renamed.bin', exact: true }).getByLabel('New name');
+    await currentName.fill('renamed.bin');
+    await currentName.press('Enter');
     await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toBeVisible();
     await entryAction('renamed.bin', 'Move');
     const move = tab.getByRole('dialog', { name: 'Move renamed.bin', exact: true });
     await expect(move.getByRole('button', { name: 'Choose a library' })).toHaveCount(0);
     await move.getByRole('button', { name: 'Destination', exact: true }).press('Enter');
-    await move.getByRole('button', { name: 'Move here', exact: true }).press('Enter');
-    await tab.getByRole('link', { name: 'Destination', exact: true }).press('Enter');
+    const moveHere = move.getByRole('button', { name: 'Move here', exact: true });
+    await expect(moveHere).toBeEnabled();
+    await moveHere.press('Enter');
+    await expect(move).toBeHidden();
+    await expect(tab.getByText('Moved to Destination.', { exact: true })).toBeVisible();
+    await tab.getByRole('link', { name: 'Destination', exact: true }).click();
+    await expect(tab.getByRole('heading', { name: 'Destination', exact: true })).toBeVisible();
+    const childBookmark = tab.url();
+    expect(new URL(childBookmark).hash.split('?')[1]).toBe(new URL(bookmark).hash.split('?')[1]);
+    await tab.goBack();
+    await expect(tab).toHaveURL(bookmark);
+    await expect(tab.getByRole('heading', { name: library, exact: true })).toBeVisible();
+    await tab.goForward();
+    await expect(tab).toHaveURL(childBookmark);
     await entryAction('renamed.bin', 'Move to Trash');
     await tab.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).press('Enter');
     await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toHaveCount(0);
@@ -907,13 +955,19 @@ test('a named writer works in the selected library and the owner keeps recovery'
     try {
       await input.setInputFiles(file('stale.bin', 'never committed'));
       await held;
+      await button(page, 'My libraries').click();
       await button(page, `Share ${library}`).press('Enter');
       await changePermission.press('Enter');
       await expect(share.getByRole('status')).toHaveText(`${recipient} now has read-only access.`);
+      await expect(share.getByRole('button', { name: `Allow write for ${recipient}`, exact: true })).toBeFocused();
       await closeShare.click();
     } finally { release(); }
     await expect(button(tab, 'Choose files')).toHaveCount(0);
+    await expect(button(tab, 'New folder')).toHaveCount(0);
+    await expect(button(tab, 'Options for Destination')).toHaveCount(0);
     await expect(tab.getByRole('link', { name: 'stale.bin', exact: true })).toHaveCount(0);
+    await expect(tab.getByText('The upload could not be saved. Refresh this share to check your access.')).toBeVisible();
+    await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
 
     await button(page, 'Trash').click();
     await expect(button(page, 'Restore renamed.bin')).toBeVisible();

@@ -185,8 +185,7 @@ pub(crate) struct WriteGrant {
     pub version: i64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WriteBinding {
     pub grant: WriteGrant,
     pub owner: String,
@@ -501,6 +500,8 @@ pub(crate) struct TreeImpact {
     pub exposes_to_all: bool,
     pub removes_access_for_all: bool,
     pub new_public_links: Vec<String>,
+    #[serde(skip)]
+    loses_existing_public_link: bool,
 }
 
 impl TreeImpact {
@@ -510,6 +511,52 @@ impl TreeImpact {
             || !self.new_recipients.is_empty()
             || !self.carried_recipients.is_empty()
     }
+}
+
+pub(crate) fn protect_existing_shares(
+    db: &Connection,
+    owner: &str,
+    target: &str,
+    now: i64,
+) -> Result<(), NamespaceError> {
+    // Walk from share roots so a large unshared subtree does not have to be scanned.
+    let protected: bool = db.query_row(
+        "WITH RECURSIVE shared(entry_id) AS (
+             SELECT root_id FROM direct_grant WHERE owner_account_id=?1
+             UNION
+             SELECT entry_id FROM share_link WHERE owner_account_id=?1 AND expires_at>?3
+         ), ancestors(entry_id,parent_id,depth) AS (
+             SELECT e.entry_id,e.parent_id,0 FROM shared s JOIN entry e USING(entry_id)
+             WHERE e.owner_account_id=?1 AND e.state='active'
+             UNION ALL
+             SELECT e.entry_id,e.parent_id,a.depth+1 FROM ancestors a JOIN entry e ON e.entry_id=a.parent_id
+             WHERE e.owner_account_id=?1 AND e.state='active' AND a.depth<?4 AND a.entry_id<>?2
+         ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE entry_id=?2)",
+        params![owner, target, now, namespace::MAX_ENTRY_DEPTH],
+        |row| row.get(0),
+    ).map_err(|_| NamespaceError::Sql)?;
+    if protected {
+        return Err(NamespaceError::SharingConfirmationRequired);
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_existing_move_audience(
+    db: &Connection,
+    owner: &str,
+    target: &str,
+    source: &[Entry],
+    destination: &[Entry],
+    now: i64,
+) -> Result<(), NamespaceError> {
+    let impact = tree_impact(db, owner, target, source, destination, now)?;
+    if impact.requires_confirmation()
+        || !impact.lost_recipients.is_empty()
+        || impact.loses_existing_public_link
+    {
+        return Err(NamespaceError::SharingConfirmationRequired);
+    }
+    Ok(())
 }
 
 pub(crate) fn tree_impact(
@@ -593,7 +640,9 @@ pub(crate) fn tree_impact(
             .collect()
     };
     let previous_links = super::public_links::inherited(db, owner, source, now)?;
-    let new_public_links = super::public_links::inherited(db, owner, destination, now)?
+    let current_links = super::public_links::inherited(db, owner, destination, now)?;
+    let loses_existing_public_link = previous_links.iter().any(|id| !current_links.contains(id));
+    let new_public_links = current_links
         .into_iter()
         .filter(|id| !previous_links.contains(id))
         .collect();
@@ -611,6 +660,7 @@ pub(crate) fn tree_impact(
         exposes_to_all,
         removes_access_for_all,
         new_public_links,
+        loses_existing_public_link,
     })
 }
 

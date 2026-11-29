@@ -317,14 +317,33 @@ pub struct VerifiedUploadTicket {
     pub expires_at: i64,
     pub recovery_epoch: i64,
     pub admission: UploadAdmission,
-    pub(crate) binding: Option<WriteBinding>,
+    pub(crate) binding: Option<TicketBinding>,
 }
 
 impl VerifiedUploadTicket {
-    pub(crate) fn storage_owner(&self) -> &str {
-        self.binding
-            .as_ref()
-            .map_or(&self.account_id, |binding| &binding.owner)
+    pub(crate) fn storage_owner<'a>(&'a self, binding: Option<&'a WriteBinding>) -> &'a str {
+        binding.map_or(self.account_id.as_str(), |binding| binding.owner.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TicketBinding {
+    pub grant: WriteGrant,
+    namespace_digest: [u8; 32],
+}
+
+impl TicketBinding {
+    fn namespace_digest(binding: &WriteBinding) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"sylux:direct-upload-namespace:v2\0");
+        digest.update(binding.owner.as_bytes());
+        digest.update(binding.root.as_bytes());
+        digest.finalize().into()
+    }
+
+    pub(crate) fn matches(&self, binding: &WriteBinding) -> bool {
+        self.grant == binding.grant && self.namespace_digest == Self::namespace_digest(binding)
     }
 }
 
@@ -340,7 +359,7 @@ struct TicketPayload {
     recovery_epoch: i64,
     admission: UploadAdmission,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    binding: Option<WriteBinding>,
+    binding: Option<TicketBinding>,
 }
 
 pub fn issue_upload_ticket(
@@ -380,7 +399,10 @@ pub(crate) fn issue_ticket(
         expires_at,
         recovery_epoch,
         admission: admission.clone(),
-        binding,
+        binding: binding.map(|binding| TicketBinding {
+            namespace_digest: TicketBinding::namespace_digest(&binding),
+            grant: binding.grant,
+        }),
     };
     let encoded =
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).map_err(|_| "ticket_encoding_failed")?);
@@ -477,8 +499,7 @@ pub fn admission_fingerprint(ticket: &VerifiedUploadTicket) -> [u8; 32] {
         for field in [
             binding.grant.id.as_bytes(),
             &binding.grant.version.to_be_bytes(),
-            binding.owner.as_bytes(),
-            binding.root.as_bytes(),
+            binding.namespace_digest.as_slice(),
         ] {
             hasher.update((field.len() as u64).to_be_bytes());
             hasher.update(field);

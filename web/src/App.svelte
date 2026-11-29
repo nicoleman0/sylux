@@ -2940,8 +2940,9 @@
         }
         const outcome = await uploadOutcome(admission.id);
         if (generation !== sessionGeneration) return committed;
-        if (outcome === 'rejected' || outcome === 'canceled') {
-          uploadNotice = grant ? 'The upload could not be saved. Refresh this share to check your access.' : 'Upload failed. No saved file is implied.';
+        if (outcome === 'rejected' || (grant && outcome === 'canceled')) {
+          uploadNotice = grant && error instanceof HttpError && error.code === 'owner_action_required' ? 'The library owner must make this change.'
+            : grant ? 'The upload could not be saved. Refresh this share to check your access.' : 'Upload failed. No saved file is implied.';
           return committed;
         }
         if (outcome !== 'committed') {
@@ -3812,7 +3813,11 @@
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root open={!!replacementPrompt} onOpenChange={(open) => { if (!open) dismissReplacement(); }}>
-      <Dialog.Content onCloseAutoFocus={(event) => { event.preventDefault(); const choose = document.getElementById('choose-file') as HTMLButtonElement | null; restoreFocus(choose && !choose.disabled ? choose : null); }}>
+      <Dialog.Content onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        const choose = document.getElementById(sharedView ? 'shared-choose-file' : 'choose-file');
+        restoreFocus(choose, sharedView ? 'shared-title' : 'folder-title');
+      }}>
         <Dialog.Header><Dialog.Title>Replace {replacementPrompt?.target.name}?</Dialog.Title><Dialog.Description>A file with this name already exists in {replacementPrompt?.folder.name}. {replacementPrompt?.grant ? 'The previous file will move to the owner’s Trash.' : 'The previous file will move to trash and stay there until restored. Rename the current file before restoring it.'} If this upload fails or is canceled before saving, the previous file stays unchanged.</Dialog.Description></Dialog.Header>
         {#if !replacementPrompt?.grant}<PublicFolderNotice status={replacementAudience.status} subject="The replacement file" />{/if}
         <Dialog.Footer><Button variant="outline" onclick={dismissReplacement}>Keep existing file</Button><Button disabled={!replacementPrompt?.grant && replacementAudience.pending} aria-busy={!replacementPrompt?.grant && replacementAudience.pending} onclick={confirmReplacement}>Replace file</Button></Dialog.Footer>
