@@ -2,7 +2,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -110,12 +110,22 @@ pub(super) async fn file(
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct ManageQuery {
+    q: Option<String>,
+}
+
 pub(super) async fn manage(
     State(state): State<AuthState>,
     Path(id): Path<String>,
+    Query(query): Query<ManageQuery>,
     headers: HeaderMap,
 ) -> Response {
     read(state, headers, move |db, actor| {
+        if let Some(query) = query.q {
+            let items = direct_grants::suggest_recipients(db, actor, &id, &query)?;
+            return Ok(Json(json!({ "items": items })).into_response());
+        }
         let items = direct_grants::manage(db, actor, &id)?;
         let publication_id = library_publication::active_id(db, actor, &id)?;
         Ok(Json(json!({ "items": items, "publication_id": publication_id })).into_response())

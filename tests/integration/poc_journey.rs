@@ -239,18 +239,47 @@ impl Journey {
         assert_eq!(response.json()["code"].as_str().unwrap(), "setup_complete");
     }
 
+    async fn list_libraries(&self, auth: &Auth) -> Value {
+        let response = self
+            .request("GET", "/libraries", Some(&auth.cookie), &[], Vec::new())
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.json()
+    }
+
+    async fn create_library(&self, auth: &Auth) {
+        let response = self
+            .request(
+                "POST",
+                "/libraries",
+                Some(&auth.cookie),
+                &[
+                    ("Origin", self.origin.clone()),
+                    ("X-CSRF-Token", auth.csrf.clone()),
+                    ("Content-Type", "application/json".to_owned()),
+                ],
+                br#"{"name":"Files"}"#.to_vec(),
+            )
+            .await;
+        assert_eq!(response.status, 201, "{}", response.text());
+    }
+
     async fn list_root(&self, auth: &Auth) -> Value {
+        let root = self.list_libraries(auth).await["items"][0].clone();
+        let id = root["id"].as_str().unwrap();
         let response = self
             .request(
                 "GET",
-                "/folders/children",
+                &format!("/folders/{id}/children"),
                 Some(&auth.cookie),
                 &[],
                 Vec::new(),
             )
             .await;
         assert_eq!(response.status, 200, "{}", response.text());
-        response.json()
+        let mut listing = response.json();
+        listing["root"] = root;
+        listing
     }
 
     async fn create_folder(&self, auth: &Auth, parent_id: &str, name: &str) -> Value {
@@ -496,7 +525,6 @@ impl Journey {
 fn seed_account(
     connection: &Connection,
     account_id: &str,
-    root_id: &str,
     handle: &str,
     role: &str,
     password: &str,
@@ -509,12 +537,6 @@ fn seed_account(
         .execute(
             "INSERT INTO account(account_id,handle,role,enabled,credential_epoch,password_verifier) VALUES(?1,?2,?3,1,0,?4)",
             params![account_id, handle, role, verifier],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES(?1,?2,NULL,'folder','',x'',1)",
-            params![root_id, account_id],
         )
         .unwrap();
 }
@@ -641,6 +663,7 @@ async fn full_journey_and_restart_invariance() {
     assert_eq!(setup_status.status, 404, "setup closes after consumption");
 
     let owner = journey.login(OWNER_HANDLE, OWNER_PASSWORD).await;
+    journey.create_library(&owner).await;
     let root = journey.list_root(&owner).await;
     let root_id = root["root"]["id"].as_str().unwrap().to_owned();
     let base_generation: u64 = root["root"]["generation"].as_u64().unwrap();
@@ -755,6 +778,7 @@ async fn isolation_second_account_and_admin_denied() {
     let mut journey = Journey::new("isolation").await;
     journey.setup_admin().await;
     let owner = journey.login(OWNER_HANDLE, OWNER_PASSWORD).await;
+    journey.create_library(&owner).await;
     let root = journey.list_root(&owner).await;
     let root_id = root["root"]["id"].as_str().unwrap().to_owned();
     let root_etag = root["root"]["etag"].as_str().unwrap().to_owned();
@@ -771,7 +795,6 @@ async fn isolation_second_account_and_admin_denied() {
     seed_account(
         &connection,
         "00000000000000000000000000000002",
-        "00000000000000000000000000000102",
         OTHER_HANDLE,
         "user",
         OTHER_PASSWORD,
@@ -779,7 +802,6 @@ async fn isolation_second_account_and_admin_denied() {
     seed_account(
         &connection,
         "00000000000000000000000000000003",
-        "00000000000000000000000000000103",
         ADMIN_HANDLE,
         "administrator",
         ADMIN_PASSWORD,
@@ -792,11 +814,11 @@ async fn isolation_second_account_and_admin_denied() {
     ] {
         let actor = journey.login(handle, password).await;
 
-        let own_root = journey.list_root(&actor).await;
+        let own_root = journey.list_libraries(&actor).await;
         assert_eq!(
             own_root["items"].as_array().unwrap().len(),
             0,
-            "{handle} sees an empty private root"
+            "{handle} sees no libraries"
         );
 
         for method in ["GET", "HEAD"] {
@@ -878,6 +900,7 @@ async fn account_management_is_authorized_and_revokes_sessions() {
         .as_str()
         .unwrap()
         .to_owned();
+    journey.create_library(&admin).await;
     let owner_root = journey.list_root(&admin).await;
     let root_id = owner_root["root"]["id"].as_str().unwrap();
     let root_etag = owner_root["root"]["etag"].as_str().unwrap();
@@ -913,7 +936,7 @@ async fn account_management_is_authorized_and_revokes_sessions() {
         404
     );
     assert_eq!(
-        journey.list_root(&user).await["items"]
+        journey.list_libraries(&user).await["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -1038,6 +1061,9 @@ async fn account_disable_and_reset_block_in_flight_upload_commits() {
     let mut password = OTHER_PASSWORD;
     for action in ["reset", "disable"] {
         let user = journey.login(OTHER_HANDLE, password).await;
+        if action == "reset" {
+            journey.create_library(&user).await;
+        }
         let root = journey.list_root(&user).await;
         let root_id = root["root"]["id"].as_str().unwrap();
         let etag = root["root"]["etag"].as_str().unwrap();
@@ -1098,6 +1124,7 @@ async fn trash_restores_bytes_and_refuses_other_accounts_and_conflicts() {
     let mut journey = Journey::new("trash").await;
     journey.setup_admin().await;
     let owner = journey.login(OWNER_HANDLE, OWNER_PASSWORD).await;
+    journey.create_library(&owner).await;
     let root = journey.list_root(&owner).await;
     let root_id = root["root"]["id"].as_str().unwrap().to_owned();
     let etag = root["root"]["etag"].as_str().unwrap();
@@ -1386,6 +1413,7 @@ async fn folder_recovery_hides_direct_ids_and_restores_exact_tree_bytes_after_re
     let mut journey = Journey::new("folder-recovery-bytes").await;
     journey.setup_admin().await;
     let auth = journey.login(OWNER_HANDLE, OWNER_PASSWORD).await;
+    journey.create_library(&auth).await;
     let root = journey.list_root(&auth).await["root"].clone();
     let top = journey
         .create_folder(&auth, root["id"].as_str().unwrap(), "Tree")
@@ -1559,6 +1587,7 @@ async fn folder_recovery_invalidates_staged_create_and_replacement_without_losin
         let mut journey = Journey::new("folder-recovery-staged").await;
         journey.setup_admin().await;
         let auth = journey.login(OWNER_HANDLE, OWNER_PASSWORD).await;
+        journey.create_library(&auth).await;
         let root = journey.list_root(&auth).await["root"].clone();
         let top = journey
             .create_folder(&auth, root["id"].as_str().unwrap(), "Tree")

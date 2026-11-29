@@ -949,6 +949,9 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             } else {
                 None
             };
+            if version >= 9 {
+                schema::migrate_folder_links(&db, None).unwrap();
+            }
             if interrupted {
                 use sha2::{Digest, Sha256};
                 let hash = Sha256::digest(serde_json::to_vec(&legacy).unwrap());
@@ -961,6 +964,7 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     6 => schema::migrate_library_publication,
                     7 => schema::migrate_external_identity,
                     8 => schema::migrate_folder_links,
+                    9 => schema::migrate_legacy_default_library,
                     _ => unreachable!(),
                 };
                 migrate(&db, Some(hash.as_slice())).unwrap();
@@ -1055,6 +1059,15 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 root::upgrade_binding(&bound, &product, &upgraded).unwrap(),
                 upgraded
             );
+            let legacy_defaults: i64 = bound
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM entry WHERE legacy_default=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_defaults, 2);
             for (account, library, folder, foreign) in [(10, 20, 30, 31), (11, 21, 31, 30)] {
                 let libraries = namespace::libraries(&bound.connection, &id(account)).unwrap();
                 assert_eq!(libraries.len(), 1);
@@ -1117,6 +1130,7 @@ fn library_migration_rolls_back_schema_and_version_on_failure() {
     schema::migrate_library_publication(&db, None).unwrap();
     schema::migrate_external_identity(&db, None).unwrap();
     schema::migrate_folder_links(&db, None).unwrap();
+    schema::migrate_legacy_default_library(&db, None).unwrap();
     assert_eq!(
         schema::apply_migrations(&db).unwrap(),
         schema::MigrationOutcome::AlreadyCurrent

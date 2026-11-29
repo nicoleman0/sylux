@@ -41,7 +41,7 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     await button('Sign in').click();
     await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
     if (width === 390) await button('Toggle Sidebar').click();
-    await button('My libraries').click();
+    await button('Libraries').click();
     const share = button(`Share ${name}`);
     await share.press('Enter');
     const popup = page.getByRole('dialog', { name: /^(Share|Publish|Withdraw publication of) Reference library/ });

@@ -75,3 +75,72 @@ for (const scenario of [
     expect(deletes).toBe(1);
   });
 }
+
+test('recipient lookup recovers from failure and ignores older results', async ({ page }) => {
+  let releaseOlder!: () => void;
+  const olderHeld = new Promise<void>(resolve => { releaseOlder = resolve; });
+  let newerReads = 0;
+  let writes = 0;
+  await page.route('**/*', async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    const json = (value: unknown, status = 200) => route.fulfill({ status, json: value });
+    if (pathname === '/instance') return json({ name: 'Sylux' });
+    if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
+    if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
+    if (pathname === '/folders/children' || pathname === '/folders/root/children') {
+      return json({ root, items: [folder], next_cursor: null, has_more: false });
+    }
+    if (pathname === '/entries/project/direct-grants') {
+      if (route.request().method() === 'POST') {
+        writes++;
+        expect(route.request().postDataJSON()).toEqual({ handle: 'newer-account' });
+        return json({ code: 'not_found' }, 404);
+      }
+      switch (searchParams.get('q')) {
+        case 'old':
+          await olderHeld;
+          return json({ items: ['older-account'] });
+        case 'new':
+          if (++newerReads === 1) return json({ code: 'unavailable' }, 503);
+          return json({ items: ['newer-account'] });
+        default:
+          return json({ items: [] });
+      }
+    }
+    return route.continue();
+  });
+
+  await page.goto('/');
+  await page.getByLabel('Account name').fill('owner');
+  await page.getByLabel('Password', { exact: true }).fill('password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Options for Project' }).click();
+  await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Share Project' });
+  const input = dialog.getByLabel('Account name');
+  const share = dialog.getByRole('button', { name: 'Share', exact: true });
+  const oldRequest = page.waitForRequest(request => new URL(request.url()).searchParams.get('q') === 'old');
+  await input.fill('old');
+  await oldRequest;
+  try {
+    await expect(dialog.getByText('Looking up accounts…')).toBeVisible();
+    await input.fill('new');
+    await expect(dialog.getByText('Could not look up accounts.')).toBeVisible();
+    await expect(share).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Retry lookup' }).click();
+    const suggestion = dialog.getByRole('button', { name: 'newer-account', exact: true });
+    await expect(suggestion).toBeVisible();
+    releaseOlder();
+    await suggestion.click();
+    expect(writes).toBe(0);
+    await share.click();
+    await expect(dialog.getByRole('alert')).toHaveText('Could not share. The account or folder may no longer be available.');
+    await expect(dialog.getByText('No matching accounts.')).toBeVisible();
+    await expect(share).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'older-account' })).toHaveCount(0);
+    expect(writes).toBe(1);
+  } finally {
+    releaseOlder();
+  }
+});

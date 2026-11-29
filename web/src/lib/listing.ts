@@ -42,11 +42,22 @@ export type ArchiveTicket = { url: string; name: string; entry_count: number };
 export class ListingApi {
   constructor(private readonly client: ApiClient) {}
 
-  libraries(signal?: AbortSignal): Promise<{ items: Folder[] }> {
-    return this.client.request('/libraries', { signal });
+  async libraries(signal?: AbortSignal): Promise<{ items: Folder[]; default_id?: string | null }> {
+    const result = await this.client.request<{ items: Folder[]; default_id?: string | null }>('/libraries', { signal });
+    if (!Array.isArray(result?.items) || result.items.some(folder =>
+      !folder || folder.kind !== 'folder' || folder.parent_id !== null || !folder.id || !folder.name || !folder.etag)) {
+      throw new Error('Invalid library list');
+    }
+    return result;
   }
   createLibrary(name: string): Promise<Folder> {
     return this.client.request('/libraries', { method: 'POST', body: { name } });
+  }
+
+  async renameLibrary(folder: Folder, name: string): Promise<Folder> {
+    const renamed = await this.rename(folder.id, name, folder.etag);
+    if (renamed.kind !== 'folder' || renamed.parent_id !== null || renamed.id !== folder.id) throw new Error('Invalid library rename response');
+    return renamed;
   }
 
   async roots(cursor?: string | null, sort: FolderSort = 'name_asc', signal?: AbortSignal): Promise<RootListing> {

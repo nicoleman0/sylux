@@ -240,29 +240,31 @@ async fn setup_once_login_create_list_rename_and_stale_preconditions() {
         .as_str()
         .unwrap()
         .into();
-    let root_id: String = app
-        .db
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT entry_id FROM entry WHERE parent_id IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    // The browser cannot query the DB; it must discover the root id/etag via
-    // the no-folder_id listing so it can seed folder creation and upload.
-    let (status, body, _) = app
-        .request("GET", "/folders/children", &[("cookie", &cookie)], "")
-        .await;
+    let write = [
+        ("origin", app.origin.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-csrf-token", csrf.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let (status, body, _) = app.request("GET", "/libraries", &[write[1]], "").await;
     assert_eq!(status, 200);
-    let listing = serde_json::from_str::<Value>(&body).unwrap();
-    assert_eq!(listing["root"]["id"].as_str().unwrap(), root_id);
     assert_eq!(
-        listing["root"]["etag"].as_str().unwrap(),
-        format!("\"{root_id}:1\""),
-        "root etag uses the id:generation form usable as upload parent_etag"
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"items": [], "default_id": null})
     );
+    assert_eq!(
+        app.request("GET", "/folders/children", &[write[1]], "")
+            .await
+            .0,
+        404
+    );
+    let (status, body, _) = app
+        .request("POST", "/libraries", &write, r#"{"name":"Projects"}"#)
+        .await;
+    assert_eq!(status, 201);
+    let root = serde_json::from_str::<Value>(&body).unwrap();
+    let root_id = root["id"].as_str().unwrap();
+    assert_eq!(root["etag"].as_str().unwrap(), format!("\"{root_id}:1\""));
     for name in ["bravo", "alpha"] {
         let (status, _, _) = app
             .request(
@@ -361,21 +363,20 @@ async fn setup_once_login_create_list_rename_and_stale_preconditions() {
         )
         .await;
     assert_eq!(status, 409);
+    let (_, body, _) = app.request("GET", "/libraries", &[write[1]], "").await;
+    let current = serde_json::from_str::<Value>(&body).unwrap();
+    let mut rename = write.to_vec();
+    rename.push(("if-match", current["items"][0]["etag"].as_str().unwrap()));
     let (status, body, _) = app
         .request(
             "PATCH",
             &format!("/entries/{root_id}"),
-            &[
-                ("origin", &app.origin),
-                ("cookie", &cookie),
-                ("x-csrf-token", &csrf),
-                ("if-match", "\"g1\""),
-                ("content-type", "application/json"),
-            ],
+            &rename,
             r#"{"name":"renamed-root"}"#,
         )
         .await;
-    assert_eq!(status, 404, "private root is immutable: {body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["id"], root_id);
     let counts: (i64, i64) = app
         .db
         .lock()

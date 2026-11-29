@@ -18,6 +18,35 @@ pub(crate) struct Grant {
     pub handle: String,
 }
 
+pub(crate) fn suggest_recipients(
+    db: &Connection,
+    owner: &str,
+    root: &str,
+    query: &str,
+) -> Result<Vec<String>, NamespaceError> {
+    namespace::folder_path(db, owner, root)?;
+    let query = query.trim();
+    if query.is_empty() || query.len() > 64 {
+        return Ok(Vec::new());
+    }
+    db.prepare(
+        "SELECT a.handle FROM account a
+         WHERE a.enabled=1 AND a.account_id<>?1 AND instr(a.handle,?3)>0
+           AND NOT EXISTS (
+               SELECT 1 FROM direct_grant g
+               WHERE g.root_id=?2 AND g.recipient_account_id=a.account_id
+           )
+         ORDER BY (a.handle=?3) DESC,a.handle LIMIT 10",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_map(params![owner, root, query.to_ascii_lowercase()], |row| {
+            row.get(0)
+        })?
+        .collect()
+    })
+    .map_err(|_| NamespaceError::Sql)
+}
+
 pub(crate) fn manage(
     db: &Connection,
     owner: &str,

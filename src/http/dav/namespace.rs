@@ -1,7 +1,7 @@
 use super::path::append_href;
 use crate::domain::{
     names::EntryName,
-    namespace::NamespaceError,
+    namespace::{LEGACY_LIBRARY_NAME, NamespaceError},
     upload::{folder_etag, revision_etag},
 };
 use axum::http::StatusCode;
@@ -119,7 +119,12 @@ pub(super) fn resolve(
             name,
         )?
         .ok_or(StatusCode::NOT_FOUND)?;
-        resource.href = append_href(&resource.href, &entry.name, entry.folder);
+        let href_name = if resource.entry.is_none() && name.key == LEGACY_LIBRARY_NAME.as_bytes() {
+            LEGACY_LIBRARY_NAME
+        } else {
+            &entry.name
+        };
+        resource.href = append_href(&resource.href, href_name, entry.folder);
         resource.entry = Some(entry);
     }
     Ok(resource)
@@ -131,16 +136,27 @@ pub(super) fn child(
     parent: Option<&str>,
     name: &EntryName,
 ) -> Result<Option<Entry>, StatusCode> {
-    let query = if parent.is_some() {
-        select_entries!("e.parent_id=?2 AND e.name_key=?3")
-    } else {
-        select_entries!(
-            "e.parent_id IS ?2 AND e.kind='folder' AND coalesce(e.library_name_key,CAST(e.library_display_name AS BLOB))=?3"
+    if parent.is_some() {
+        db.query_row(
+            select_entries!("e.parent_id=?2 AND e.name_key=?3"),
+            params![owner, parent, name.key],
+            Entry::from_row,
         )
-    };
-    db.query_row(query, params![owner, parent, name.key], Entry::from_row)
         .optional()
         .map_err(unavailable)
+    } else {
+        db.query_row(
+            select_entries!(
+                "e.parent_id IS NULL AND e.kind='folder' AND
+                 (coalesce(e.library_name_key,CAST(e.library_display_name AS BLOB))=?2
+                  OR (e.legacy_default=1 AND ?2=?3))"
+            ),
+            params![owner, name.key, LEGACY_LIBRARY_NAME.as_bytes()],
+            Entry::from_row,
+        )
+        .optional()
+        .map_err(unavailable)
+    }
 }
 
 pub(super) fn children(
