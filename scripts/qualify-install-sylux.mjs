@@ -9,12 +9,14 @@ const require = createRequire(new URL('../web/package.json', import.meta.url));
 const { chromium, expect } = require('@playwright/test');
 const fixture = process.argv[2];
 const version = process.env.SYLUX_QUALIFY_VERSION || 'v0.1.0-beta.9';
+const publishedBeta9 = version === 'v0.1.0-beta.9' && !process.env.SYLUX_QUALIFY_BUNDLE;
 const mode = process.env.SYLUX_QUALIFY_DOCKER || 'clean';
 const origin = 'https://127.0.0.1:3000';
 const handle = 'fixture-admin';
 const password = randomBytes(24).toString('hex');
 const payload = randomBytes(1024);
 const filename = 'first-upload.bin';
+const libraryName = 'Installer uploads';
 const phasePath = '/opt/sylux/phase';
 const authorizationPath = '/srv/sylux/secrets/setup.authorization';
 const installer = process.env.SYLUX_QUALIFY_WRAPPER
@@ -71,7 +73,21 @@ async function signIn(page) {
   await page.getByLabel('Account name').fill(handle);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: publishedBeta9 ? 'Files' : 'Libraries', level: 1, exact: true })).toBeVisible();
+}
+
+async function createFirstLibrary(page) {
+  await expect(page.getByText('No libraries yet.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'New library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'New library', exact: true });
+  await dialog.getByLabel('Library name').fill(libraryName);
+  await dialog.getByRole('button', { name: 'Create library', exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
+async function openLibrary(page) {
+  await page.getByRole('link', { name: libraryName, exact: true }).click();
+  await expect(page.getByRole('heading', { name: libraryName, level: 1, exact: true })).toBeVisible();
 }
 
 async function verifyDownload(page) {
@@ -83,6 +99,12 @@ async function verifyDownload(page) {
   ]);
   assert.equal(download.suggestedFilename(), filename);
   assert(readFileSync(await download.path()).equals(payload), 'Downloaded bytes differed');
+}
+
+async function signInAndVerifyDownload(page) {
+  await signIn(page);
+  if (!publishedBeta9) await openLibrary(page);
+  await verifyDownload(page);
 }
 
 let stage = 'installing Docker, Compose and Sylux on a clean host';
@@ -166,6 +188,11 @@ try {
     await expect(page.getByRole('status')).toContainText('Setup complete');
     stage = 'signing in as the new administrator';
     await signIn(page);
+    if (!publishedBeta9) {
+      stage = 'creating and opening the first library';
+      await createFirstLibrary(page);
+      await openLibrary(page);
+    }
     stage = 'uploading the first file through the browser';
     await page.getByLabel('Choose files to upload').setInputFiles({
       name: filename, mimeType: 'application/octet-stream', buffer: payload,
@@ -188,19 +215,13 @@ try {
   }, { timeout: 20_000 }).toBe('204');
   const restarted = started(id);
   assert.notEqual(restarted, before);
-  await session(browser, async page => {
-    await signIn(page);
-    await verifyDownload(page);
-  });
+  await session(browser, signInAndVerifyDownload);
 
   stage = 'rerunning without replacing the service';
   rerun('Sign in with your existing administrator credentials.', token);
   assert.equal(container(), id);
   assert.equal(started(id), restarted);
-  await session(browser, async page => {
-    await signIn(page);
-    await verifyDownload(page);
-  });
+  await session(browser, signInAndVerifyDownload);
   console.log('A fresh sign-in and byte-exact download passed after restart and unchanged same-version rerun.');
 
   stage = 'refusing a different release';
@@ -212,17 +233,14 @@ try {
   assert.equal(container(), id);
   assert.equal(started(id), stableStart);
   assert.equal(sudo('cat', phasePath), stablePhase);
-  await session(browser, async page => { await signIn(page); await verifyDownload(page); });
+  await session(browser, signInAndVerifyDownload);
 
   stage = 'starting the existing stopped service';
   sudo(...compose, 'stop', 'sylux');
   rerun('Sign in with your existing administrator credentials.', token);
   assert.equal(container(), id);
   assert.notEqual(started(id), restarted);
-  await session(browser, async page => {
-    await signIn(page);
-    await verifyDownload(page);
-  });
+  await session(browser, signInAndVerifyDownload);
   console.log('Same-version rerun also started the existing stopped container and preserved the upload.');
 } catch (error) {
   if (error instanceof assert.AssertionError && !error.generatedMessage) console.error(error.message);

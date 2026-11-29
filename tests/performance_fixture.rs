@@ -256,8 +256,9 @@ fn search_plan(db: &Connection) -> io::Result<Vec<String>> {
         .join(" ");
     let depth = include_str!("../src/domain/namespace.rs")
         .lines()
-        .find(|line| line.starts_with("pub(super) const MAX_ENTRY_DEPTH:"))
-        .and_then(|line| line.split('=').nth(1))
+        .find_map(|line| line.split_once("const MAX_ENTRY_DEPTH:"))
+        .and_then(|(_, declaration)| declaration.split_once('='))
+        .map(|(_, value)| value)
         .ok_or_else(|| fail("depth constant source changed"))?
         .trim()
         .trim_end_matches(';')
