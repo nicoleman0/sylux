@@ -3498,8 +3498,8 @@
             {#if accountNotice && !changePasswordOpen}<p role="status" class="form-notice">{accountNotice}</p>{/if}
           </section>
         {:else if settingsView && user.role === 'administrator'}
-          <section class="settings-content" inert={retainingRoute}>
-            <h1 id="settings-title" tabindex="-1">Settings</h1>
+          <section class="settings-content" class:appearance-settings={settingsTab === 'appearance'} inert={retainingRoute}>
+            {#if settingsTab !== 'appearance'}<h1 id="settings-title" tabindex="-1">Settings</h1>{/if}
             <nav class="settings-tabs" aria-label="Settings"><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'accounts' ? 'active' : ''} aria-current={settingsTab === 'accounts' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'accounts'; }}>Accounts</Button><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'instance' ? 'active' : ''} aria-current={settingsTab === 'instance' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'instance'; }}>Instance</Button><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'appearance' ? 'active' : ''} aria-current={settingsTab === 'appearance' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'appearance'; }}>Appearance</Button></nav>
             {#if settingsTab === 'accounts'}
               <section class="settings-section"><div class="section-heading"><div><h2 id="accounts-heading" tabindex="-1">Accounts</h2><p class="volume-space" aria-busy={allUsageState === 'loading'}>Data volume: <span class="volume-value">{allUsageState === 'loading' ? 'Loading…' : allUsage?.volume ? `${formatSize(allUsage.volume.available_bytes)} free of ${formatSize(allUsage.volume.total_bytes)}` : 'Unknown'}</span></p></div><div class="flex flex-wrap gap-2"><RefreshButton label="Refresh" busyLabel="Refreshing…" busy={accountsLoading} disabled={accountBusy} onclick={() => { if (accountsLoading || accountBusy) return; clearCompletedFeedback(); accountNotice = ''; void loadAccounts(); }} /><Button size="sm" disabled={accountBusy} onclick={(event) => { accountDialogTrigger = event.currentTarget; accountNotice = ''; createAccountOpen = true; }}>Create account</Button></div></div>
@@ -3894,6 +3894,8 @@
 </div>
 
 <style>
+  .appearance-settings { max-width: 1040px; }
+  .appearance-settings .settings-tabs { margin-top: 0; }
   #route-status { position: sticky; top: 8px; z-index: 1; width: fit-content; padding: 4px 8px; background: var(--background); }
   .route-placeholder { display: grid; gap: 14px; padding: 16px 0; }
   :is(#folder-title, #trash-heading, #account-title, #route-status, :global(#libraries-title)):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }

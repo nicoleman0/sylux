@@ -93,8 +93,8 @@
   onDestroy(() => { alive = false; imageRead++; releaseImages(); });
 </script>
 
-<section class="settings-section" aria-labelledby="appearance-heading">
-  <div class="section-heading"><div><h2 id="appearance-heading">Appearance</h2><p class="section-description">Applies to everyone. Images are public on the sign-in page.</p></div></div>
+<section class="settings-section appearance-section" aria-labelledby="settings-title">
+  <h1 id="settings-title" tabindex="-1">Appearance</h1>
   {#if loading}<p role="status">Loading appearance…</p>{/if}
   <form onsubmit={save} class="appearance-layout" aria-busy={busy}>
     <div class="appearance-fields">
@@ -107,17 +107,17 @@
         {/key}
       </fieldset>
       {#if reading}<p role="status">Reading image…</p>{/if}
-      <div class="appearance-actions"><Button type="submit" disabled={disabled || !changed} aria-busy={busy}>{busy ? 'Saving…' : 'Save appearance'}</Button><Button type="button" variant="outline" disabled={disabled || !changed} onclick={cancel}>Cancel</Button><Button type="button" variant="ghost" disabled={disabled} onclick={reset}>Reset defaults</Button></div>
     </div>
     <section aria-label="Appearance preview" class="appearance-preview-column">
-      <h3>Preview</h3><p class="section-description">Only you see these changes until you save.</p>
+      <h2>Preview</h2>
       <div class="appearance-preview appearance-defaults" style={surfaces ? appearanceStyle(draft, dark, surfaces) : ''}>
         <div class="preview-header"><BrandLogo url={draft.logoUrl} /><span>{instanceName}</span></div>
         <div class="preview-background" style:background-color={draft.loginBackgroundColor ?? 'var(--background)'} style:background-image={draft.loginImageUrl ? `url("${draft.loginImageUrl}")` : 'none'}>
-          <div class="preview-form"><h4>Sign in to {instanceName}</h4><span>Account name</span><div class="preview-input"></div><span>Password</span><div class="preview-input"></div><span class="preview-submit">Sign in</span></div>
+          <div class="preview-form"><h3>Sign in to {instanceName}</h3><span>Account name</span><div class="preview-input"></div><span>Password</span><div class="preview-input"></div><span class="preview-submit">Sign in</span></div>
         </div>
       </div>
     </section>
+    <div class="appearance-actions"><Button type="submit" disabled={disabled || !changed} aria-busy={busy}>{busy ? 'Saving…' : 'Save appearance'}</Button><Button type="button" variant="outline" disabled={disabled || !changed} onclick={cancel}>Cancel</Button><Button type="button" variant="ghost" disabled={disabled} onclick={reset}>Reset defaults</Button></div>
   </form>
   {#if error}<p role="alert" class="form-notice">{error}</p>{/if}
   {#if !loaded || uncertain}<Button variant="outline" class="mt-3" disabled={loading || busy} onclick={load}>Reload appearance</Button>{/if}
@@ -125,21 +125,25 @@
 </section>
 
 <style>
-  .appearance-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 1fr); gap: 32px; max-width: 960px; margin-top: 24px; }
+  .appearance-section { container-type: inline-size; }
+  .appearance-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 24px; }
+  #settings-title:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+  @container (min-width: 640px) {
+    .appearance-layout { grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); column-gap: 32px; }
+  }
   fieldset { display: grid; gap: 24px; min-width: 0; border: 0; padding: 0; }
   .appearance-field { display: grid; gap: 8px; min-width: 0; }
+  .appearance-field .section-description { margin: 0; }
   .color-control { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .color-control :global(input) { width: 44px; padding: 3px; cursor: pointer; }
-  .appearance-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-  h3 { font-weight: var(--weight-heading); margin-bottom: 4px; }
-  .appearance-preview { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-top: 12px; color: var(--foreground); }
+  .appearance-actions { display: flex; flex-wrap: wrap; gap: 8px; grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 16px; }
+  .appearance-preview { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-top: 8px; color: var(--foreground); }
   .preview-header { display: flex; align-items: center; gap: 10px; padding: 12px; background: var(--background); font-weight: var(--weight-heading); }
   .preview-header span { overflow-wrap: anywhere; }
   .preview-header :global(svg) { color: var(--primary); width: 25px; height: 25px; flex-shrink: 0; }
   .preview-background { padding: 30px 16px; background-size: cover; background-position: center; }
-  .preview-form { display: grid; gap: 10px; background: var(--background); color: var(--foreground); padding: 20px; border-radius: var(--radius); }
-  h4 { font-size: var(--type-brand); font-weight: var(--weight-heading); margin-bottom: 8px; overflow-wrap: anywhere; }
+  .preview-form { display: grid; gap: 10px; background: var(--background); color: var(--foreground); padding: 20px; width: min(100%, 24rem); margin-inline: auto; border-radius: var(--radius); }
+  h3 { font-size: var(--type-brand); font-weight: var(--weight-heading); margin-bottom: 8px; overflow-wrap: anywhere; }
   .preview-input { height: var(--input-height); border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); }
   .preview-submit { background: var(--primary); color: var(--primary-foreground); border-radius: calc(var(--radius) - 2px); padding: 8px; text-align: center; margin-top: 8px; font-weight: var(--weight-control); }
-  @media (max-width: 900px) { .appearance-layout { grid-template-columns: minmax(0, 1fr); } }
 </style>

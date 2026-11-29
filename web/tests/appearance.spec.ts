@@ -115,9 +115,22 @@ test('appearance validates local files, prevents duplicate saves and reconciles 
 test('appearance form fits both themes and narrow layout with keyboard focus', async ({ page }) => {
   await fixture(page);
   await settings(page);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Appearance');
+  const logo = page.getByLabel('Logo', { exact: true });
+  const preview = page.getByRole('region', { name: 'Appearance preview' });
+  const actions = page.locator('.appearance-actions');
   await page.getByLabel('Accent color', { exact: true }).fill('#fd81a4');
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
+    const fieldBox = (await logo.boundingBox())!;
+    const previewBox = (await preview.boundingBox())!;
+    const actionBox = (await actions.boundingBox())!;
+    if (width === 1440) {
+      expect(previewBox.x).toBeGreaterThan(fieldBox.x + fieldBox.width);
+    } else {
+      expect(previewBox.y).toBeGreaterThan(fieldBox.y + fieldBox.height);
+    }
+    expect(actionBox.y).toBeGreaterThan(previewBox.y + previewBox.height);
     for (const dark of [false, true]) {
       const isDark = await page.locator('html').evaluate(node => node.classList.contains('dark'));
       if (isDark !== dark) await page.getByRole('button', { name: dark ? 'Switch to dark mode' : 'Switch to light mode', exact: true }).click();
