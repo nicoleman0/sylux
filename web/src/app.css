@@ -130,8 +130,10 @@ h1:focus, h2:focus { outline: none; }
 .search-controls { display: flex; gap: 9px; align-items: center; }
 .search-controls input { min-width: 0; flex: 1; }
 .search-item-main { min-width: 0; padding: 7px 0; }
-.search-location { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-left: 29px; color: var(--muted-foreground); font-size: var(--type-meta); overflow-wrap: anywhere; }
-.search-location [data-slot="button"] { min-height: 30px; padding: 0 5px; }
+.search-location { display: grid; justify-items: start; justify-content: start; gap: 6px; min-width: 0; color: var(--muted-foreground); font-size: var(--type-meta); overflow-wrap: anywhere; }
+@media (min-width: 621px) { .search-location { padding-block: 7px; } }
+.search-location-path { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.search-location .search-open-folder { min-height: var(--control-height); padding-inline: 9px; color: var(--foreground); font-family: var(--font-ui); }
 .workspace-notice { margin-top: 20px; }
 .upload-form { display: flex; align-items: center; gap: 9px; }
 .file-row, .list-head { display: grid; grid-template-columns: minmax(0,1fr) 116px 44px; align-items: center; column-gap: 16px; padding: 0 7px 0 12px; border-bottom: 1px solid var(--border); }
@@ -337,12 +339,16 @@ h1:focus, h2:focus { outline: none; }
   .file-row.search-row, .list-head.search-head { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .search-head > .file-location { @apply sr-only; }
   .search-head > .file-location .sort-heading { display: none; }
-  .search-row > .file-location { grid-column: 2; grid-row: 2; margin: 0 0 8px; }
+  .search-row > .file-location { grid-column: 2; grid-row: 2; margin: 0 0 8px; padding-inline-start: 29px; }
   .search-row > .file-location span { overflow-wrap: anywhere; }
   .search-row .item-name { padding-bottom: 0; }
   .account-row, .account-head { grid-template-columns: minmax(0, 1fr) 80px 48px 44px; gap: 4px; }
   .account-row > .account-usage, .account-head > .account-usage { @apply sr-only; }
   .account-usage-summary { display: block; margin-top: 2px; }
+}
+
+@media (pointer: coarse) {
+  .search-location .search-open-folder { min-height: var(--control-height-touch); }
 }
 
 .entry-selection > label { display: grid; place-items: center; min-width: 44px; min-height: var(--control-height-touch); cursor: pointer; }
