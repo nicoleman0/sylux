@@ -61,12 +61,41 @@ async function labelLeft(label: Locator) {
   });
 }
 
+async function expectEmptyTrashCentered(status: Locator) {
+  await expect(status).toBeVisible();
+  const geometry = await status.evaluate(element => {
+    const workspace = element.closest('#main-content')!;
+    const table = element.previousElementSibling!;
+    const frame = workspace.getBoundingClientRect();
+    const { paddingLeft, paddingRight, paddingBottom } = getComputedStyle(workspace);
+    const { rowGap } = getComputedStyle(element.parentElement!);
+    const icon = element.querySelector('svg')!.getBoundingClientRect();
+    const copy = element.querySelector('span')!.getBoundingClientRect();
+    const left = Math.min(icon.left, copy.left);
+    const right = Math.max(icon.right, copy.right);
+    const top = table.getBoundingClientRect().bottom;
+    const bottom = frame.bottom - parseFloat(paddingBottom);
+    return {
+      xOffset: (left + right - frame.left - parseFloat(paddingLeft) - frame.right + parseFloat(paddingRight)) / 2,
+      yOffset: (icon.top + copy.bottom - top - bottom) / 2,
+      gap: parseFloat(rowGap),
+      belowSort: icon.top >= top,
+      insideWorkspace: copy.bottom <= bottom,
+    };
+  });
+  expect(Math.abs(geometry.xOffset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(geometry.yOffset)).toBeLessThanOrEqual(geometry.gap / 2 + 1);
+  expect(geometry.belowSort).toBe(true);
+  expect(geometry.insideWorkspace).toBe(true);
+}
+
 for (const theme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
     test(`compact Trash at ${width}px in ${theme} keeps recovery and duplicate context`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       const backend = await openTrash(page, width);
+      await expect.poll(() => page.locator('html').evaluate(root => root.classList.contains('dark'))).toBe(theme === 'dark');
       const trash = page.getByRole('region', { name: 'Trash', exact: true });
       const title = trash.getByRole('heading', { name: 'Trash', exact: true });
       const table = trash.getByRole('table', { name: 'Trash items' });
@@ -129,10 +158,11 @@ for (const theme of ['light', 'dark'] as const) {
       expect(removal.selected()).toEqual({ kind: 'all' });
       expect(removal.submissions()).toBe(1);
       const emptyStatus = trash.getByRole('status').filter({ hasText: /^Trash is empty!$/ });
-      await expect(emptyStatus).toBeVisible();
+      await expectEmptyTrashCentered(emptyStatus);
       await expect(trash.getByText('Trash is empty!', { exact: true })).toHaveCount(1);
       await expect(trash.locator('.trash-row')).toHaveCount(0);
       await expect(empty).toBeDisabled();
+      await page.screenshot({ path: test.info().outputPath(`trash-after-removal-${width}-${theme}.png`), animations: 'disabled' });
       await trash.getByRole('button', { name: 'Refresh trash', exact: true }).click();
       await expect(removed).toHaveCount(0);
       await expect(emptyStatus).toBeVisible();
@@ -176,7 +206,8 @@ test('a child can be restored after recovering its deleted parent', async ({ pag
   await expect(page.getByRole('button', { name: 'Restore Parent', exact: true })).toHaveCount(0);
   await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Restore Child.txt', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
+  await expect(page.getByText('Restored', { exact: true })).toBeVisible();
+  await expectEmptyTrashCentered(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ }));
   await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(1);
   await page.screenshot({ path: test.info().outputPath('trash-after-last-restore.png'), animations: 'disabled' });
 });

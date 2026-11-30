@@ -191,7 +191,7 @@ h1:focus, h2:focus { outline: none; }
 .setup-link { margin-top: 17px; padding: 0; color: var(--muted-foreground); font-size: var(--type-meta); }
 .trash-content > p { color: var(--muted-foreground); max-width: 65ch; }
 .trash-content > [data-slot="button"] { justify-self: start; }
-.workspace-main:has(> .trash-content-empty) { display: flex; }
+.workspace-main:has(> .trash-content-empty) { display: flex; flex-direction: column; }
 .trash-content-empty { flex: 1; display: flex; flex-direction: column; }
 .trash-empty-state { flex: 1; min-height: 5rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; color: var(--muted-foreground); }
 .trash-empty-state svg { width: 2rem; height: 2rem; }
