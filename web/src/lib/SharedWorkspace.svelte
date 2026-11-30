@@ -386,8 +386,8 @@
 <Dialog.Root open={!!change} onOpenChange={(open) => { if (!open && !retained) closeChange(); }}>
   {#if change}
     <Dialog.Content class="max-h-[85dvh] overflow-y-auto" inert={retained}
-      showCloseButton={!mutationBusy} escapeKeydownBehavior={mutationBusy ? 'ignore' : 'close'}
-      interactOutsideBehavior={mutationBusy ? 'ignore' : 'close'}
+      showCloseButton={!mutationBusy} escapeKeydownBehavior={mutationBusy || retained ? 'ignore' : 'close'}
+      interactOutsideBehavior={mutationBusy || retained ? 'ignore' : 'close'}
       onOpenAutoFocus={(event) => { if (nameInput) { event.preventDefault(); nameInput.focus(); nameInput.select(); } }}
       onCloseAutoFocus={async (event) => {
         event.preventDefault();

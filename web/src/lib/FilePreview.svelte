@@ -237,6 +237,8 @@
 
 <Dialog.Root open={!!entry} onOpenChange={(open) => { if (!open && !inert) close(); }}>
   <Dialog.Content {inert}
+    escapeKeydownBehavior={inert ? 'ignore' : 'close'}
+    interactOutsideBehavior={inert ? 'ignore' : 'close'}
     aria-describedby={isReader || mediaKind || editing ? descriptionId : undefined}
     class={isReader
       ? 'file-reader-shell !max-w-none !w-full !h-[100dvh] !max-h-none !rounded-none !gap-0 !p-0 !ring-0 overflow-hidden flex flex-col'

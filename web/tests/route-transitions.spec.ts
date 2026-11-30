@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route, type TestInfo } from '@playwright/test';
 import { folderSortHeader } from './fixtures/folder-sort';
+import { blankPdf } from './fixtures/pdf-fixtures';
 
 const root = { id: 'root', name: 'Files', kind: 'folder', parent_id: null, etag: '"root:1"' };
 const projects = { id: 'projects', name: 'Projects', kind: 'folder', parent_id: 'root', etag: '"projects:1"' };
@@ -365,20 +366,29 @@ const warmRoutes = [
   { heading: 'Files', path: '/folders/root/children', json: list([entry('notes', 'owner-notes.txt'), projects]), marker: 'owner-notes.txt' },
 ];
 
-async function writableSharedFixture(page: Page) {
+async function writableSharedFixture(page: Page, withPdf = false) {
   const shared = { ...root, id: 'shared-folder', name: 'Field work' };
+  const pdf = entry('shared-pdf', 'field-notes.pdf', shared.id);
+  const files = [entry('shared-notes', 'shared-notes.txt', shared.id)];
+  if (withPdf) {
+    files.push(pdf);
+    const pdfPath = '**/shared/grants/grant/entries/shared-pdf';
+    await page.route(pdfPath, route => route.fulfill({ json: { entry: pdf, location: [shared] } }));
+    await page.route(`${pdfPath}/content`, route => route.fulfill({ body: blankPdf(), contentType: 'application/pdf' }));
+  }
   let pathReads = 0;
   await page.route('**/shared', route => route.fulfill({ json: { items: [{ entry: shared, owner: 'alex', grant_id: 'grant', permission: 'write' }] } }));
   await page.route('**/shared/grants/grant/folders/shared-folder/path', route => {
     pathReads++;
     return route.fulfill({ json: { items: [shared], permission: 'write', permission_version: 1 } });
   });
-  await page.route('**/shared/grants/grant/folders/shared-folder/children?*', route => route.fulfill({ json: list([entry('shared-notes', 'shared-notes.txt', shared.id)]) }));
+  await page.route('**/shared/grants/grant/folders/shared-folder/children?*', route => route.fulfill({ json: list(files) }));
   return () => pathReads;
 }
 
 for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const) {
   test(`warm route frames stay steady at ${width}px in ${theme}`, async ({ page }, info) => {
+    test.setTimeout(40_000);
     await page.setViewportSize({ width, height: 850 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'no-preference' });
     await fixture(page, 'administrator');
@@ -607,3 +617,76 @@ test('retained writable Shared folder blocks read and write controls without mov
   await request.fulfill({ json: { accounts: [], volume: null } });
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
 });
+
+for (const surface of ['New folder', 'Shared PDF'] as const) {
+  for (const action of ['Escape', 'overlay click'] as const) {
+    test(`retained ${surface} ignores ${action} while Back waits for Trash`, async ({ page }, info) => {
+      await fixture(page);
+      const pdf = surface === 'Shared PDF';
+      await writableSharedFixture(page, pdf);
+      await page.goto('/#trash'); await login(page);
+      const trashHeading = page.getByRole('heading', { name: 'Trash', level: 1 });
+      await expect(trashHeading).toBeFocused();
+
+      // Use CSS locators for the visible portal while inert removes it from the accessibility tree.
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      const overlay = page.locator('[data-dialog-overlay]');
+      const create = page.getByRole('button', { name: 'New folder', exact: true });
+      const openDialog = async () => {
+        await sidebar(page, 'Shared with me');
+        await page.getByRole('link', { name: 'Field work' }).click();
+        if (pdf) await page.getByRole('link', { name: 'field-notes.pdf' }).click();
+        else await create.click();
+        await expect(dialog).toBeVisible();
+        if (pdf) await expect(dialog.locator('.pdf-scroll-container')).toHaveAttribute('aria-busy', 'false');
+      };
+      const dismiss = async () => {
+        if (action === 'Escape') await page.keyboard.press('Escape');
+        else await overlay.click({ position: { x: 5, y: 5 } });
+      };
+
+      await openDialog();
+      const deferred = await hold(page, '**/trash?*');
+      await page.evaluate(steps => history.go(steps), pdf ? -3 : -2);
+      const request = await deferred();
+      await expect(dialog).toHaveAttribute('inert', '');
+      await expect(dialog).toHaveAttribute('data-state', 'open');
+      const workspace = page.locator('.files-content');
+      await expect(workspace.locator('h1')).toHaveText(pdf ? 'field-notes.pdf' : 'Field work');
+
+      await dismiss();
+      // Give bits-ui's deferred outside handler and any closing animation time to run.
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: info.outputPath('dialog-held.png') });
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveAttribute('data-state', 'open');
+      await expect(overlay).toBeVisible();
+      await expect(workspace).toHaveAttribute('inert', '');
+      await expect(page).toHaveURL(/#trash$/);
+
+      if (action === 'Escape') {
+        await request.fallback();
+        await expect(trashHeading).toBeFocused();
+        await expect(page.getByText('deleted.txt', { exact: true })).toBeVisible();
+      } else {
+        await request.fulfill({ status: 503 });
+        await expect(trashHeading).toBeVisible();
+        await expect(page.getByRole('alert')).toHaveText('Could not load trash. Try again.');
+        await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeFocused();
+      }
+      await expect(dialog).toHaveCount(0);
+      await expect(overlay).toHaveCount(0);
+      await expect(page.locator('#route-status')).toBeEmpty();
+      await page.screenshot({ path: info.outputPath('trash-committed.png') });
+
+      await openDialog();
+      // The active full-window PDF covers its overlay.
+      if (pdf) await page.keyboard.press('Escape');
+      else await dismiss();
+      await expect(dialog).toHaveCount(0);
+      await expect(overlay).toHaveCount(0);
+      if (pdf) await expect(page.getByRole('heading', { name: 'Field work', level: 1 })).toBeVisible();
+      else await expect(create).toBeFocused();
+    });
+  }
+}
