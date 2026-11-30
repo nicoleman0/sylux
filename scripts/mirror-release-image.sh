@@ -111,7 +111,8 @@ PY
 
 publish_mirror() {
   local image_id manifest
-  check_release_publish_ref "$RELEASE_VERSION" || fail 'Release tag is not authorized.'
+  check_release_publish_request "$RELEASE_VERSION" || fail 'Release publication is not authorized.'
+  check_release_tag "$RELEASE_VERSION" "$RELEASE_SOURCE" || fail 'The remote tag does not point to the qualified source.'
   [[ "$QUALIFIED_MANIFEST" =~ ^[a-f0-9]{64}$ ]] || fail 'Missing qualified bundle checksum.'
   work=$(mktemp -d)
   trap 'rm -rf -- "${work:?}"' EXIT
@@ -131,7 +132,7 @@ publish_mirror() {
   printf '%s' "$MIRROR_TOKEN" | crane auth login index.docker.io --username "$MIRROR_USERNAME" --password-stdin
   unset MIRROR_TOKEN
   mirror_image "ghcr.io/$GITHUB_REPOSITORY" "index.docker.io/$MIRROR_REPOSITORY" \
-    "$RELEASE_VERSION" "$GITHUB_SHA" "$image_id"
+    "$RELEASE_VERSION" "$RELEASE_SOURCE" "$image_id"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

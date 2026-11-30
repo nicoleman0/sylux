@@ -15,6 +15,9 @@ on:
       version:
         required: true
         type: string
+      source_commit:
+        required: true
+        type: string
       manifest:
         required: true
         type: string
@@ -49,14 +52,14 @@ jobs:
 
   mirror:
     if: >-
-      github.event_name == 'push' && github.ref == format('refs/tags/{0}', inputs.version) &&
-      github.event.created && !github.event.forced && !github.event.deleted &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository == 'nicoleman0/sylux' && !github.event.repository.private &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_SOURCE: ${{ inputs.source_commit }}
       QUALIFIED_MANIFEST: ${{ inputs.manifest }}
       MIRROR_REPOSITORY: ${{ inputs.repository }}
       MIRROR_USERNAME: ${{ inputs.username }}

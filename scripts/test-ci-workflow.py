@@ -7,6 +7,12 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_WORKFLOW = ROOT / '.github/workflows/beta-release.yml'
+
+
+def release_job(name):
+    source = RELEASE_WORKFLOW.read_text()
+    return re.search(rf'^  {name}:\n(.*?)(?=^  [a-z-]+:\n|\Z)', source, re.M | re.S)[1]
 
 
 def gate_script():
@@ -26,21 +32,55 @@ class RequiredChecks(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_release_artifact_download_and_concurrency_contract(self):
-        source = (ROOT / '.github/workflows/beta-release.yml').read_text()
-        self.assertIn('group: beta-release-${{ github.event_name }}', source,
-                      'Separate dispatch and publication concurrency groups.')
-        downloads = re.findall(r'uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093[^\n]*\n        with:\n((?:          [^\n]*\n)+)', source)
-        identities = []
-        for download in downloads:
-            identity = re.search(r'artifact-ids: \$\{\{ needs\.([a-z-]+)\.outputs\.artifact \}\}', download)
-            self.assertIsNotNone(identity, 'Download artifacts by the producing job’s ID.')
-            identities.append(identity[1])
-            self.assertIn('merge-multiple: true', download,
-                          'ID downloads must extract directly into the verifier path.')
-        self.assertCountEqual(identities, ['qualify'] * 4 + ['native-qualify'])
-        self.assertIn("needs.native-qualify.result == 'success'", source)
-        self.assertIn('path: release/docker', source)
-        self.assertIn('path: release/native', source)
+        source = RELEASE_WORKFLOW.read_text()
+        self.assertIn("inputs.operation == 'publish' && 'publish' || github.run_id", source,
+                      'Serialize publication independently of qualification and dry runs.')
+        self.assertNotIn('  push:', source, 'A tag push must not start qualification or publication.')
+        for consumer in ('installer-qualify', 'upgrade-qualify', 'native-qualify', 'recovery-qualify'):
+            with self.subTest(consumer=consumer):
+                job = release_job(consumer)
+                self.assertRegex(job, r'needs: (?:package|\[request, package\])\n')
+                self.assertIn('actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093', job)
+                self.assertIn('artifact-ids: ${{ needs.package.outputs.artifact }}', job)
+                self.assertIn('merge-multiple: true', job)
+        for job in ('rehearse', 'publish'):
+            with self.subTest(job=job):
+                self.assertIn('needs: request', release_job(job))
+                self.assertIn(f'bash scripts/promote-release.sh {job}', release_job(job))
+        self.assertNotIn('contents: write', release_job('rehearse'))
+        self.assertIn('needs: publish', release_job('ghcr'))
+        self.assertIn('needs: [publish, ghcr]', release_job('docker-hub'))
+
+    def test_release_browser_coverage_and_receipt_gate(self):
+        smoke = release_job('web-smoke')
+        self.assertIn('needs: request', smoke)
+        self.assertIn('shard: [1, 2, 3, 4]', smoke)
+        self.assertIn('smoke -- --forbid-only --workers=2 --shard=${{ matrix.shard }}/4', smoke)
+
+        receipt = release_job('qualification-receipt')
+        expected = {'request', 'source-qualify', 'web-smoke', 'package', 'recovery-qualify',
+                    'installer-qualify', 'upgrade-qualify', 'native-qualify'}
+        self.assertEqual(set(re.search(r'needs: \[([^\]]+)\]', receipt)[1].split(', ')), expected)
+        block = receipt.split('        run: |\n', 1)[1].split('      - name:', 1)[0]
+        gate = '\n'.join(line[10:] for line in block.splitlines())
+        required = ('REQUEST', 'SOURCE', 'BROWSER', 'PACKAGE', 'RECOVERY', 'INSTALLER', 'NATIVE')
+
+        def verify(channel, upgrade, **overrides):
+            env = dict(os.environ, CHANNEL=channel, UPGRADE_RESULT=upgrade,
+                       **{f'{item}_RESULT': 'success' for item in required})
+            env.update(overrides)
+            return subprocess.run(['bash', '-e', '-c', gate], env=env,
+                                  capture_output=True, text=True).returncode
+
+        self.assertEqual(verify('stable', 'success'), 0)
+        self.assertEqual(verify('beta', 'skipped'), 0)
+        for channel, upgrade in (('stable', 'skipped'), ('stable', 'failure'),
+                                 ('beta', 'failure'), ('beta', 'success')):
+            self.assertNotEqual(verify(channel, upgrade), 0)
+        for item in required:
+            for result in ('failure', 'cancelled', 'skipped', ''):
+                with self.subTest(item=item, result=result):
+                    self.assertNotEqual(verify('stable', 'success', **{f'{item}_RESULT': result}), 0)
 
     def test_contract_targets_are_in_required_native_checks(self):
         manifest = tomllib.loads((ROOT / 'Cargo.toml').read_text())

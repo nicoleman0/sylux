@@ -25,27 +25,58 @@ status=0
 [[ "$status" == 1 ]]
 echo 'Release channel and installer argument contracts passed.'
 
-GITHUB_EVENT_NAME=push
+GITHUB_EVENT_NAME=workflow_dispatch
 GITHUB_REPOSITORY=nicoleman0/sylux
 GITHUB_ACTOR=nicoleman0
 GITHUB_TRIGGERING_ACTOR=nicoleman0
-GITHUB_REF=refs/tags/v0.1.0
-check_release_publish_ref v0.1.0
-GITHUB_REF=refs/tags/v0.1.0-beta.10 check_release_publish_ref v0.1.0-beta.10
+GITHUB_REF=refs/heads/main
+check_release_publish_request v0.1.0
+check_release_publish_request v0.1.0-beta.10
 reject_publish() {
-  if check_release_publish_ref "$1"; then
-    fail 'Accepted an unauthorized release event or ref.'
+  if check_release_publish_request "$1"; then
+    fail 'Accepted an unauthorized release request.'
   fi
 }
-GITHUB_EVENT_NAME=workflow_dispatch reject_publish v0.1.0
-GITHUB_REF=refs/heads/main reject_publish v0.1.0
-GITHUB_REF=refs/heads/v0.1.0 reject_publish v0.1.0
-GITHUB_REF=refs/tags/latest reject_publish latest
+GITHUB_EVENT_NAME=push reject_publish v0.1.0
+GITHUB_REF=refs/tags/v0.1.0 reject_publish v0.1.0
+GITHUB_REF=refs/heads/other reject_publish v0.1.0
 GITHUB_REPOSITORY=other/sylux reject_publish v0.1.0
 GITHUB_ACTOR=other reject_publish v0.1.0
 GITHUB_TRIGGERING_ACTOR=other reject_publish v0.1.0
-reject_publish v0.1.1
-echo 'Publish event, repository, owner and exact tag contracts passed.'
+reject_publish latest
+echo 'Publish dispatch, repository, owner and main-ref contracts passed.'
+
+(
+  version=v0.1.0
+  fixture_ref="refs/tags/$version"
+  commit=0123456789abcdef0123456789abcdef01234567
+  tag_object=abcdef0123456789abcdef0123456789abcdef01
+  other=ffffffffffffffffffffffffffffffffffffffff
+  git() {
+    [[ $# == 4 && "$1" == ls-remote && "$2" == origin &&
+      "$3" == "$fixture_ref" && "$4" == "$fixture_ref^{}" ]] ||
+      fail 'Expected an exact release tag lookup.'
+    printf '%s\n' "$fixture_refs"
+  }
+
+  fixture_refs=$(printf '%s\t%s\n' "$commit" "$fixture_ref")
+  check_release_tag "$version" "$commit" || fail 'Rejected a matching lightweight release tag.'
+
+  fixture_refs=$(printf '%s\t%s\n%s\t%s^{}\n' "$tag_object" "$fixture_ref" "$commit" "$fixture_ref")
+  check_release_tag "$version" "$commit" || fail 'Rejected a matching annotated release tag.'
+
+  fixture_refs=$(printf '%s\t%s\n%s\t%s^{}\n' "$tag_object" "$fixture_ref" "$other" "$fixture_ref")
+  if check_release_tag "$version" "$commit"; then
+    fail 'Accepted an annotated release tag pointing to another commit.'
+  fi
+
+  fixture_refs=
+  [[ -z "$(release_tag_target "$version")" ]] || fail 'Expected no target for a missing release tag.'
+  if check_release_tag "$version" "$commit"; then
+    fail 'Accepted a missing release tag.'
+  fi
+)
+echo 'Lightweight, annotated, mismatched and missing release tag contracts passed.'
 
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
@@ -79,3 +110,5 @@ reject "$version" "$revision" "$manifest"
 [[ "$(verify_bundle "$fixture" "$version")" == "$revision" ]]
 reject "$version" "$revision"
 echo 'Exact release bundle and legacy installer asset contracts passed.'
+
+python3 scripts/test-release-promotion.py

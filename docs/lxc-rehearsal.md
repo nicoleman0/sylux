@@ -41,9 +41,10 @@ the exact version tag absent from the Docker engine to avoid disturbing an
 existing image. The packager leaves the verified image loaded.
 
 For the candidate, use the downloadable `sylux-native-<run-id>-<attempt>`
-artifact from `beta-release.yml`. A branch dispatch takes an exact version such
-as `v0.1.0` and runs qualification without publishing. Record the checkout SHA,
-the workflow attempt, and the native manifest SHA-256 in the job summary.
+artifact from the [release qualification](releasing.md#qualify). A branch
+dispatch takes an exact version and commit and runs qualification without
+publishing. Record the checkout SHA, the run ID and the native manifest SHA-256
+from the qualification receipt.
 Extract into an empty directory with just the three native files. To build
 locally, commit the source first and run `scripts/package-beta.sh VERSION OUTPUT`.
 On an isolated Docker engine with that exact tag absent, run
