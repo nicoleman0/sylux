@@ -196,42 +196,95 @@ for (const moveAway of [false, true]) {
   });
 }
 
-test('slow route retains an inert view, reports pending once, and retries the failed destination', async ({ page }, info) => {
-  await fixture(page); await page.goto('/#files/root'); await login(page);
-  const heading = page.getByRole('heading', { level: 1, name: 'Files', exact: true });
-  await expect(heading).toBeFocused();
-  const deferred = await hold(page, '**/trash?*');
-  await sidebar(page, 'Trash');
-  const request = await deferred();
-  const status = page.locator('#route-status');
-  await expect(status).toHaveText('Opening Trash…');
-  await expect(status).toHaveAttribute('aria-live', 'polite');
-  await expect(status).toHaveAttribute('aria-atomic', 'true');
-  await expect(status).toHaveCSS('position', 'absolute');
-  await expect(status).toHaveCSS('height', '1px');
-  await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
-  await expect(page.locator('.files-content')).toContainText('owner-notes.txt');
-  const trigger = page.getByRole('button', { name: 'Trash', exact: true });
-  await expect(trigger).toHaveAttribute('aria-busy', 'true');
-  await page.locator('button[aria-label="Open Projects"]').evaluate(element => (element as HTMLElement).focus());
-  await expect(trigger).toBeFocused();
-  const repeated: string[] = [];
-  page.on('request', request => {
-    if (new URL(request.url()).pathname === '/trash') repeated.push(request.url());
+for (const theme of ['light', 'dark'] as const) for (const outcome of ['empty', '503'] as const) {
+  test(`warm Trash retains Files until ${outcome} in ${theme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await fixture(page); await page.goto('/#files/root'); await login(page);
+    const heading = page.getByRole('heading', { level: 1, name: 'Files', exact: true });
+    await expect(heading).toBeFocused();
+    await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
+    await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator('.files-content').evaluate(element =>
+      Promise.allSettled(element.getAnimations({ subtree: true }).map(animation => animation.finished)));
+    const emptyCopy = page.getByText('Trash is empty!', { exact: true });
+    const emptyStatus = page.getByRole('status').filter({ hasText: /^Trash is empty!$/ });
+    const trashHeading = page.getByRole('heading', { level: 1, name: 'Trash', exact: true });
+    const baseline = await page.evaluate(() => new Promise<Frame>(resolve => {
+      window.routeFrames = [];
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.routeFrames.at(-1)!)));
+    }));
+    await page.screenshot({ path: info.outputPath('files-before.png') });
+    const deferred = await hold(page, '**/trash?*');
+    await sidebar(page, 'Trash');
+    const request = await deferred();
+    const status = page.locator('#route-status');
+    await expect(status).toHaveText('Opening Trash…');
+    await expect(status).toHaveAttribute('aria-live', 'polite');
+    await expect(status).toHaveAttribute('aria-atomic', 'true');
+    await expect(status).toHaveCSS('position', 'absolute');
+    await expect(status).toHaveCSS('height', '1px');
+    await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
+    await expect(page.locator('.files-content')).toContainText('owner-notes.txt');
+    const trigger = page.getByRole('button', { name: 'Trash', exact: true });
+    await expect(trigger).toHaveAttribute('aria-busy', 'true');
+    if (outcome === '503') {
+      await page.locator('button[aria-label="Open Projects"]').evaluate(element => (element as HTMLElement).focus());
+      await expect(trigger).toBeFocused();
+      const repeated: string[] = [];
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/trash') repeated.push(request.url());
+      });
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('Opening Trash…');
+      expect(repeated).toEqual([]);
+    }
+    await expect(emptyCopy).toHaveCount(0);
+    await expect(trashHeading).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('files-held.png') });
+    const frames = await page.evaluate(() => window.routeFrames);
+    const retained = frames.slice(frames.findIndex(frame => frame.inert));
+    expect(retained.length).toBeGreaterThan(1);
+    await info.attach('held-frames', { body: JSON.stringify({ baseline, retained }, null, 2), contentType: 'application/json' });
+    for (const frame of retained) {
+      expect(frame).toMatchObject({
+        heading: 'Files', content: true, inert: true, pendingCopy: [],
+        location: baseline.location, marker: baseline.marker, text: baseline.text,
+        geometry: baseline.geometry, controls: baseline.controls,
+      });
+    }
+    if (outcome === '503') {
+      await request.fulfill({ status: 503 });
+      await expect(page.getByRole('alert')).toHaveText('Could not load trash. Try again.');
+      await expect(trashHeading).toBeVisible();
+      await expect(page.locator('.files-content')).toHaveCount(0);
+      await expect(emptyCopy).toHaveCount(0);
+      await expect(status).toBeEmpty();
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await expect(retry).toBeEnabled();
+      await expect(retry).toBeFocused();
+      await page.screenshot({ path: info.outputPath('trash-failed.png') });
+      const retryDeferred = await hold(page, '**/trash?*');
+      await page.keyboard.press('Enter');
+      const retryRequest = await retryDeferred();
+      await expect(page.getByRole('region', { name: 'Trash', exact: true })).toHaveAttribute('aria-busy', 'true');
+      await expect(page.getByText('Loading trash…', { exact: true })).toBeVisible();
+      await expect(emptyCopy).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath('trash-retrying.png') });
+      await retryRequest.fulfill({ json: list([]) });
+    } else {
+      await request.fulfill({ json: list([]) });
+    }
+    await expect(emptyStatus).toBeVisible();
+    await expect(emptyCopy).toHaveCount(1);
+    await expect(page.locator('.files-content')).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(status).toBeEmpty();
+    await expect(trashHeading).toBeFocused();
+    await page.screenshot({ path: info.outputPath('trash-empty.png') });
+    await expect(trashHeading).toBeFocused();
   });
-  await page.keyboard.press('Enter');
-  await expect(status).toHaveText('Opening Trash…');
-  await page.screenshot({ path: info.outputPath('slow-trash.png') });
-  expect(repeated).toEqual([]);
-  await request.fulfill({ status: 503 });
-  await expect(page.getByRole('alert')).toHaveText('Could not load trash. Try again.');
-  await expect(status).toBeEmpty();
-  const retry = page.getByRole('button', { name: 'Try again', exact: true });
-  await expect(retry).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(page.getByText('deleted.txt', { exact: true })).toBeVisible();
-  await expect(page.getByRole('alert')).toHaveCount(0);
-});
+}
 
 for (const ending of ['sign-out', 'expired'] as const) {
   test(`late private navigation cannot survive ${ending} and a replacement account`, async ({ page }) => {
