@@ -4,10 +4,11 @@
   import type { ApiClient } from './api';
   import { tick } from 'svelte';
   import { ListingApi, type Entry, type FileEntry } from './listing';
+  import ImagePreview from './ImagePreview.svelte';
   import PublicFolderNotice from './PublicFolderNotice.svelte';
   import { publicFolderNotice } from './public-folder-notice.svelte';
   import { TEXT_EDIT_LIMIT, TextSave, draftBytes, editorText, preserveLineEndings, type TextEditState } from './text-edit';
-  import { loadPreview, mediaPreviewKind, type MediaPreview, type Preview } from './preview';
+  import { isImagePreviewName, loadPreview, mediaPreviewKind, type MediaPreview, type Preview } from './preview';
   import { getPdfPreviewCompatibilityError } from './pdf-compatibility';
   import XIcon from '@lucide/svelte/icons/x';
   import DownloadIcon from '@lucide/svelte/icons/download';
@@ -32,6 +33,8 @@
   let downloadButton: HTMLElement | null = $state(null);
   const descriptionId = $props.id();
   const isPdf = $derived(entry?.name.split('.').at(-1)?.toLowerCase() === 'pdf');
+  const isImage = $derived(entry?.kind === 'file' && isImagePreviewName(entry.name));
+  const isReader = $derived(isPdf || isImage);
   const mediaKind = $derived(entry?.kind === 'file' ? mediaPreviewKind(entry.name) : null);
 
   let editBusy = $state<'save' | 'cancel' | null>(null);
@@ -234,9 +237,9 @@
 
 <Dialog.Root open={!!entry} onOpenChange={(open) => { if (!open && !inert) close(); }}>
   <Dialog.Content {inert}
-    aria-describedby={isPdf || mediaKind || editing ? descriptionId : undefined}
-    class={isPdf
-      ? 'pdf-reader-shell !max-w-none !w-full !h-[100dvh] !max-h-none !rounded-none !gap-0 !p-0 !ring-0 overflow-hidden flex flex-col'
+    aria-describedby={isReader || mediaKind || editing ? descriptionId : undefined}
+    class={isReader
+      ? 'file-reader-shell !max-w-none !w-full !h-[100dvh] !max-h-none !rounded-none !gap-0 !p-0 !ring-0 overflow-hidden flex flex-col'
       : mediaKind === 'audio'
         ? '!max-w-xl w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] flex flex-col gap-4 p-4 sm:p-6'
         : '!max-w-[calc(100vw-1rem)] w-[calc(100vw-1rem)] h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] overflow-hidden flex flex-col gap-4 p-4 sm:!max-w-[min(92vw,1400px)] sm:w-[92vw] sm:h-[88dvh] sm:max-h-[88dvh] sm:gap-6 sm:p-6'}
@@ -249,11 +252,11 @@
     }}
     onCloseAutoFocus={(event) => event.preventDefault()}
   >
-    {#if isPdf}
-      <header class="reader-header">
+    {#if isReader}
+      <header class="reader-header" class:image-reader-header={isImage}>
         <Button variant="ghost" size="icon" aria-label="Close preview" title="Close preview" onclick={onclose}><XIcon /></Button>
         <Dialog.Title class="min-w-0 flex-1 truncate text-sm" title={entry?.name}><span class="sr-only">Preview </span>{entry?.name}</Dialog.Title>
-        <p id={descriptionId} class="sr-only">PDF reader</p>
+        <p id={descriptionId} class="sr-only">{isPdf ? 'PDF reader' : 'Image viewer'}</p>
         <Button variant="ghost" size="icon" aria-label="Download file" title="Download file" onclick={ondownload}><DownloadIcon /></Button>
       </header>
     {:else if mediaKind}
@@ -269,7 +272,7 @@
       {/if}
     </Dialog.Header>
     {/if}
-    <div class={isPdf ? 'reader-body min-h-0 min-w-0 flex-1 overflow-hidden' : 'min-h-0 min-w-0 flex-1 overflow-auto'} aria-busy={!editing && !preview && !error}>
+    <div class={isReader ? ['reader-body min-h-0 min-w-0 flex-1 overflow-hidden', isImage && 'flex flex-col'] : 'min-h-0 min-w-0 flex-1 overflow-auto'} aria-busy={!editing && !preview && !error}>
       {#if editing && draft}
         <textarea bind:this={textarea} aria-label="File content" aria-invalid={tooLarge || undefined}
           aria-describedby={editError || tooLarge ? 'text-edit-error' : undefined} spellcheck={false}
@@ -287,7 +290,10 @@
       {:else if preview?.kind === 'text'}
         <pre class="bg-muted max-h-full overflow-auto rounded-md p-4 font-mono text-sm whitespace-pre-wrap break-words">{preview.text || 'This file is empty.'}</pre>
       {:else if preview?.kind === 'image'}
-        <img src={imageUrl} alt={entry?.name ?? 'File preview'} class="mx-auto max-h-full max-w-full object-contain" onerror={() => { error = 'This image could not be displayed. Download the file to open it.'; }} />
+        {#key imageUrl}
+          <ImagePreview src={imageUrl} name={entry?.name ?? 'File preview'}
+            onerror={() => { error = 'This image could not be displayed. Download the file to open it.'; }} />
+        {/key}
       {:else if preview?.kind === 'video' || preview?.kind === 'audio'}
         {#key preview}
           <div class="flex h-full min-h-0 items-center justify-center">
@@ -339,7 +345,7 @@
           </Button>
         </div>
       </Dialog.Footer>
-    {:else if !isPdf}
+    {:else if !isReader}
       <Dialog.Footer class={mediaKind ? 'shrink-0 flex-row flex-wrap justify-end' : 'shrink-0'}>
         <Button variant="outline" onclick={close}>Close preview</Button>
         <Button bind:ref={downloadButton} variant={!readOnly && preview?.kind === 'text' && preview.edit && !draft ? 'outline' : 'default'} onclick={ondownload}>Download file</Button>
@@ -354,6 +360,7 @@
 <style>
   .reader-header { display: flex; align-items: center; gap: 0.5rem; padding: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); flex-shrink: 0; }
   .reader-body > :global(p), .reader-body > :global(.grid) { margin: 1rem; }
-  :global(.pdf-reader-shell[data-state]), :global(.pdf-reader-shell) { animation: none; }
+  :global(.file-reader-shell[data-state]), :global(.file-reader-shell) { animation: none; }
+  @media (pointer: coarse) { .image-reader-header :global(button) { min-width: var(--control-height-touch); } }
   .media-player:focus-visible { outline-offset: -2px; }
 </style>

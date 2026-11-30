@@ -3532,8 +3532,8 @@
             {#if accountNotice && !changePasswordOpen}<p role="status" class="form-notice">{accountNotice}</p>{/if}
           </section>
         {:else if settingsView && user.role === 'administrator'}
-          <section class="settings-content" inert={retainingRoute} aria-busy={restorationPending}>
-            <h1 id="settings-title" tabindex="-1">Settings</h1>
+          <section class="settings-content" class:appearance-settings={settingsTab === 'appearance'} inert={retainingRoute} aria-busy={restorationPending}>
+            <h1 id="settings-title" tabindex="-1">{settingsTab === 'appearance' ? 'Appearance' : 'Settings'}</h1>
             {#if initialRoutePending}{@render routePlaceholder()}{:else}
             <nav class="settings-tabs" aria-label="Settings"><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'accounts' ? 'active' : ''} aria-current={settingsTab === 'accounts' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'accounts'; }}>Accounts</Button><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'instance' ? 'active' : ''} aria-current={settingsTab === 'instance' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'instance'; }}>Instance</Button><Button disabled={instanceBusy} variant="ghost" class={settingsTab === 'appearance' ? 'active' : ''} aria-current={settingsTab === 'appearance' ? 'page' : undefined} onclick={() => { clearCompletedFeedback(); settingsTab = 'appearance'; }}>Appearance</Button></nav>
             {#if settingsTab === 'accounts'}
@@ -3928,6 +3928,9 @@
 </div>
 
 <style>
+  .appearance-settings { max-width: 1040px; }
+  .appearance-settings .settings-tabs { max-width: 680px; }
+  #settings-title:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
   .route-placeholder { display: grid; gap: 14px; padding: 16px 0; }
   :is(#folder-title, #trash-heading, #account-title, :global(#libraries-title)):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
   .route-placeholder span { height: var(--control-height); background: var(--muted); border-radius: var(--radius); }
