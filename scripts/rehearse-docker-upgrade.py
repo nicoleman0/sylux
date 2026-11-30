@@ -277,7 +277,7 @@ def verify_revoked_grant(admin, member, library, entry_id):
           "Unexpected grant in owner inventory.")
 
 
-def verify_grants(trust, state, baseline):
+def verify_grants(trust, state, baseline, *, migrated):
     admin, member, _ = sign_in_both(trust, state["credentials"])
     library, entry_id = baseline["library"], baseline["entry_id"]
     libraries = items(admin, "owner library inventory", "/libraries")
@@ -289,7 +289,10 @@ def verify_grants(trust, state, baseline):
     active = baseline["active"]
     grants = admin.data("owner active grant inventory", "GET",
                         f"/entries/{active['library_id']}/direct-grants", 200)["items"]
-    check(grants == [active["grant"]], "Owner active grant differed.")
+    expected_grant = active["grant"].copy()
+    if migrated:
+        expected_grant.update(permission="read", permission_version=1, allow_public_link_writes=False)
+    check(grants == [expected_grant], "Owner active grant differed.")
     incoming = member.data("member incoming shares", "GET", "/shared", 200)["items"]
     check([item["entry"]["id"] for item in incoming] == [active["library_id"]], "Active grant missing or unexpected shares.")
     check([item["id"] for item in items(member, "active shared listing", f"/shared/folders/{active['library_id']}/children")] == [active["entry_id"]], "Active grant listing differed.")
@@ -368,13 +371,14 @@ def main():
         state["snapshot"] = snapshot(trust, state, release)
         save(baseline, state)
         evidence("Seeded two local accounts, a nested folder, four original files, retained Trash and active/revoked download links.")
-    elif phase in ("verify", "trash-bytes", "grants", "verify-grants"):
+    elif phase in ("verify", "trash-bytes", "grants", "verify-grants", "verify-migrated-grants"):
         state = json.loads(baseline.read_text())
         if phase == "grants":
             save(grant_baseline, grants(trust, state))
             return
-        if phase == "verify-grants":
-            verify_grants(trust, state, json.loads(grant_baseline.read_text()))
+        if phase in ("verify-grants", "verify-migrated-grants"):
+            verify_grants(trust, state, json.loads(grant_baseline.read_text()),
+                          migrated=phase == "verify-migrated-grants")
             return
         if phase == "trash-bytes":
             trash_bytes(trust, state, release)

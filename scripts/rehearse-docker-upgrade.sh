@@ -317,8 +317,10 @@ fixture_http trash-bytes "$candidate"
 stage='checking named library grant and revocation on the upgraded service'
 if [[ -z "$candidate_bundle" ]]; then
   fixture_http grants "$candidate"
+  fixture_http verify-grants "$candidate"
+else
+  fixture_http verify-migrated-grants "$candidate"
 fi
-fixture_http verify-grants "$candidate"
 stage='checking retained rollback inputs'
 verify_pre_upgrade_archive
 [[ "$(inspect_image "sylux:$prior" "$prior" "$(jq -r .source_commit "$fixture/$prior/release.json")")" == \
