@@ -131,6 +131,7 @@ h1:focus, h2:focus { outline: none; }
 .search-controls input { min-width: 0; flex: 1; }
 .search-item-main { min-width: 0; padding: 7px 0; }
 .search-location { display: grid; justify-items: start; justify-content: start; gap: 6px; min-width: 0; color: var(--muted-foreground); font-size: var(--type-meta); overflow-wrap: anywhere; }
+@media (min-width: 621px) { .search-location { padding-block: 7px; } }
 .search-location-path { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .search-location .search-open-folder { min-height: var(--control-height); padding-inline: 9px; color: var(--foreground); font-family: var(--font-ui); }
 .workspace-notice { margin-top: 20px; }

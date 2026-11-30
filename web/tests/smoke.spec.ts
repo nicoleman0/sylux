@@ -246,8 +246,13 @@ test('search result paths align and containing-folder actions stay distinct at e
         const row = results.locator(`[data-entry-id="${hit.entry.id}"]`);
         const path = row.locator('.search-location-path');
         const action = row.getByRole('button', { name: `Open containing folder for ${hit.entry.name}`, exact: true });
+        const rowBox = await row.boundingBox();
         const pathBox = await path.boundingBox();
         const actionBox = await action.boundingBox();
+        if (width > 620) {
+          expect(rowBox && pathBox && pathBox.y).toBeGreaterThanOrEqual((rowBox?.y ?? 0) + 5);
+          expect(rowBox && actionBox && (actionBox.y + actionBox.height)).toBeLessThanOrEqual((rowBox?.y ?? 0) + (rowBox?.height ?? 0) - 5);
+        }
         expect(pathBox && actionBox && actionBox.y).toBeGreaterThanOrEqual((pathBox?.y ?? 0) + (pathBox?.height ?? 0) + 5);
         const filename = row.locator('.filename');
         expect(await action.evaluate(element => getComputedStyle(element).fontFamily)).toBe(await filename.evaluate(element => getComputedStyle(element).fontFamily));
