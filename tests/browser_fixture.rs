@@ -44,6 +44,7 @@ fn safe_reporter_events(log: &str) -> Vec<Value> {
         "accessibility_list_keyboard",
         "accessibility_live_failure_retry",
         "accessibility_create_account_sign_in",
+        "appearance_saved_accent",
         "storage_responsive_controls",
         "storage_listing_states",
         "storage_upload_download_roundtrip",
