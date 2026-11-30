@@ -74,6 +74,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(trash.getByText('Original folder:', { exact: false })).toHaveCount(0);
       await expect(trash.getByText('Restore a parent folder', { exact: false })).toHaveCount(0);
       await expect(trash.locator('.trash-row')).toHaveCount(100);
+      await expect(trash.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Restore notes.txt.*item reference a/ })).toBeVisible();
       await expect(page.getByRole('button', { name: /Restore notes.txt.*item reference b/ })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Restore notes.txt from Files / Home', exact: true })).toBeVisible();
@@ -127,13 +128,14 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(removed).toBeVisible();
       expect(removal.selected()).toEqual({ kind: 'all' });
       expect(removal.submissions()).toBe(1);
-      await expect(table).toHaveAccessibleDescription('Trash is empty.');
-      await expect(trash.getByText('Trash is empty.', { exact: true })).toHaveCSS('clip-path', 'inset(50%)');
+      const emptyStatus = trash.getByRole('status').filter({ hasText: /^Trash is empty!$/ });
+      await expect(emptyStatus).toBeVisible();
+      await expect(trash.getByText('Trash is empty!', { exact: true })).toHaveCount(1);
       await expect(trash.locator('.trash-row')).toHaveCount(0);
       await expect(empty).toBeDisabled();
       await trash.getByRole('button', { name: 'Refresh trash', exact: true }).click();
       await expect(removed).toHaveCount(0);
-      await expect(table).toHaveAccessibleDescription('Trash is empty.');
+      await expect(emptyStatus).toBeVisible();
       expect(await labelLeft(name)).toBeCloseTo(await labelLeft(title), 0);
       await page.screenshot({ path: test.info().outputPath(`trash-empty-${width}-${theme}.png`) });
     });
@@ -172,8 +174,11 @@ test('a child can be restored after recovering its deleted parent', async ({ pag
   await expect(page.getByRole('alert')).toContainText('Restore its parent folder first');
   await page.getByRole('button', { name: 'Restore Parent', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore Parent', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Restore Child.txt', exact: true }).click();
-  await expect(page.getByRole('table', { name: 'Trash items' })).toHaveAccessibleDescription('Trash is empty.');
+  await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
+  await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(1);
+  await page.screenshot({ path: test.info().outputPath('trash-after-last-restore.png'), animations: 'disabled' });
 });
 
 async function pagedTrash(page: Page) {
@@ -277,7 +282,7 @@ test('Trash transient page failure keeps rows and retries the requested page', a
   await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeFocused();
   await expect(page.locator('.trash-row')).toHaveCount(100);
   await expect(page.getByRole('button', { name: 'Restore Deleted 000.txt', exact: true })).toBeVisible();
-  await expect(page.getByText('Trash is empty.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
   fail = false;
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore Deleted 100.txt', exact: true })).toBeFocused();
@@ -404,7 +409,7 @@ test('initial Trash loading preserves focus moved to another control', async ({ 
   const account = page.getByRole('button', { name: 'Account', exact: true });
   await account.focus();
   await held!.fulfill({ json: { items: [], next_cursor: null, has_more: false } });
-  await expect(page.getByRole('table', { name: 'Trash items' })).toHaveAccessibleDescription('Trash is empty.');
+  await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
   await expect(account).toBeFocused();
 });
 
@@ -445,7 +450,7 @@ test('confirmed restore invalidates old cursors even when its automatic first-pa
   await expect(page.getByRole('button', { name: 'Previous page', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Next page', exact: true })).toHaveCount(0);
   await expect(page.locator('.trash-row')).toHaveCount(0);
-  await expect(page.getByText('Trash is empty.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
   expect(backend.restores).toEqual(['deleted-100']);
 });
 
@@ -472,7 +477,7 @@ test('failed stale Trash restart withholds invalid rows and cursors until first-
   await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeFocused();
   await expect(page.getByRole('alert')).toHaveText('Trash changed. Could not reload it. Try again.');
   await expect(page.locator('.trash-row')).toHaveCount(0);
-  await expect(page.getByText('Trash is empty.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Trash is empty!', { exact: true })).toHaveCount(0);
   fail = false;
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore Deleted 000.txt', exact: true })).toBeFocused();
@@ -570,7 +575,7 @@ for (const width of [390, 1280]) test(`selected permanent removal at ${width}px 
   controls.empty();
   await page.getByRole('dialog').getByRole('button', { name: 'Remove permanently', exact: true }).click();
   await expect(page.getByText('Removed 105 items permanently', { exact: true })).toBeVisible();
-  await expect(page.getByRole('table', { name: 'Trash items' })).toHaveAccessibleDescription('Trash is empty.');
+  await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
   expect(backend.submissions()).toBe(1);
   if (width === 390) await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
   await page.getByRole('button', { name: 'Files', exact: true }).click();
@@ -753,7 +758,7 @@ for (const selection of ['selected', 'all']) test(`real preview 404 for ${select
     await page.getByRole('button', { name: 'Remove permanently', exact: true }).click();
   } else await page.getByRole('button', { name: 'Empty Trash', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('table', { name: 'Trash items' })).toHaveAccessibleDescription('Trash is empty.');
+  await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('Trash changed. Review the current items and confirm again.');
 });
 
