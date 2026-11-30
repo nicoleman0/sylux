@@ -115,9 +115,22 @@ test('appearance validates local files, prevents duplicate saves and reconciles 
 test('appearance form fits both themes and narrow layout with keyboard focus', async ({ page }) => {
   await fixture(page);
   await settings(page);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Appearance');
+  const logo = page.getByLabel('Logo', { exact: true });
+  const preview = page.getByRole('region', { name: 'Appearance preview' });
+  const actions = page.locator('.appearance-actions');
   await page.getByLabel('Accent color', { exact: true }).fill('#fd81a4');
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
+    const fieldBox = (await logo.boundingBox())!;
+    const previewBox = (await preview.boundingBox())!;
+    const actionBox = (await actions.boundingBox())!;
+    if (width === 1440) {
+      expect(previewBox.x).toBeGreaterThan(fieldBox.x + fieldBox.width);
+    } else {
+      expect(previewBox.y).toBeGreaterThan(fieldBox.y + fieldBox.height);
+    }
+    expect(actionBox.y).toBeGreaterThan(previewBox.y + previewBox.height);
     for (const dark of [false, true]) {
       const isDark = await page.locator('html').evaluate(node => node.classList.contains('dark'));
       if (isDark !== dark) await page.getByRole('button', { name: dark ? 'Switch to dark mode' : 'Switch to light mode', exact: true }).click();
@@ -128,6 +141,31 @@ test('appearance form fits both themes and narrow layout with keyboard focus', a
       await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCSS('color', await page.locator('body').evaluate(node => getComputedStyle(node).color));
       await page.screenshot({ path: test.info().outputPath(`appearance-${width}-${dark ? 'dark' : 'light'}.png`), fullPage: true, animations: 'disabled' });
     }
+  }
+});
+
+test('settings tabs stay in place when switching appearance', async ({ page }) => {
+  await fixture(page);
+  await settings(page);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+    const before = (await nav.boundingBox())!;
+    for (const name of ['Accounts', 'Appearance', 'Instance', 'Appearance']) {
+      const tab = page.getByRole('button', { name, exact: true });
+      await tab.focus();
+      await page.keyboard.press('Enter');
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute('aria-current', 'page');
+      const after = (await nav.boundingBox())!;
+      expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+      expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+      expect(Math.abs(after.width - before.width)).toBeLessThan(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await expect(page.getByRole('region', { name: 'Appearance', exact: true })).toBeVisible();
+    if (width === 1440) expect((await page.locator('.appearance-section').boundingBox())!.width).toBeGreaterThan(before.width);
+    await page.screenshot({ path: test.info().outputPath(`tabs-${width}.png`), fullPage: true, animations: 'disabled' });
   }
 });
 
