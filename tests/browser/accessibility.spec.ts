@@ -212,3 +212,54 @@ test('created account can sign in through verified TLS', { annotation: { type: '
   await expect(page.getByText('No libraries yet.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New library', exact: true })).toBeEnabled();
 });
+
+test('bundled Appearance previews and applies saved accents in both themes', {
+  annotation: { type: 'harness_case', description: 'appearance_saved_accent' },
+}, async () => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const tab = page.getByRole('button', { name: 'Appearance', exact: true });
+  const accent = page.getByLabel('Accent color', { exact: true });
+  const save = page.getByRole('button', { name: 'Save appearance', exact: true });
+  const preview = page.getByRole('region', { name: 'Appearance preview' }).getByText('Sign in', { exact: true });
+  const newLibrary = page.getByRole('button', { name: 'New library', exact: true });
+  const signInButton = page.getByRole('button', { name: 'Sign in', exact: true });
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  const openAppearance = async () => {
+    await settings.click();
+    await tab.click();
+    await expect(accent).toBeEnabled();
+  };
+
+  for (const [theme, color] of [['light', '#008060'], ['dark', '#c45328']] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await submitSignIn();
+    await expect(page.locator('html')).toHaveCSS('color-scheme', theme);
+    await openAppearance();
+    await expect(save).toBeDisabled();
+    const before = await preview.evaluate(element => getComputedStyle(element).backgroundColor);
+    await accent.fill(color);
+    await expect(preview).not.toHaveCSS('background-color', before);
+    const expected = await preview.evaluate(element => getComputedStyle(element).backgroundColor);
+    await save.click();
+    await expect(page.getByRole('status')).toContainText('Appearance saved.');
+
+    await page.getByRole('button', { name: 'Libraries', exact: true }).click();
+    await expect(newLibrary).toHaveCSS('background-color', expected);
+    await page.reload();
+    await expect(signInButton).toHaveCSS('background-color', expected);
+    await submitSignIn();
+    await expect(newLibrary).toHaveCSS('background-color', expected);
+    await openAppearance();
+    await expect(accent).toHaveValue(color);
+    if (theme === 'dark') {
+      // The restart phase reuses this disposable instance.
+      await page.getByRole('button', { name: 'Reset defaults', exact: true }).click();
+      await save.click();
+      await expect(page.getByRole('status')).toContainText('Appearance saved.');
+    }
+    await page.getByRole('button', { name: 'Log out', exact: true }).click();
+    await expect(signInButton).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});

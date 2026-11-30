@@ -37,12 +37,19 @@ export function defaultAppearanceSurfaces(): AppearanceSurfaces {
   sample.className = 'appearance-defaults';
   sample.hidden = true;
   document.body.append(sample);
-  const styles = getComputedStyle(sample);
-  const read = (name: string) => styles.getPropertyValue(name).trim();
-  const surfaces = { background: read('--background'), muted: read('--muted'), sidebar: read('--sidebar'), popover: read('--popover') };
-  sample.remove();
-  if (Object.values(surfaces).some(color => !/^#[\da-f]{6}$/i.test(color))) throw new Error('Invalid default appearance surface');
-  return surfaces;
+  try {
+    const styles = getComputedStyle(sample);
+    function read(name: string): string {
+      const color = styles.getPropertyValue(name).trim();
+      // CSS minification can shorten opaque hex colors.
+      if (/^#[\da-f]{3}$/i.test(color)) return color.replace(/[\da-f]/gi, digit => digit.repeat(2));
+      if (/^#[\da-f]{6}$/i.test(color)) return color;
+      throw new Error('Invalid default appearance surface');
+    }
+    return { background: read('--background'), muted: read('--muted'), sidebar: read('--sidebar'), popover: read('--popover') };
+  } finally {
+    sample.remove();
+  }
 }
 
 // Adjust the chosen hue so it can also serve as readable text and a focus ring.
