@@ -130,8 +130,9 @@ h1:focus, h2:focus { outline: none; }
 .search-controls { display: flex; gap: 9px; align-items: center; }
 .search-controls input { min-width: 0; flex: 1; }
 .search-item-main { min-width: 0; padding: 7px 0; }
-.search-location { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-left: 29px; color: var(--muted-foreground); font-size: var(--type-meta); overflow-wrap: anywhere; }
-.search-location [data-slot="button"] { min-height: 30px; padding: 0 5px; }
+.search-location { display: grid; justify-items: start; justify-content: start; gap: 6px; min-width: 0; padding-block: 7px; color: var(--muted-foreground); font-size: var(--type-meta); overflow-wrap: anywhere; }
+.search-location-path { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.search-location .search-open-folder { min-height: var(--control-height-touch); padding-inline: 9px; color: var(--foreground); }
 .workspace-notice { margin-top: 20px; }
 .upload-form { display: flex; align-items: center; gap: 9px; }
 .file-row, .list-head { display: grid; grid-template-columns: minmax(0,1fr) 116px 44px; align-items: center; column-gap: 16px; padding: 0 7px 0 12px; border-bottom: 1px solid var(--border); }
