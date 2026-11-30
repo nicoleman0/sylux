@@ -639,7 +639,9 @@ for (const action of ['move', 'trash'] as const) {
       if (boundary === 'page') await page.getByRole('button', { name: 'Next page', exact: true }).click();
       await expect(report).toHaveCount(0);
       await page.getByRole('button', { name: 'Account', exact: true }).click();
-      await page.getByRole('button', { name: 'Files', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+      await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
       await expect(report).toHaveCount(0);
       expect(store.mutations.map(item => item.id)).toEqual(['alpha']);
     });

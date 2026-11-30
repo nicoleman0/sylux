@@ -322,6 +322,7 @@
     const isFiles = destination === 'files';
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const useShell = !presentedRoute;
+    const uploadCompletionAtStart = uploadCompletionRevision;
     let scroll = context?.scroll ?? 0;
     let loaded = false;
     let restartNotice = '';
@@ -487,7 +488,7 @@
       listingError = restorationUnavailable ? 'This folder is unavailable. Open Libraries to continue.' : 'Could not load this folder. Check your connection and try again.';
     } finally {
       if (isCurrent()) {
-        clearSelection(); clearCompletedFeedback();
+        clearSelection(); clearCompletedFeedback(uploadCompletionAtStart);
         notice = restartNotice;
         if (!moveNeedsRefresh) dropError = '';
         accountNotice = ''; ownUsageRetrying = false;
@@ -1019,6 +1020,7 @@
   const batchSendPercent = $derived(Math.floor(100 * (batchBytes ? batchSent / batchBytes : batchFiles.length ? batchFiles.filter((item) => item.sentComplete).length / batchFiles.length : 0)));
   let uploadResultsExpanded = $state(false);
   let uploadReportVisible = $state(false);
+  let uploadCompletionRevision = 0;
   let compactUnresolvedUpload = $state(false);
   const uploadComplete = $derived(!uploadBatchBusy && uploadResults.length > 0 && uploadResults.every((item) => item.status === 'saved' || item.status === 'created'));
 
@@ -1031,7 +1033,7 @@
     previousUploadReports.push({ id: ++uploadReportSequence, destination: uploadBatchDestination, status: uploadBatchStatus, notice: uploadNotice, results: uploadResults.map((result) => ({ ...result })), expanded: uploadResultsExpanded });
   }
 
-  function clearCompletedFeedback(): void {
+  function clearCompletedFeedback(uploadCompletionAtBoundary = uploadCompletionRevision): void {
     feedbackRevision++;
     if (!removalSubmitting) removalPreview = null;
     if (!pendingCopy) copyRecoveryMessage = '';
@@ -1042,7 +1044,10 @@
     previousUploadReports = previousUploadReports.filter((report) => report.results.some((result) => result.status === 'unknown'));
     if (!uploadBatchBusy) {
       if (unresolvedUploadId || uploadResults.some((result) => result.status === 'unknown')) compactUnresolvedUpload = true;
-      else { uploadReportVisible = false; uploadResultsExpanded = false; }
+      else if (uploadCompletionAtBoundary === uploadCompletionRevision) {
+        uploadReportVisible = false;
+        uploadResultsExpanded = false;
+      }
     }
   }
 
@@ -2520,6 +2525,7 @@
         try { await refreshAfterUpload(generation, grant); } catch { /* Keep the confirmed item counts visible. */ }
         finally {
           if (generation === sessionGeneration) {
+            uploadCompletionRevision++;
             uploadBatchBusy = false;
             if (uploadBatchCanceled) {
               await tick();
