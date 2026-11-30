@@ -46,6 +46,38 @@ GITHUB_TRIGGERING_ACTOR=other reject_publish v0.1.0
 reject_publish latest
 echo 'Publish dispatch, repository, owner and main-ref contracts passed.'
 
+(
+  version=v0.1.0
+  fixture_ref="refs/tags/$version"
+  commit=0123456789abcdef0123456789abcdef01234567
+  tag_object=abcdef0123456789abcdef0123456789abcdef01
+  other=ffffffffffffffffffffffffffffffffffffffff
+  git() {
+    [[ $# == 4 && "$1" == ls-remote && "$2" == origin &&
+      "$3" == "$fixture_ref" && "$4" == "$fixture_ref^{}" ]] ||
+      fail 'Expected an exact release tag lookup.'
+    printf '%s\n' "$fixture_refs"
+  }
+
+  fixture_refs=$(printf '%s\t%s\n' "$commit" "$fixture_ref")
+  check_release_tag "$version" "$commit" || fail 'Rejected a matching lightweight release tag.'
+
+  fixture_refs=$(printf '%s\t%s\n%s\t%s^{}\n' "$tag_object" "$fixture_ref" "$commit" "$fixture_ref")
+  check_release_tag "$version" "$commit" || fail 'Rejected a matching annotated release tag.'
+
+  fixture_refs=$(printf '%s\t%s\n%s\t%s^{}\n' "$tag_object" "$fixture_ref" "$other" "$fixture_ref")
+  if check_release_tag "$version" "$commit"; then
+    fail 'Accepted an annotated release tag pointing to another commit.'
+  fi
+
+  fixture_refs=
+  [[ -z "$(release_tag_target "$version")" ]] || fail 'Expected no target for a missing release tag.'
+  if check_release_tag "$version" "$commit"; then
+    fail 'Accepted a missing release tag.'
+  fi
+)
+echo 'Lightweight, annotated, mismatched and missing release tag contracts passed.'
+
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 version=v0.1.0

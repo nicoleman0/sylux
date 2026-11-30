@@ -31,7 +31,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
     printf '## Beta contract and browser checks passed\n\n'
     printf 'Candidate: %s\n\n' "${GITHUB_SHA:-local}"
-    printf 'Feature-enabled lint, unit/contract/integration/fault tests, real TLS browser journeys, disposable OIDC provider checks passed.\n'
+    printf 'Feature-enabled lint, unit/contract/integration/fault tests, real TLS browser journeys, and disposable OIDC provider checks passed.\n'
     if [[ "$web_smoke" == true ]]; then
       printf 'Web smoke checks passed.\n'
     fi
