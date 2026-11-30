@@ -1,11 +1,10 @@
 # Docker Hub release mirror
 
-An owner-authorized release tag qualifies the Linux amd64 image, publishes
-the GitHub Release, and pushes GHCR before the Docker Hub job runs. The mirror
-checks the GHCR image against the image ID in the qualified release checksums,
-copies the GHCR manifest by digest and verifies the Docker Hub tags anonymously.
-The [Docker installation guide](docker-beta.md) uses the checksummed release
-bundle as before.
+The [release workflow](releasing.md) publishes the owner-approved Linux amd64
+image to GHCR, then mirrors it to Docker Hub when configured. The mirror checks
+the qualified image ID, copies the GHCR manifest by digest and verifies the
+Docker Hub tags anonymously. See the [Docker installation guide](docker-beta.md)
+to install from the checksummed release bundle.
 
 ## Owner setup
 

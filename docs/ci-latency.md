@@ -27,7 +27,7 @@ These are individual hosted samples with different cache states and job layouts.
 
 Use `python3 scripts/release-timings.py RUN_ID...` to report completed first attempts. Record runner image versions and restored cache keys from the run logs alongside the timings; the script does not classify cache hits.
 
-The release workflow now separates cargo-deny installation, source checks, browser prerequisite installation and beta qualification. Every check still runs on a cache hit. Packaging the checked revision, image recovery, artifact integrity checks and publication guards remain unchanged. Pull request changes are described above.
+The release source job runs all its checks on a cache hit. See the [release operator guide](releasing.md) for the parallel qualification and promotion workflow. The cache measurements below predate that split.
 
 ## Cache boundaries
 
@@ -45,7 +45,7 @@ Browser download took about 9 seconds in the baseline logs. Keep fresh browser i
 
 ## Verification procedure
 
-Dispatch `beta-release.yml` on the feature branch with the `version` input. A stable version such as `v0.1.0` also runs the packaged upgrade and rollback. Dispatch runs package the run SHA and upload the bundle as a run artifact. Release and GHCR publication require a newly pushed version tag from the repository owner on a commit in `main`. Record run IDs, revisions, runner images, cache keys and complete gate results.
+Use the [pull request rehearsal](releasing.md#rehearse-from-a-pull-request) with a stable version to measure all applicable release gates. Record run IDs, revisions, runner images, cache keys and gate results.
 
 | Input | Expected observation |
 | --- | --- |
@@ -90,4 +90,4 @@ release-cargo-deny-Linux-X64-20261111.370.1-667628d943d8159ce0ad1043c21a3f090b4e
 release-host-v1-20261111.370.1-5def8629f04eb4ba67771a821d4ef1077801124d677bace3ec9e4586ac2b7214-qualify-Linux-x64-01b81e85-cac136ed
 ```
 
-The added caches occupied about 232 MiB. Browser setup, beta tests and fresh Docker packaging remain on the critical path. Buildx layer caching and parallelizing independent checks are possible follow-ups; neither was implemented here.
+The added caches occupied about 232 MiB. Browser setup, beta tests and fresh Docker packaging were on the critical path in these historical runs. The parallel workflow still builds a fresh Docker package.

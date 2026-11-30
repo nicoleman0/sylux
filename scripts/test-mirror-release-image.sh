@@ -53,8 +53,8 @@ grep -qx 'enabled=true' "$GITHUB_OUTPUT"
 expect_failure 'Set SYLUX_DOCKER_HUB_REPOSITORY' mirror_config 'test/sylux' '' ''
 expect_failure 'Set SYLUX_DOCKER_HUB_REPOSITORY' mirror_config '' '' 'fixture-token'
 expect_failure 'Set SYLUX_DOCKER_HUB_REPOSITORY' mirror_config 'ghcr.io/test/sylux' 'test' 'fixture-token'
-RELEASE_VERSION=v1.0.0 GITHUB_EVENT_NAME=workflow_dispatch \
-  expect_failure 'Release tag is not authorized' publish_mirror
+RELEASE_VERSION=v1.0.0 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_ACTOR=fixture-reviewer \
+  expect_failure 'Release publication is not authorized' publish_mirror
 
 (
   mkdir "$fixture/bin"

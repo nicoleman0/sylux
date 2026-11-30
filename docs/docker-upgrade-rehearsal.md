@@ -60,8 +60,5 @@ that run using `SYLUX_REHEARSE_BUNDLE`, `SYLUX_REHEARSE_VERSION` and
 `SYLUX_REHEARSE_MANIFEST`. It seeds beta.10 and its named grants before the
 archive, then verifies them after upgrade and rollback.
 
-Publication requires separate owner authorization. Once authorized, the owner
-pushes the new release tag by itself with git on a commit in `main`; do not
-create a release in the GitHub UI first. The tag push starts a new workflow
-which builds and verifies its own package from that source before publication.
-A successful dispatch does not authorize publication.
+See the [release operator guide](releasing.md) for owner approval and promotion
+of the qualified packages.

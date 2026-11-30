@@ -25,27 +25,26 @@ status=0
 [[ "$status" == 1 ]]
 echo 'Release channel and installer argument contracts passed.'
 
-GITHUB_EVENT_NAME=push
+GITHUB_EVENT_NAME=workflow_dispatch
 GITHUB_REPOSITORY=nicoleman0/sylux
 GITHUB_ACTOR=nicoleman0
 GITHUB_TRIGGERING_ACTOR=nicoleman0
-GITHUB_REF=refs/tags/v0.1.0
-check_release_publish_ref v0.1.0
-GITHUB_REF=refs/tags/v0.1.0-beta.10 check_release_publish_ref v0.1.0-beta.10
+GITHUB_REF=refs/heads/main
+check_release_publish_request v0.1.0
+check_release_publish_request v0.1.0-beta.10
 reject_publish() {
-  if check_release_publish_ref "$1"; then
-    fail 'Accepted an unauthorized release event or ref.'
+  if check_release_publish_request "$1"; then
+    fail 'Accepted an unauthorized release request.'
   fi
 }
-GITHUB_EVENT_NAME=workflow_dispatch reject_publish v0.1.0
-GITHUB_REF=refs/heads/main reject_publish v0.1.0
-GITHUB_REF=refs/heads/v0.1.0 reject_publish v0.1.0
-GITHUB_REF=refs/tags/latest reject_publish latest
+GITHUB_EVENT_NAME=push reject_publish v0.1.0
+GITHUB_REF=refs/tags/v0.1.0 reject_publish v0.1.0
+GITHUB_REF=refs/heads/other reject_publish v0.1.0
 GITHUB_REPOSITORY=other/sylux reject_publish v0.1.0
 GITHUB_ACTOR=other reject_publish v0.1.0
 GITHUB_TRIGGERING_ACTOR=other reject_publish v0.1.0
-reject_publish v0.1.1
-echo 'Publish event, repository, owner and exact tag contracts passed.'
+reject_publish latest
+echo 'Publish dispatch, repository, owner and main-ref contracts passed.'
 
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
@@ -79,3 +78,5 @@ reject "$version" "$revision" "$manifest"
 [[ "$(verify_bundle "$fixture" "$version")" == "$revision" ]]
 reject "$version" "$revision"
 echo 'Exact release bundle and legacy installer asset contracts passed.'
+
+python3 scripts/test-release-promotion.py

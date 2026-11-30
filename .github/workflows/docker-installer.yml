@@ -9,6 +9,9 @@ on:
       - scripts/package-beta.sh
       - scripts/release-bundle.sh
       - scripts/test-release.sh
+      - scripts/release-receipt.py
+      - scripts/promote-release.sh
+      - scripts/test-release-promotion.py
       - deploy/docker/**
       - docs/docker-beta.md
       - install.sh

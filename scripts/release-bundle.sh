@@ -35,11 +35,26 @@ release_alias() {
   esac
 }
 
-check_release_publish_ref() {
-  [[ "${GITHUB_EVENT_NAME:-}" == push &&
+check_release_publish_request() {
+  [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
     "${GITHUB_REPOSITORY:-}" == nicoleman0/sylux &&
     "${GITHUB_ACTOR:-}" == nicoleman0 &&
     "${GITHUB_TRIGGERING_ACTOR:-}" == nicoleman0 &&
-    "${GITHUB_REF:-}" == "refs/tags/$1" ]] &&
+    "${GITHUB_REF:-}" == refs/heads/main ]] &&
     release_channel "$1" >/dev/null
+}
+
+release_tag_target() {
+  local ref="refs/tags/$1" remote_refs
+  remote_refs=$(git ls-remote origin "$ref" "$ref^{}") || return 1
+  awk -v ref="$ref" '
+    $2 == ref { target = $1 }
+    $2 == ref "^{}" { peeled = $1 }
+    END { if (peeled) print peeled; else if (target) print target }
+  ' <<< "$remote_refs"
+}
+
+check_release_tag() {
+  local target
+  target=$(release_tag_target "$1") && [[ "$target" == "$2" ]]
 }

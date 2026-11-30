@@ -39,6 +39,13 @@ def report(repo, run_id):
     print(f"## [{run_id}]({run['html_url']})")
     print(f"\nSource: `{run['head_sha']}`. Attempt: {run['run_attempt']}. Result: {run['conclusion']}.")
     print(f"Initial queue: {seconds(run['created_at'], start)}s. End to end: {seconds(run['created_at'], end)}s.")
+    runner = sum(seconds(job["started_at"], job["completed_at"]) for job in active)
+    print(f"Total job runner time: {runner}s.")
+    for job in active:
+        for step in job["steps"]:
+            if step["name"].startswith("Upgrade from published ") and step.get("completed_at"):
+                latency = seconds(run["created_at"], step["completed_at"])
+                print(f"First packaged upgrade result: {latency}s ({step['conclusion']}).")
     print("\n| Job / step | Seconds | Result |\n| --- | ---: | --- |")
     for job in active:
         print(f"| **{job['name']}** | **{seconds(job['started_at'], job['completed_at'])}** | {job['conclusion']} |")

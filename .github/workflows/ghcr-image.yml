@@ -6,6 +6,9 @@ on:
       version:
         required: true
         type: string
+      source_commit:
+        required: true
+        type: string
       manifest:
         required: true
         type: string
@@ -16,8 +19,7 @@ permissions:
 jobs:
   push:
     if: >-
-      github.event_name == 'push' && github.ref == format('refs/tags/{0}', inputs.version) &&
-      github.event.created && !github.event.forced && !github.event.deleted &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository == 'nicoleman0/sylux' && !github.event.repository.private &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-24.04
@@ -27,6 +29,7 @@ jobs:
       packages: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_SOURCE: ${{ inputs.source_commit }}
       QUALIFIED_MANIFEST: ${{ inputs.manifest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -40,7 +43,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           source scripts/release-bundle.sh
-          check_release_publish_ref "$RELEASE_VERSION" || fail 'Release tag is not authorized.'
+          check_release_publish_request "$RELEASE_VERSION" || fail 'Release publication is not authorized.'
+          check_release_tag "$RELEASE_VERSION" "$RELEASE_SOURCE" || fail 'The remote tag does not point to the qualified source.'
           test -n "$QUALIFIED_MANIFEST"
           alias_tag=$(release_alias "$RELEASE_VERSION")
           test "$(gh release view "$RELEASE_VERSION" --json isDraft --jq .isDraft)" = false
@@ -50,8 +54,8 @@ jobs:
             patterns+=(--pattern "$asset")
           done
           gh release download "$RELEASE_VERSION" "${patterns[@]}" --dir "$bundle"
-          verify_release_bundle "$bundle" "$RELEASE_VERSION" "$GITHUB_SHA" "$QUALIFIED_MANIFEST"
-          id=$(load_release_image "$bundle" "$RELEASE_VERSION" "$GITHUB_SHA")
+          verify_release_bundle "$bundle" "$RELEASE_VERSION" "$RELEASE_SOURCE" "$QUALIFIED_MANIFEST"
+          id=$(load_release_image "$bundle" "$RELEASE_VERSION" "$RELEASE_SOURCE")
           printf 'id=%s\nalias=%s\n' "$id" "$alias_tag" >> "$GITHUB_OUTPUT"
       - name: Push the exact image and its channel alias
         env:
