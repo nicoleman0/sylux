@@ -35,6 +35,7 @@
   let mustReload = $state(false);
 
   function openEditor(button: HTMLElement, folder: Folder | null = null): void {
+    if (pending || error) return;
     trigger = button;
     target = folder;
     name = folder?.name ?? '';
@@ -81,7 +82,7 @@
 
 <div class="flex flex-wrap items-center justify-between gap-3" inert={retrying}>
   <h1 id="libraries-title" tabindex="-1">Libraries</h1>
-  <Button disabled={pending || !!error} onclick={(event) => openEditor(event.currentTarget)}>
+  <Button disabled={(pending && !retaining) || !!error} onclick={(event) => openEditor(event.currentTarget)}>
     <PlusIcon />New library
   </Button>
 </div>

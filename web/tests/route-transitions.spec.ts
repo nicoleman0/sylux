@@ -9,7 +9,10 @@ const list = (items: unknown[]) => ({ items, next_cursor: null, has_more: false 
 type Frame = {
   heading: string; content: boolean; pendingCopy: string[]; busy: boolean; ms: number;
   location: string; marker: string; text: string; geometry: number[]; inert: boolean;
-  controls: { label: string; disabled: boolean; ariaDisabled: string | null; opacity: string }[];
+  controls: {
+    label: string; disabled: boolean; ariaDisabled: string | null; opacity: string;
+    color: string; background: string; borderColors: string[];
+  }[];
 };
 declare global {
   interface Window { routeFrames: Frame[]; sampleBlankRoute: boolean; }
@@ -60,14 +63,20 @@ async function fixture(page: Page, role = 'user') {
           const rect = element?.getBoundingClientRect();
           return rect ? [rect.x, rect.y, rect.width, rect.height] : [];
         };
-        const controls = scope.matches('.files-content, .trash-content')
-          ? [...scope.querySelectorAll('button, input, select')].filter(element => element.getBoundingClientRect().width > 1).map(element => ({
+        const controls = [...scope.querySelectorAll('a[href], button, input, select, textarea, [role=button], [role=checkbox]')].flatMap(element => {
+          const box = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          if (box.width <= 1 || box.height <= 1 || style.visibility !== 'visible') return [];
+          return [{
             label: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '',
             disabled: element.matches(':disabled'),
             ariaDisabled: element.getAttribute('aria-disabled'),
-            opacity: getComputedStyle(element).opacity,
-          }))
-          : [];
+            opacity: style.opacity,
+            color: style.color,
+            background: style.backgroundColor,
+            borderColors: [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor],
+          }];
+        });
         window.routeFrames.push({
           heading: heading?.textContent?.trim() ?? '',
           content: !!content?.getBoundingClientRect().height,
@@ -94,7 +103,7 @@ async function login(page: Page, owner = 'owner') {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
-async function sidebar(page: Page, destination: string, narrow = false) {
+async function sidebar(page: Page, destination: string, narrow = false, beforeEnter?: () => Promise<void>) {
   if (narrow) {
     await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
     const sheet = page.locator('[data-mobile="true"][data-state="open"]');
@@ -102,6 +111,7 @@ async function sidebar(page: Page, destination: string, narrow = false) {
   }
   const button = page.getByRole('button', { name: destination, exact: true });
   await button.focus();
+  await beforeEnter?.();
   await page.keyboard.press('Enter');
 }
 
@@ -349,16 +359,30 @@ test('failed toolbar Refresh keeps route feedback actionable for Try again', asy
 
 const warmRoutes = [
   { heading: 'Settings', path: '/accounts/usage', json: { accounts: [{ account_id: 'owner', files_bytes: 1536, trash_bytes: 4 }], volume: null }, marker: 'owner' },
+  { heading: 'Account', path: '/me/usage', json: { files_bytes: 1536, trash_bytes: 4 }, marker: 'owner' },
   { heading: 'Trash', path: '/trash', json: list([{ ...entry('deleted', 'deleted.txt'), library_name: 'Files', original_path: [] }]), marker: 'deleted.txt' },
   { heading: 'Libraries', path: '/libraries', json: { items: [root] }, marker: 'Files' },
   { heading: 'Files', path: '/folders/root/children', json: list([entry('notes', 'owner-notes.txt'), projects]), marker: 'owner-notes.txt' },
 ];
+
+async function writableSharedFixture(page: Page) {
+  const shared = { ...root, id: 'shared-folder', name: 'Field work' };
+  let pathReads = 0;
+  await page.route('**/shared', route => route.fulfill({ json: { items: [{ entry: shared, owner: 'alex', grant_id: 'grant', permission: 'write' }] } }));
+  await page.route('**/shared/grants/grant/folders/shared-folder/path', route => {
+    pathReads++;
+    return route.fulfill({ json: { items: [shared], permission: 'write', permission_version: 1 } });
+  });
+  await page.route('**/shared/grants/grant/folders/shared-folder/children?*', route => route.fulfill({ json: list([entry('shared-notes', 'shared-notes.txt', shared.id)]) }));
+  return () => pathReads;
+}
 
 for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const) {
   test(`warm route frames stay steady at ${width}px in ${theme}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 850 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'no-preference' });
     await fixture(page, 'administrator');
+    await writableSharedFixture(page);
     const publicLinksUnavailable = width === 1280 && theme === 'dark';
     if (publicLinksUnavailable) await page.route('**/share-links', route => route.fulfill({ status: 503 }));
     await page.goto('/#files/root'); await login(page);
@@ -366,19 +390,36 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     if (publicLinksUnavailable) await expect(page.getByText(/^Could not check public links/)).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     let source = 'Files';
-    for (const delay of [60, 215, 500]) for (const { heading, path, json, marker } of warmRoutes) {
+    const transitions = [...warmRoutes, { ...warmRoutes[0], fromShared: true }, warmRoutes[4]];
+    for (const delay of [60, 215, 500]) for (const transition of transitions) {
+      const { heading, path, json, marker } = transition;
+      if ('fromShared' in transition) {
+        await sidebar(page, 'Shared with me', width === 390);
+        await page.getByRole('link', { name: 'Field work' }).click();
+        for (const name of ['New folder', 'Choose files', 'Choose folder']) {
+          await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+        }
+        await expect(page.getByText('shared-notes.txt')).toBeVisible();
+        source = 'Field work';
+      }
+      const capture = delay === 500 && (source === 'Libraries' || source === 'Field work');
       await page.route(url => url.pathname === path, async route => {
         await new Promise(resolve => setTimeout(resolve, delay));
+        if (capture) await page.screenshot({ path: info.outputPath(`${source}-held.png`) });
         await route.fulfill({ json });
       }, { times: 1 });
-      await page.evaluate(async () => {
-        const workspace = document.querySelector('#main-content');
-        await Promise.allSettled(workspace?.getAnimations({ subtree: true }).map(animation => animation.finished) ?? []);
-        window.routeFrames = [];
-        window.sampleBlankRoute = true;
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      await page.mouse.move(width - 2, 2);
+      if (capture && width === 390) await page.screenshot({ path: info.outputPath(`${source}-before.png`) });
+      await sidebar(page, heading, width === 390, async () => {
+        await page.evaluate(async () => {
+          const workspace = document.querySelector('#main-content');
+          await Promise.allSettled(workspace?.getAnimations({ subtree: true }).map(animation => animation.finished) ?? []);
+          window.routeFrames = [];
+          window.sampleBlankRoute = true;
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        });
+        if (capture && width !== 390) await page.screenshot({ path: info.outputPath(`${source}-before.png`) });
       });
-      await sidebar(page, heading, width === 390);
       await expect(page.getByRole('heading', { name: heading, exact: true, level: 1 })).toBeFocused();
       const frames = await page.evaluate(() => new Promise<Frame[]>(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.routeFrames)));
@@ -391,12 +432,15 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       expect(old[0].inert).toBe(false);
       expect(pending.length).toBeGreaterThan(0);
       expect(frames[firstDestination].ms - pending[0].ms).toBeGreaterThan(delay - 36);
+      expect(old[0].controls.length).toBeGreaterThan(0);
+      const baseline = JSON.stringify(old[0].controls);
+      const changed = old.find(frame => JSON.stringify(frame.controls) !== baseline);
+      expect.soft(changed?.controls ?? old[0].controls, `${source} controls during navigation to ${heading} (${delay} ms)`).toEqual(old[0].controls);
       for (const frame of old) {
         expect(frame.heading).toBe(source);
-        expect(frame.location).toBe(source);
+        expect(frame.location).toBe(source === 'Field work' ? 'Shared with me' : source);
         expect(frame.text).toBe(old[0].text);
         expect(frame.geometry).toEqual(old[0].geometry);
-        expect(frame.controls).toEqual(old[0].controls);
       }
       for (const frame of frames.slice(firstDestination)) {
         expect(frame.heading).toBe(heading);
@@ -461,6 +505,7 @@ for (const surface of [
     await page.goto(`/#${surface.hash}`); await login(page);
     const retry = page.getByRole('button', { name: 'Try again', exact: true });
     await expect(page.getByText(surface.error, { exact: true })).toBeVisible();
+    if (surface.title === 'Libraries') await expect(page.getByRole('button', { name: 'New library' })).toBeDisabled();
     await retry.focus();
     const requests: string[] = [];
     page.on('request', request => {
@@ -510,21 +555,17 @@ for (const surface of [
     await recoveredRequest.fulfill({ json: surface.success });
     await expect(retry).toHaveCount(0);
     await expect(page.getByRole('heading', { name: surface.title, level: 1 })).toBeFocused();
-    if (surface.title === 'Libraries') await expect(page.getByRole('link', { name: surface.marker, exact: true })).toBeVisible();
+    if (surface.title === 'Libraries') {
+      await expect(page.getByRole('link', { name: surface.marker, exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'New library' })).toBeEnabled();
+    }
     else await expect(page.getByText(surface.marker, { exact: true })).toBeVisible();
   });
 }
 
 test('retained writable Shared folder blocks read and write controls without moving the workspace', async ({ page }, info) => {
   await fixture(page, 'administrator');
-  const shared = { ...root, id: 'shared-folder', name: 'Field work' };
-  let sharedReads = 0;
-  await page.route('**/shared', route => route.fulfill({ json: { items: [{ entry: shared, owner: 'alex', grant_id: 'grant', permission: 'write' }] } }));
-  await page.route('**/shared/grants/grant/folders/shared-folder/path', route => {
-    sharedReads++;
-    return route.fulfill({ json: { items: [shared], permission: 'write', permission_version: 1 } });
-  });
-  await page.route('**/shared/grants/grant/folders/shared-folder/children?*', route => route.fulfill({ json: list([]) }));
+  const sharedReads = await writableSharedFixture(page);
   await page.goto('/#shared'); await login(page);
   await page.getByRole('link', { name: 'Field work' }).click();
   const workspace = page.locator('.files-content');
@@ -541,13 +582,27 @@ test('retained writable Shared folder blocks read and write controls without mov
   await expect(workspace).toHaveAttribute('inert', '');
   await expect(workspace.locator('h1')).toHaveText('Field work');
   expect(await workspace.boundingBox()).toEqual(before);
+  await expect(create).toBeEnabled();
   const settings = page.getByRole('button', { name: 'Settings', exact: true });
   await refresh.evaluate(element => element.focus());
   await create.evaluate(element => element.focus());
   await expect(settings).toBeFocused();
   for (const box of [refreshBox, createBox]) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // Programmatic clicks bypass inert hit testing and exercise the write guards.
+  await create.evaluate(element => element.click());
+  const chooserClicks = await workspace.evaluate(element => {
+    let clicks = 0;
+    for (const input of element.querySelectorAll('input[type=file]')) {
+      input.addEventListener('click', event => { event.preventDefault(); clicks++; }, { once: true });
+    }
+    for (const button of element.querySelectorAll('button')) {
+      if (/^Choose (files|folder)$/.test(button.textContent?.trim() ?? '')) button.click();
+    }
+    return clicks;
+  });
+  expect(chooserClicks).toBe(0);
   await expect(page.locator('[role=dialog]')).toHaveCount(0);
-  expect(sharedReads).toBe(1);
+  expect(sharedReads()).toBe(1);
   await page.screenshot({ path: info.outputPath('shared-held.png') });
   await request.fulfill({ json: { accounts: [], volume: null } });
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();

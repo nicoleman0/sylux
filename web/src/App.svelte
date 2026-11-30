@@ -3576,7 +3576,7 @@
           </section>
         {:else if sharedView}
           <SharedWorkspace {client} destination={sharedView} location={sharedLocation} refreshRevision={sharedRefresh}
-            retained={retainingRoute} uploadsBlocked={fileMutationBusy || !!unresolvedUploadId || !!replacementPrompt}
+            retained={retainingRoute} uploadsBlocked={fileMutationDisabled || currentFolderRetryBusy || !!unresolvedUploadId || !!replacementPrompt}
             {folderChooserSupported} onnavigate={navigateShared} onupload={chooseSharedUploads} onrefresh={clearCompletedFeedback} />
         {:else if showTrash}
             {@const trashEmpty = !initialRoutePending && !trashLoading && !trashError && deletedItems.length === 0}
