@@ -32,7 +32,7 @@ export const contrast = (a: string, b: string) => (Math.max(luminance(a), lumina
 
 export type AppearanceSurfaces = { background: string; muted: string; sidebar: string; popover: string };
 
-export function defaultAppearanceSurfaces(): AppearanceSurfaces {
+export function readDefaultAppearanceColors(): { primary: string; surfaces: AppearanceSurfaces } {
   const sample = document.createElement('div');
   sample.className = 'appearance-defaults';
   sample.hidden = true;
@@ -46,7 +46,10 @@ export function defaultAppearanceSurfaces(): AppearanceSurfaces {
       if (/^#[\da-f]{6}$/i.test(color)) return color;
       throw new Error('Invalid default appearance surface');
     }
-    return { background: read('--background'), muted: read('--muted'), sidebar: read('--sidebar'), popover: read('--popover') };
+    return {
+      primary: read('--primary'),
+      surfaces: { background: read('--background'), muted: read('--muted'), sidebar: read('--sidebar'), popover: read('--popover') },
+    };
   } finally {
     sample.remove();
   }

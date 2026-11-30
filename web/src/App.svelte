@@ -9,7 +9,7 @@
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import WebDavPasswords from '$lib/WebDavPasswords.svelte';
   import BrandLogo from '$lib/BrandLogo.svelte';
-  import { appearanceStyle, defaultAppearanceSurfaces, defaultAppearance, readAppearance, type Appearance } from '$lib/appearance';
+  import { appearanceStyle, readDefaultAppearanceColors, defaultAppearance, readAppearance, type Appearance } from '$lib/appearance';
   import { onMount, tick, untrack } from 'svelte';
   import MoonIcon from '@lucide/svelte/icons/moon';
   import SunIcon from '@lucide/svelte/icons/sun';
@@ -138,7 +138,7 @@
   $effect(() => {
     for (const property of appearanceProperties) document.documentElement.style.removeProperty(property);
     appearanceProperties = [];
-    for (const declaration of appearanceStyle(appearance, darkMode, defaultAppearanceSurfaces()).split(';').filter(Boolean)) {
+    for (const declaration of appearanceStyle(appearance, darkMode, readDefaultAppearanceColors().surfaces).split(';').filter(Boolean)) {
       const [property, value] = declaration.split(':');
       document.documentElement.style.setProperty(property, value);
       appearanceProperties.push(property);

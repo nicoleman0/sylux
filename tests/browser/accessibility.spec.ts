@@ -217,7 +217,13 @@ test('bundled Appearance previews and applies saved accents in both themes', {
   annotation: { type: 'harness_case', description: 'appearance_saved_accent' },
 }, async () => {
   const errors: string[] = [];
+  const colorFormatWarnings: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'warning' && message.text().includes('The value must be a valid CSS color.')) {
+      colorFormatWarnings.push(message.text());
+    }
+  });
   const tab = page.getByRole('button', { name: 'Appearance', exact: true });
   const accent = page.getByLabel('Accent color', { exact: true });
   const save = page.getByRole('button', { name: 'Save appearance', exact: true });
@@ -229,6 +235,7 @@ test('bundled Appearance previews and applies saved accents in both themes', {
     await settings.click();
     await tab.click();
     await expect(accent).toBeEnabled();
+    expect(colorFormatWarnings).toEqual([]);
   };
 
   for (const [theme, color] of [['light', '#008060'], ['dark', '#c45328']] as const) {
