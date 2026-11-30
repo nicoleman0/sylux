@@ -193,72 +193,121 @@ test('search opens nested results and clearing keeps the browsing folder', async
   expect(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
-test('search result paths align and containing-folder actions stay distinct at every width', async ({ page }) => {
-  await login(page);
+function deepSearchFixtures() {
   const root = { id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', etag: 'root-1:1' };
-  const chain = (suffix: 'a' | 'b') => [
-    root,
-    ...Array.from({ length: 8 }, (_, index) => ({
-      id: `${suffix}-${index}`,
-      parent_id: index ? `${suffix}-${index - 1}` : root.id,
-      name: `Long project archive branch ${suffix.toUpperCase()} ${index + 1}`,
-      kind: 'folder',
-      etag: `${suffix}-${index}:1`,
-    })),
-  ];
-  const locationA = chain('a');
-  const locationB = chain('b');
-  const hitA = { entry: { id: 'hit-a', parent_id: 'a-7', name: 'Deep match A.txt', kind: 'file', size: 42, etag: 'hit-a:1' }, location: locationA };
-  const hitB = { entry: { id: 'hit-b', parent_id: 'b-7', name: 'Deep match B.txt', kind: 'file', size: 43, etag: 'hit-b:1' }, location: locationB };
-  await page.route('**/entries/search**', route => route.fulfill({ json: { items: [hitA, hitB], next_cursor: null, has_more: false } }));
-  for (const folder of ['a-7', 'b-7']) {
+  const chain = (suffix: 'a' | 'b') => [root, ...Array.from({ length: 8 }, (_, index) => ({
+    id: `${suffix}-${index}`, parent_id: index ? `${suffix}-${index - 1}` : root.id,
+    name: `Long project archive branch ${suffix.toUpperCase()} ${index + 1}`, kind: 'folder', etag: `${suffix}-${index}:1`,
+  }))];
+  const longName = 'x'.repeat(160);
+  return {
+    hits: [
+      { entry: { id: 'hit-a', parent_id: 'a-7', name: 'Deep match A.txt', kind: 'file', size: 42, etag: 'hit-a:1' }, location: chain('a') },
+      { entry: { id: 'hit-b', parent_id: 'b-7', name: 'Deep match B.txt', kind: 'file', size: 43, etag: 'hit-b:1' }, location: chain('b') },
+      { entry: { id: 'hit-long', parent_id: 'long-parent', name: 'Deep match long.txt', kind: 'file', size: 44, etag: 'hit-long:1' }, location: [root, { id: 'long-parent', parent_id: root.id, name: longName, kind: 'folder', etag: 'long-parent:1' }] },
+    ],
+    parents: { a: 'Long project archive branch A 8', b: 'Long project archive branch B 8' },
+  };
+}
+
+async function installDeepSearchFixtures(page: import('@playwright/test').Page): Promise<ReturnType<typeof deepSearchFixtures>> {
+  const fixtures = deepSearchFixtures();
+  await page.route('**/entries/search**', route => route.fulfill({ json: { items: fixtures.hits, next_cursor: null, has_more: false } }));
+  for (const folder of ['a-7', 'b-7', 'long-parent']) {
     await page.route(`**/folders/${folder}/children**`, route => route.fulfill({ json: { items: [], next_cursor: null, has_more: false } }));
   }
+  return fixtures;
+}
+
+async function openSearchResults(page: import('@playwright/test').Page) {
   const search = page.getByLabel('Search files and folders');
   await search.fill('deep match');
   const results = page.getByRole('table', { name: 'Search matches' });
   await expect(results.getByRole('button', { name: 'Open containing folder for Deep match A.txt', exact: true })).toBeVisible();
   await expect(results.getByRole('button', { name: 'Open containing folder for Deep match B.txt', exact: true })).toBeVisible();
+  return results;
+}
 
-  const visualDir = '/tmp/SYL-134-visual';
-  await mkdir(visualDir, { recursive: true });
+test('search result paths align and containing-folder actions stay distinct at every width', async ({ page }) => {
+  await login(page);
+  const fixtures = await installDeepSearchFixtures(page);
+  const results = await openSearchResults(page);
+
+  const visualDir = process.env.SYLUX_CAPTURE_DIR;
+  if (visualDir) await mkdir(visualDir, { recursive: true });
+  const viewports = [{ name: 'desktop', width: 1440, height: 1000 }, { name: 'narrow', width: 390, height: 844 }];
+  const geometryWidths = [1440, 1100, 960, 800, 620, 600, 390, 320];
   for (const theme of ['light', 'dark'] as const) {
     const themeButton = page.getByRole('button', { name: `Switch to ${theme} mode` });
     if (await themeButton.count()) await themeButton.click();
-    for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 'narrow', width: 390, height: 844 }]) {
-      await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      const path = results.locator('[data-entry-id="hit-a"] .search-location-path');
-      const action = results.getByRole('button', { name: 'Open containing folder for Deep match A.txt', exact: true });
-      if (viewport.name === 'desktop') {
-        const heading = results.locator('.search-head .file-location');
-        await expect.poll(async () => {
-          const headingBox = await heading.boundingBox();
-          const pathBox = await path.boundingBox();
-          return headingBox && pathBox ? Math.abs(headingBox.x - pathBox.x) : Infinity;
-        }).toBeLessThanOrEqual(5);
+    for (const width of geometryWidths) {
+      await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 });
+      for (const hit of fixtures.hits) {
+        const row = results.locator(`[data-entry-id="${hit.entry.id}"]`);
+        const path = row.locator('.search-location-path');
+        const action = row.getByRole('button', { name: `Open containing folder for ${hit.entry.name}`, exact: true });
+        const pathBox = await path.boundingBox();
+        const actionBox = await action.boundingBox();
+        expect(pathBox && actionBox && actionBox.y).toBeGreaterThanOrEqual((pathBox?.y ?? 0) + (pathBox?.height ?? 0) + 5);
+        const filename = row.locator('.filename');
+        expect(await action.evaluate(element => getComputedStyle(element).fontFamily)).toBe(await filename.evaluate(element => getComputedStyle(element).fontFamily));
+        await expect(action).toHaveCSS('height', '32px');
+        if (width <= 620) {
+          await expect.poll(async () => {
+            const currentPath = await path.boundingBox();
+            const currentFilename = await filename.boundingBox();
+            return currentPath && currentFilename ? Math.abs(currentPath.x - currentFilename.x) : Infinity;
+          }).toBeLessThanOrEqual(2);
+        } else {
+          const heading = results.locator('.search-head .file-location');
+          await expect.poll(async () => {
+            const headingBox = await heading.boundingBox();
+            const currentPath = await path.boundingBox();
+            return headingBox && currentPath ? Math.abs(headingBox.x - currentPath.x) : Infinity;
+          }).toBeLessThanOrEqual(5);
+        }
       }
-      const pathBox = await path.boundingBox();
-      const actionBox = await action.boundingBox();
-      expect(pathBox && actionBox && actionBox.y).toBeGreaterThan(pathBox?.y ?? 0);
       expect(await page.locator('body').evaluate(body => body.scrollWidth <= window.innerWidth)).toBeTruthy();
-      await page.screenshot({ path: `${visualDir}/${viewport.name}-${theme}.png`, fullPage: true });
+      const capture = viewports.find(viewport => viewport.width === width);
+      if (visualDir && capture) await page.screenshot({ path: `${visualDir}/${capture.name}-${theme}.png`, fullPage: true });
     }
   }
 
-  const keyboardAction = results.getByRole('button', { name: 'Open containing folder for Deep match A.txt', exact: true });
-  await keyboardAction.focus();
-  await keyboardAction.press('Shift+Tab');
-  await page.keyboard.press('Tab');
-  await expect(keyboardAction).toBeFocused();
-  await expect(keyboardAction).toHaveCSS('outline-style', 'solid');
-  await expect(keyboardAction).toHaveCSS('outline-width', '2px');
-  await keyboardAction.press('Enter');
-  await expect(page.getByRole('heading', { level: 1, name: 'Long project archive branch A 8' })).toBeVisible();
+  for (const viewport of viewports) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const actionResults = await openSearchResults(page);
+    const keyboardAction = actionResults.getByRole('button', { name: 'Open containing folder for Deep match A.txt', exact: true });
+    await keyboardAction.focus();
+    await keyboardAction.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(keyboardAction).toBeFocused();
+    await expect(keyboardAction).toHaveCSS('outline-style', 'solid');
+    await expect(keyboardAction).toHaveCSS('outline-width', '2px');
+    await keyboardAction.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: fixtures.parents.a })).toBeVisible();
 
-  await search.fill('deep match');
-  const pointerAction = page.getByRole('table', { name: 'Search matches' }).getByRole('button', { name: 'Open containing folder for Deep match B.txt', exact: true });
-  await pointerAction.click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Long project archive branch B 8' })).toBeVisible();
+    const pointerResults = await openSearchResults(page);
+    const pointerAction = pointerResults.getByRole('button', { name: 'Open containing folder for Deep match B.txt', exact: true });
+    await pointerAction.click();
+    await expect(page.getByRole('heading', { level: 1, name: fixtures.parents.b })).toBeVisible();
+  }
+});
+
+test('search containing-folder action has a 44px target for coarse pointers', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await login(page);
+    await installDeepSearchFixtures(page);
+    const results = await openSearchResults(page);
+    const action = results.getByRole('button', { name: 'Open containing folder for Deep match A.txt', exact: true });
+    await expect(action).toHaveCSS('height', '44px');
+    const box = await action.boundingBox();
+    expect(box && box.height).toBeGreaterThanOrEqual(44);
+    expect(box && box.width).toBeGreaterThanOrEqual(44);
+  } finally {
+    await context.close();
+  }
 });
 
 test('search retries, pages, and ignores an obsolete response', async ({ page }) => {
