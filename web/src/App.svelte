@@ -3562,6 +3562,7 @@
                   <span role="columnheader" aria-label="Selection"></span>
                   <span role="columnheader"><span class="sr-only">Actions</span></span>
                 </div>
+                {#if trashEmpty}<div class="trash-empty-state" role="status"><TrashIcon /><span>Trash is empty!</span></div>{/if}
                 {#if deletedItems.length > 0}
                   <ul role="rowgroup">
                     {#each deletedItems as item (item.id)}
