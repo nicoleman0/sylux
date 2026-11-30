@@ -3551,9 +3551,9 @@
               {#if trashNotice}<p role="status">{trashNotice}</p>{/if}
               {#if trashError}<p role="alert">{trashError}</p>{#if trashRetry}<Button id="trash-page-retry" variant="outline" class="justify-self-start" disabled={trashLoading || trashBusy} aria-busy={trashPaging === 'retry' && trashLoading} onclick={() => pageTrash('retry')}>{trashPaging === 'retry' && trashLoading ? 'Retrying…' : 'Try again'}</Button>{/if}{/if}
               {#if restorationPending && !presentedRoute}{@render routePlaceholder()}{:else if trashLoading && !restorationPending}<p role="status">Loading trash…</p>{/if}
-              <p id="trash-empty-status" class="sr-only" aria-live="polite">{trashEmpty ? 'Trash is empty.' : ''}</p>
               <div class="narrow-sort"><Label for="trash-sort">Sort Trash by</Label><select id="trash-sort" aria-busy={trashLoading} value={trashSort} disabled={resultSortBlocked} onchange={(event) => setResultSort('trash', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
-              <div role="table" aria-label="Trash items" aria-describedby={trashEmpty ? 'trash-empty-status' : undefined}>
+              {#if trashEmpty}<div class="trash-empty-state" role="status"><TrashIcon aria-hidden="true" /><span>Trash is empty!</span></div>{/if}
+              <div role="table" aria-label="Trash items">
                 <div class="trash-sort" role="row">
                   <SortHeader label="Name" column="name" sort={trashSort} busy={trashLoading && trashSort.startsWith('name_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'name'))} />
                   <SortHeader label="Location" column="location" sort={trashSort} busy={trashLoading && trashSort.startsWith('location_')} disabled={resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'location'))} />
@@ -3562,7 +3562,6 @@
                   <span role="columnheader" aria-label="Selection"></span>
                   <span role="columnheader"><span class="sr-only">Actions</span></span>
                 </div>
-                {#if trashEmpty}<div class="trash-empty-state" role="status"><TrashIcon /><span>Trash is empty!</span></div>{/if}
                 {#if deletedItems.length > 0}
                   <ul role="rowgroup">
                     {#each deletedItems as item (item.id)}
