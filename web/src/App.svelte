@@ -3580,16 +3580,15 @@
             {folderChooserSupported} onnavigate={navigateShared} onupload={chooseSharedUploads} onrefresh={clearCompletedFeedback} />
         {:else if showTrash}
             {@const trashEmpty = !initialRoutePending && !trashLoading && !trashError && deletedItems.length === 0}
-            <section class="trash-content grid gap-4" aria-labelledby="trash-heading" inert={retainingRoute} aria-busy={trashLoading || restorationPending}>
+            <section class="trash-content grid gap-4" class:trash-content-empty={trashEmpty} aria-labelledby="trash-heading" inert={retainingRoute} aria-busy={trashLoading || restorationPending}>
               <div class="trash-heading-row"><h1 id="trash-heading" tabindex="-1">Trash</h1><div class="flex flex-wrap justify-end gap-2"><RefreshButton label="Refresh trash" busyLabel="Refreshing trash…" busy={trashLoading} disabled={routeDisablesControls || trashBusy || removalSubmitting} onclick={refreshWorkspace} /><Button variant="outline" size="sm" disabled={removalBlocked || !deletedItems.length} aria-busy={removalPreparing === 'all'} onclick={(event) => prepareRemoval(true, event.currentTarget)}>{removalPreparing === 'all' ? 'Preparing…' : 'Empty Trash'}</Button></div></div>
               {#if removalError}<p role="alert">{removalError}</p>{/if}
               {#if deletedItems.length}<div class="flex flex-wrap items-center gap-3"><label class="flex items-center gap-2"><input type="checkbox" aria-label="Select all items on this page" disabled={removalBlocked} checked={!!deletedItems.length && removalSelection.length === deletedItems.length} onchange={(event) => removalSelection = event.currentTarget.checked ? deletedItems.map(item => item.id) : []} />Select page</label>{#if removalSelection.length}<span>{removalSelection.length} selected</span><Button variant="destructive" size="sm" disabled={removalBlocked} aria-busy={removalPreparing === 'selected'} onclick={(event) => prepareRemoval(false, event.currentTarget)}>{removalPreparing === 'selected' ? 'Preparing…' : 'Remove permanently'}</Button>{/if}</div>{/if}
               {#if trashNotice}<p role="status">{trashNotice}</p>{/if}
               {#if trashError}<p role="alert">{trashError}</p>{#if trashRetry}<Button id="trash-page-retry" variant="outline" class="justify-self-start" disabled={trashLoading || trashBusy} aria-busy={trashPaging === 'retry' && trashLoading} onclick={() => pageTrash('retry')}>{trashPaging === 'retry' && trashLoading ? 'Retrying…' : 'Try again'}</Button>{/if}{/if}
               {#if initialRoutePending}{@render routePlaceholder()}{:else if trashLoading && !initialRoutePending}<p role="status">Loading trash…</p>{/if}
-              <p id="trash-empty-status" class="sr-only" aria-live="polite">{trashEmpty ? 'Trash is empty.' : ''}</p>
               <div class="narrow-sort"><Label for="trash-sort">Sort Trash by</Label><select id="trash-sort" aria-busy={trashLoading} value={trashSort} disabled={routeDisablesControls || resultSortBlocked} onchange={(event) => setResultSort('trash', event.currentTarget.value as ResultSort)}>{@render resultSortOptions()}</select></div>
-              <div role="table" aria-label="Trash items" aria-describedby={trashEmpty ? 'trash-empty-status' : undefined}>
+              <div role="table" aria-label="Trash items">
                 <div class="trash-sort" role="row">
                   <SortHeader label="Name" column="name" sort={trashSort} busy={trashLoading && trashSort.startsWith('name_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'name'))} />
                   <SortHeader label="Location" column="location" sort={trashSort} busy={trashLoading && trashSort.startsWith('location_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('trash', nextSort(trashSort, 'location'))} />
@@ -3616,6 +3615,7 @@
                   </ul>
                 {/if}
               </div>
+              {#if trashEmpty}<div class="trash-empty-state" role="status"><TrashIcon aria-hidden="true" /><span>Trash is empty!</span></div>{/if}
               {#if trashPageIndex > 0 || trashHasMore}
                 <nav class="flex flex-wrap gap-2" aria-label="Trash pages">
                   {#if trashPageIndex > 0}<Button variant="outline" size="sm" disabled={trashLoading || trashBusy} aria-label="Previous page" aria-busy={trashLoading && trashPaging === 'previous'} onclick={() => pageTrash('previous')}>{trashLoading && trashPaging === 'previous' ? 'Loading…' : 'Previous page'}</Button>{/if}
