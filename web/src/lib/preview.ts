@@ -19,6 +19,10 @@ export function mediaPreviewKind(name: string): MediaPreview['kind'] | null {
   return null;
 }
 
+export function isImagePreviewName(name: string): boolean {
+  return IMAGE_EXTENSIONS.has(name.split('.').at(-1)?.toLowerCase() ?? '');
+}
+
 function previewLimit(entry: FileEntry): number {
   return entry.name.split('.').at(-1)?.toLowerCase() === 'pdf' ? PDF_PREVIEW_LIMIT : PREVIEW_LIMIT;
 }
