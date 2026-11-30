@@ -352,3 +352,4 @@ h1:focus, h2:focus { outline: none; }
 
 .trash-selection label { display: grid; place-items: center; min-width: 44px; min-height: var(--control-height-touch); cursor: pointer; }
 .trash-content input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--primary); }
+.dark .file-row .options-cell > [data-slot="button"]:hover { background: #12131a; }
