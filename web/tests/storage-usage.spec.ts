@@ -45,7 +45,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     const requested = await signIn(page, 'user', '/#account', async route => { await held; return route.fulfill({ json: { files_bytes: 3 * 1024 ** 2 + 512 * 1024, trash_bytes: 0 } }); }, route => route.fulfill({ status: 500 }));
     const storage = page.getByRole('region', { name: 'Storage' });
     await expect(storage).toHaveAttribute('aria-busy', 'true');
-    await expect(storage.getByRole('definition')).toHaveText(['Loading…', 'Loading…']);
+    await expect(storage.getByRole('definition')).toHaveText(['—', '—']);
     release();
     await expect(storage).toHaveAttribute('aria-busy', 'false');
     await expect(storage.getByRole('definition')).toHaveText(['3.5 MB', '0 B']);

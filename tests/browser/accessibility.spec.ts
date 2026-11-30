@@ -8,17 +8,21 @@ const requireWeb = createRequire(path.resolve(__dirname, '../../web/package.json
 const { test, expect, chromium }: typeof import('../../web/node_modules/@playwright/test') = requireWeb('@playwright/test');
 const origin = process.env.S1_HTTPS_ORIGIN ?? '';
 const fixture = process.env.S1_BROWSER_FIXTURES
-  ? JSON.parse(process.env.S1_BROWSER_FIXTURES) as { handle: string; folder: string; nested: string; file: string }
-  : {} as { handle: string; folder: string; nested: string; file: string };
+  ? JSON.parse(process.env.S1_BROWSER_FIXTURES) as { handle: string; folder: string; nested: string; file: string; library_id: string }
+  : {} as { handle: string; folder: string; nested: string; file: string; library_id: string };
 let browser: Browser;
 let context: BrowserContext;
 let page: Page;
 
-async function signIn(): Promise<void> {
-  await page.goto(origin);
+async function submitSignIn(url = origin): Promise<void> {
+  await page.goto(url);
   await page.getByLabel('Account name').fill(fixture.handle);
   await page.getByLabel('Password').fill(process.env.S1_BROWSER_PASSWORD!);
   await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+async function signIn(): Promise<void> {
+  await submitSignIn();
   await page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
 }
@@ -112,20 +116,27 @@ test('rename dialog supports Escape and restores focus to its invoking control',
 });
 
 test('file list is operable from the keyboard with visible focus', { annotation: { type: 'harness_case', description: 'accessibility_list_keyboard' } }, async () => {
-  // Hold the first listing so ArrowDown is pressed while rows are still disabled.
+  // Restore Files as the first route so its heading is available while the listing is held.
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   let arrived!: () => void;
   const requestArrived = new Promise<void>(resolve => { arrived = resolve; });
-  await page.route('**/folders/*/children**', async route => { arrived(); await held; await route.continue(); }, { times: 1 });
-  await signIn();
-  await requestArrived;
+  await page.route(`**/folders/${fixture.library_id}/children**`, async route => { arrived(); await held; await route.continue(); }, { times: 1 });
   const firstItem = page.getByRole('table', { name: 'Files in current folder' })
     .getByRole('button', { name: /^(Open|Preview) / }).first();
   const folder = page.getByRole('button', { name: `Open ${fixture.folder}`, exact: true });
-  await page.getByRole('heading', { name: 'Files', level: 1 }).focus();
-  await page.keyboard.press('ArrowDown');
-  release();
+  const heading = page.getByRole('heading', { name: 'Files', level: 1 });
+  try {
+    await submitSignIn(`${origin}/#files/${fixture.library_id}`);
+    await requestArrived;
+    await expect(page.getByRole('region', { name: 'Files', exact: true })).toHaveAttribute('aria-busy', 'true');
+    await heading.focus();
+    await expect(heading).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(heading).toBeFocused();
+  } finally {
+    release();
+  }
   await expect(firstItem).toBeFocused();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const outline = await firstItem.evaluate(element => { const style = getComputedStyle(element); return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0; });

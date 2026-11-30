@@ -631,7 +631,9 @@ for (const boundary of ['refresh', 'folder', 'back', 'forward', 'account', 'tras
     }
     if (boundary === 'reload') return;
     await page.getByRole('button', { name: 'Account', exact: true }).click();
-    await page.getByRole('button', { name: 'Files', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
     await expect(report).toHaveCount(0);
     expect(store.sent[0]).toBe('once.txt');
   });
@@ -1021,7 +1023,7 @@ test('unknown folder creation remains inspectable and can be acknowledged withou
 
 for (const boundary of ['files', 'back']) {
   test(`upload completing during a held ${boundary} navigation is shown once`, async ({ page }) => {
-    await backend(page);
+    const store = await backend(page);
     const saving = deferred();
     await page.route('**/uploads/*/commit', async route => { await saving.promise; await route.fallback(); });
     await desktopDrop(page, current(page), [{ name: 'during-navigation.txt' }]);
@@ -1043,6 +1045,12 @@ for (const boundary of ['files', 'back']) {
     await expect(completed(page)).toHaveCount(1);
     await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
     await expect(completed(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Destination', exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+    await expect(completed(page)).toHaveCount(0);
+    expect(store.sent).toEqual(['during-navigation.txt']);
   });
 }
 

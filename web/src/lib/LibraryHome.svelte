@@ -1,5 +1,6 @@
 <script lang="ts">
   import FolderIcon from '@lucide/svelte/icons/folder';
+  import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -8,13 +9,16 @@
   import { HttpError } from '$lib/api';
   import type { Folder } from '$lib/listing';
 
-  let { items, publicFolderIds, pending, error, onopen, onretry, oncreate, onrename, onshare, onpubliclink }: {
+  let { items, publicFolderIds, pending, retaining, retrying, error, onopen, onretry, onreload, oncreate, onrename, onshare, onpubliclink }: {
     items: Folder[];
     publicFolderIds: ReadonlySet<string>;
     pending: boolean;
+    retaining: boolean;
+    retrying: boolean;
     error: string;
     onopen: (folder: Folder) => void;
     onretry: () => void;
+    onreload: () => void;
     oncreate: (name: string) => Promise<Folder>;
     onrename: (folder: Folder, name: string) => Promise<Folder>;
     onshare: (folder: Folder, trigger: HTMLElement) => void;
@@ -31,6 +35,7 @@
   let mustReload = $state(false);
 
   function openEditor(button: HTMLElement, folder: Folder | null = null): void {
+    if (pending || error) return;
     trigger = button;
     target = folder;
     name = folder?.name ?? '';
@@ -40,7 +45,7 @@
     open = true;
   }
 
-  $effect(() => { if (pending) notice = ''; });
+  $effect(() => { if (!pending) notice = ''; });
 
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -75,17 +80,20 @@
   }
 </script>
 
-<div class="flex flex-wrap items-center justify-between gap-3">
+<div class="flex flex-wrap items-center justify-between gap-3" inert={retrying}>
   <h1 id="libraries-title" tabindex="-1">Libraries</h1>
-  <Button disabled={pending || !!error} onclick={(event) => openEditor(event.currentTarget)}>
+  <Button disabled={(pending && !retaining) || !!error} onclick={(event) => openEditor(event.currentTarget)}>
     <PlusIcon />New library
   </Button>
 </div>
 {#if error}
   <p role="alert">{error}</p>
-  <Button variant="outline" class="justify-self-start" onclick={onretry}>Try again</Button>
+  <Button variant="outline" class="justify-self-start aria-disabled:opacity-50" aria-busy={retrying}
+    aria-disabled={retrying || undefined} onclick={() => { if (!pending) onretry(); }}>
+    {#if retrying}<LoaderCircleIcon class="motion-safe:animate-spin" aria-hidden="true" />{/if}Try again
+  </Button>
 {:else}
-  {#if notice && !pending}<p role="status" class="text-sm break-words">{notice}</p>{/if}
+  {#if notice}<p role="status" class="text-sm break-words">{notice}</p>{/if}
   {#if items.length}
     <ul aria-label="Libraries" class="divide-y rounded-lg border">
       {#each items as folder (folder.id)}
@@ -105,7 +113,7 @@
         </li>
       {/each}
     </ul>
-  {:else if !pending}
+  {:else if !pending || retaining}
     <p class="text-muted-foreground">No libraries yet.</p>
   {/if}
 {/if}
@@ -116,7 +124,7 @@
     onCloseAutoFocus={(event) => {
       event.preventDefault();
       if (trigger?.isConnected) trigger.focus();
-      if (mustReload && trigger?.isConnected) onretry();
+      if (mustReload && trigger?.isConnected) onreload();
     }}>
     <Dialog.Header><Dialog.Title>{target ? 'Rename library' : 'New library'}</Dialog.Title></Dialog.Header>
     <form class="grid gap-4" onsubmit={save}>

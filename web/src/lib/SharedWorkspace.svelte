@@ -18,11 +18,12 @@
   import type { TextEditState } from './text-edit';
 
   type SharedLocation = { folder: string; file?: string; grant?: string };
-  let { client, destination, location, refreshRevision, uploadsBlocked, folderChooserSupported, onnavigate, onupload, onrefresh }: {
+  let { client, destination, location, refreshRevision, retained, uploadsBlocked, folderChooserSupported, onnavigate, onupload, onrefresh }: {
     client: ApiClient;
     destination: SharingDestination;
     location: SharedLocation;
     refreshRevision: number;
+    retained: boolean;
     uploadsBlocked: boolean;
     folderChooserSupported: boolean;
     onnavigate: (folder?: string, file?: string, grant?: string) => void;
@@ -158,7 +159,7 @@
   function choose(event: Event & { currentTarget: HTMLInputElement }, directory: boolean): void {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
-    if (folder && grant && !uploadsBlocked && !mutationBusy) onupload(files, folder, grant, directory);
+    if (folder && grant && !writesBlocked) onupload(files, folder, grant, directory);
   }
 
   function refresh(): void {
@@ -170,6 +171,8 @@
   type Change = { action: 'create' | 'rename' | 'move' | 'delete'; target: Entry; grant: WriteGrant };
   let change = $state<Change | null>(null);
   let mutationBusy = $state(false);
+  const writesBlocked = $derived(retained || uploadsBlocked || mutationBusy);
+  const writeControlsDisabled = $derived(busy || mutationBusy || uploadsBlocked);
   let mutationError = $state('');
   let needsCheck = $state(false);
   let name = $state('');
@@ -185,7 +188,7 @@
 
   function begin(action: EntryAction | 'create', target: Entry, trigger: HTMLElement): void {
     if (action === 'download') { if (target.kind === 'file') download(target); return; }
-    if (!grant || uploadsBlocked || mutationBusy || (action !== 'create' && action !== 'rename' && action !== 'move' && action !== 'delete')) return;
+    if (!grant || writesBlocked || (action !== 'create' && action !== 'rename' && action !== 'move' && action !== 'delete')) return;
     onrefresh(); notice = '';
     change = { action, target, grant: { ...grant } };
     restoreTrigger = trigger;
@@ -226,7 +229,7 @@
   async function submitChange(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const pending = change;
-    if (!pending || mutationBusy || uploadsBlocked || needsCheck) return;
+    if (!pending || writesBlocked || needsCheck) return;
     const { action, target, grant: selected } = pending;
     const destination = moveDestination;
     const targetName = name.trim();
@@ -311,14 +314,14 @@
         onclick={(event) => follow(event, containingFolder?.id, undefined, selected)}>Open folder</a>
     {/if}
     {#if writable}
-      <EntryOptions {entry} sharedWrite disabled={busy || mutationBusy || uploadsBlocked} onaction={(action, trigger) => begin(action, entry, trigger)} />
+      <EntryOptions {entry} sharedWrite disabled={writeControlsDisabled} onaction={(action, trigger) => begin(action, entry, trigger)} />
     {:else if entry.kind === 'file'}
       <Button variant="ghost" size="icon" class="size-11" aria-label={`Download ${entry.name}`} title={`Download ${entry.name}`} onclick={() => download(entry)}><DownloadIcon /></Button>
     {/if}
   </li>
 {/snippet}
 
-<section class="files-content grid gap-4" aria-labelledby="shared-title" aria-busy={busy}>
+<section class="files-content grid gap-4" aria-labelledby="shared-title" aria-busy={busy} inert={retained}>
   <div>
     {#if location.folder || location.file}
       <nav class="breadcrumb flex-wrap" aria-label="Shared folder path">
@@ -342,12 +345,12 @@
   {/if}
   {#if folder && grant && !location.file && !query}
     <div class="flex flex-wrap items-center gap-2" aria-label="Shared file actions" role="group">
-      <Button variant="outline" disabled={busy || mutationBusy || uploadsBlocked} onclick={(event) => folder && begin('create', folder, event.currentTarget)}><PlusIcon />New folder</Button>
-      <input class="sr-only" type="file" multiple tabindex={-1} aria-label="Choose shared files to upload" bind:this={fileInput} disabled={busy || mutationBusy || uploadsBlocked} onchange={(event) => choose(event, false)} />
-      <Button id="shared-choose-file" variant="outline" disabled={busy || mutationBusy || uploadsBlocked} onclick={() => fileInput?.click()}>Choose files</Button>
+      <Button variant="outline" disabled={writeControlsDisabled} onclick={(event) => folder && begin('create', folder, event.currentTarget)}><PlusIcon />New folder</Button>
+      <input class="sr-only" type="file" multiple tabindex={-1} aria-label="Choose shared files to upload" bind:this={fileInput} disabled={writeControlsDisabled} onchange={(event) => choose(event, false)} />
+      <Button id="shared-choose-file" variant="outline" disabled={writeControlsDisabled} onclick={() => { if (!writesBlocked) fileInput?.click(); }}>Choose files</Button>
       {#if folderChooserSupported}
-        <input class="sr-only" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose a shared folder to upload" bind:this={folderInput} disabled={busy || mutationBusy || uploadsBlocked} onchange={(event) => choose(event, true)} />
-        <Button variant="outline" disabled={busy || mutationBusy || uploadsBlocked} onclick={() => folderInput?.click()}>Choose folder</Button>
+        <input class="sr-only" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose a shared folder to upload" bind:this={folderInput} disabled={writeControlsDisabled} onchange={(event) => choose(event, true)} />
+        <Button variant="outline" disabled={writeControlsDisabled} onclick={() => { if (!writesBlocked) folderInput?.click(); }}>Choose folder</Button>
       {/if}
     </div>
   {/if}
@@ -356,7 +359,7 @@
   {#if busy}<p role="status">Loading shared files…</p>{/if}
   {#if file && !pdf}<Button variant="outline" class="justify-self-start" onclick={() => file && download(file)}><DownloadIcon />Download file</Button>{/if}
   {#if pdf}
-    <FilePreview entry={pdf} url={sharing.content(pdf.id, location.grant)} {client} readOnly bind:edit editSignal={editSession.signal}
+    <FilePreview entry={pdf} url={sharing.content(pdf.id, location.grant)} {client} readOnly inert={retained} bind:edit editSignal={editSession.signal}
       onclose={() => onnavigate(folder?.id, undefined, location.grant)} ondownload={() => pdf && download(pdf)} onresume={() => {}} onsaved={() => {}} />
   {:else if !location.file && !error}
     {#if query && results.length}
@@ -380,16 +383,17 @@
   {#if next && !error}<Button variant="outline" class="justify-self-start" disabled={busy} onclick={() => { onrefresh(); notice = ''; void load(location, next); }}>Load more</Button>{/if}
 </section>
 
-<Dialog.Root open={!!change} onOpenChange={(open) => { if (!open) closeChange(); }}>
+<Dialog.Root open={!!change} onOpenChange={(open) => { if (!open && !retained) closeChange(); }}>
   {#if change}
-    <Dialog.Content class="max-h-[85dvh] overflow-y-auto"
-      showCloseButton={!mutationBusy} escapeKeydownBehavior={mutationBusy ? 'ignore' : 'close'}
-      interactOutsideBehavior={mutationBusy ? 'ignore' : 'close'}
+    <Dialog.Content class="max-h-[85dvh] overflow-y-auto" inert={retained}
+      showCloseButton={!mutationBusy} escapeKeydownBehavior={mutationBusy || retained ? 'ignore' : 'close'}
+      interactOutsideBehavior={mutationBusy || retained ? 'ignore' : 'close'}
       onOpenAutoFocus={(event) => { if (nameInput) { event.preventDefault(); nameInput.focus(); nameInput.select(); } }}
       onCloseAutoFocus={async (event) => {
         event.preventDefault();
         const trigger = restoreTrigger; restoreTrigger = undefined;
         await tick();
+        if (retained) return;
         const focus = trigger?.isConnected && !trigger.matches(':disabled') ? trigger : document.getElementById('shared-title');
         focus?.focus();
       }}>

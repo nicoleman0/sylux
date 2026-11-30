@@ -55,9 +55,10 @@ function markListingProgress(marker: string): void {
 }
 
 async function chooseUpload(file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
-  await expect(page.locator('#upload-file')).toBeEnabled();
+  const input = page.locator('.files-content:not([inert])').getByLabel('Choose files to upload', { exact: true });
+  await expect(input).toBeEnabled();
   const admission = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/uploads');
-  await page.locator('#upload-file').setInputFiles(file);
+  await input.setInputFiles(file);
   await admission;
 }
 
@@ -135,6 +136,7 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     await page.getByLabel('Folder name', { exact: true }).fill('Projects');
     await page.getByRole('button', { name: 'Create folder', exact: true }).click();
     await page.getByRole('button', { name: 'Open Projects', exact: true }).press('Enter');
+    await expect(page.getByRole('heading', { name: 'Projects', exact: true, level: 1 })).toBeVisible();
     await chooseUpload({ name: filename, mimeType: 'text/plain', buffer: Buffer.from(name) });
     await expect(files(filename)).toBeVisible();
     bookmarks.push(page.url());
@@ -253,11 +255,19 @@ test('loading, empty, and recoverable listing error are distinguishable', { anno
     await paused;
     await route.continue();
   });
-  await page.getByRole('button', { name: `Open ${fixtures.folder}`, exact: true }).click();
-  await requestArrived;
-  markListingProgress('first-folder-response-held');
-  await expect(page.getByRole('status').filter({ hasText: 'Opening files…' })).toBeVisible();
-  release();
+  try {
+    await page.getByRole('button', { name: `Open ${fixtures.folder}`, exact: true }).click();
+    await requestArrived;
+    markListingProgress('first-folder-response-held');
+    const announcement = page.locator('#route-status');
+    await expect(announcement).toHaveAttribute('aria-live', 'polite');
+    await expect(announcement).toHaveText('Opening files…');
+    await expect(page.locator('.files-content')).toHaveAttribute('inert', '');
+    await expect(page.locator('#folder-title')).toHaveText('Files');
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('heading', { name: fixtures.folder, exact: true })).toBeVisible();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 
   await page.getByRole('navigation', { name: 'Folder path' }).getByRole('button', { name: 'Files' }).click();
@@ -1167,6 +1177,7 @@ test('owners publish and withdraw a library and readers follow its live contents
   const openFolder = button(page, `Open ${privateName}`);
   await expect(openFolder).toBeEnabled();
   await openFolder.press('Enter');
+  await expect(page.getByRole('heading', { name: privateName, exact: true, level: 1 })).toBeVisible();
   await chooseUpload({ name: pdfName, mimeType: 'application/pdf', buffer: pdfBytes });
   await expect(button(page, `Preview ${pdfName}`)).toBeVisible();
   const sourceUrl = page.url();
