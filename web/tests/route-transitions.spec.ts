@@ -743,3 +743,42 @@ for (const surface of ['New folder', 'Shared PDF'] as const) {
     });
   }
 }
+
+
+test('skip link focuses the route heading without changing route history', async ({ page }) => {
+  await fixture(page);
+  await writableSharedFixture(page);
+  await page.goto('/#files/projects');
+  await page.route('**/entries/search?*', route => route.fulfill({ json: { items: [{ entry: entry('project', 'project.txt', 'projects'), location: [] }], next_cursor: null, has_more: false } }));
+  await login(page);
+  await expect(page.locator('div#main-content')).toBeVisible();
+  const skip = page.getByRole('link', { name: 'Skip to content', exact: true });
+  const workspace = page.locator('div#main-content');
+  const heading = workspace.locator('h1[tabindex="-1"]');
+  const cases = [
+    { name: 'nested folder', href: /#files\/projects/, state: { destination: 'files', folder: 'projects', query: '' }, next: 'Search files and folders' },
+    { name: 'active search', href: /#files\/projects\?q=project$/, state: { destination: 'files', folder: 'projects', query: 'project' }, next: 'Search files and folders' },
+    { name: 'Shared', href: /#shared/, state: { destination: 'shared', folder: '', query: '' }, next: 'Refresh shared files' },
+    { name: 'Trash', href: /#trash/, state: { destination: 'trash', folder: 'projects', query: '' }, next: 'Refresh trash' },
+  ];
+  for (const item of cases) {
+    if (item.name === 'active search') {
+      const search = page.getByLabel('Search files and folders', { exact: true });
+      await search.fill('project'); await search.press('Enter');
+    } else if (item.name === 'Shared') await sidebar(page, 'Shared with me');
+    else if (item.name === 'Trash') { await sidebar(page, 'Trash'); await expect(page.getByText('deleted.txt', { exact: true })).toBeVisible(); }
+    const before = await page.evaluate(() => ({ url: location.href, length: history.length }));
+    await page.keyboard.press('Shift');
+    await skip.focus();
+    await expect(skip).toHaveCSS('outline-style', 'solid');
+    await page.keyboard.press('Enter');
+    await expect(heading).toBeFocused();
+    await expect(heading).toHaveCSS('outline-style', 'solid');
+    await expect(page).toHaveURL(item.href);
+    await page.keyboard.press('Tab');
+    await expect(workspace.locator(':focus')).toHaveCount(1);
+    await expect(page.locator(':focus')).toHaveAccessibleName(item.next);
+    expect(await page.evaluate(() => ({ url: location.href, length: history.length }))).toEqual(before);
+    expect(await page.evaluate(() => { const r = history.state?.sylux; return r && { destination: r.destination, folder: r.folder, query: r.query }; })).toEqual(item.state);
+  }
+});

@@ -93,6 +93,7 @@ input::placeholder { color: var(--muted-foreground); opacity: 1; }
 h1 { font-size: var(--type-page); line-height: 1.25; font-weight: var(--weight-heading); letter-spacing: -.025em; overflow-wrap: anywhere; }
 h2 { font-size: var(--type-section); font-weight: var(--weight-heading); letter-spacing: -.015em; }
 h1:focus, h2:focus { outline: none; }
+h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 [data-slot="button"] { border-radius: var(--radius-lg); min-height: var(--control-height); box-shadow: none; font-weight: var(--weight-control); }
 [data-slot="input"] { min-height: var(--input-height); box-shadow: none; background: var(--background); }
 .app-shell { min-height: 100dvh; display: flex; flex-direction: column; }

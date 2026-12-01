@@ -530,6 +530,14 @@
     return loaded && isCurrent();
   }
 
+  // Focus the route heading in place; the default hash jump would re-route to Libraries.
+  function skipToContent(event: MouseEvent) {
+    const heading = document.querySelector<HTMLElement>('div#main-content h1[tabindex="-1"]');
+    if (!heading) return;
+    event.preventDefault();
+    heading.focus();
+  }
+
   async function home(event: MouseEvent): Promise<void> {
     event.preventDefault();
     if (!user) { view = 'login'; return; }
@@ -3304,7 +3312,7 @@
 {/snippet}
 
 <div class="app-shell">
-  <a class="skip-link" href="#main-content">Skip to content</a>
+  <a class="skip-link" href="#main-content" onclick={skipToContent}>Skip to content</a>
   {#if !user || loggingOut}
   <header class="app-header">
     <a class="brand" href="#libraries" onclick={home}><BrandLogo url={appearance.logoUrl} /><span>{instanceName}</span></a>
