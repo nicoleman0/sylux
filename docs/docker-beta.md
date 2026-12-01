@@ -21,7 +21,7 @@ The installer displays the privileged changes and asks before proceeding. It pre
 1. When the installer reports ready, export the public CA with `sudo cat /opt/sylux/tls/ca.crt > sylux-loopback.crt`. Import it into the browser device's trusted certificate store. The private TLS key stays on the host. Before the one-year expiry, [prepare a replacement loopback certificate](#2-prepare-the-host), keep the matching public trust certificate in `/opt/sylux/tls/ca.crt`, and update client trust.
 2. Open `https://127.0.0.1:3000`. From another computer, use the [SSH local forward](#3-initialize-and-create-the-administrator) first. Choose **First-time setup**.
 3. In a private terminal with recording disabled, run `sudo -u sylux cat /srv/sylux/secrets/setup.authorization`. Paste the one-use authorization into the browser setup form and create an administrator. Keep the authorization out of shell arguments, screenshots and logs.
-4. Sign in, choose **Choose files** to upload a disposable file, then download it and check the contents.
+4. Sign in and create a library. In the library, use **Upload files** to upload a disposable file, then download it and check the contents.
 
 Run the installer again with the same tag to resume an unsubmitted browser setup or start an installer-managed stopped service. To restart it yourself, use `sudo docker --host unix:///var/run/docker.sock compose --project-directory /opt/sylux restart sylux`. The backup and restore examples below assume the manual install. For the installer, use a root shell, run Compose from `/opt/sylux`, and retain that directory and the private TLS material alongside your recovery plan.
 

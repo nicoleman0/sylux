@@ -88,7 +88,7 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: test.info().outputPath(`replacement-${width}.png`), fullPage: true, animations: 'disabled' });
     await page.getByRole('button', { name: 'Keep existing file' }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeFocused();
     expect(backend.sent()).toBe(0);
     await backend.choose();
     await page.getByRole('button', { name: 'Replace file', exact: true }).click();
@@ -114,7 +114,7 @@ test('uncertain replacement does not claim success or retry the upload', async (
   await page.getByRole('button', { name: 'Replace file', exact: true }).click();
   await expect(page.getByText('Upload status needs checking')).toBeVisible();
   await expect(page.getByText('Replacement complete.', { exact: false })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
   expect(backend.sent()).toBe(1);
 });
 

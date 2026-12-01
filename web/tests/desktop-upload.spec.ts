@@ -187,7 +187,7 @@ for (const audience of ['public', 'failed'] as const) {
     await expect(cancel).toBeFocused();
     await cancel.press('Enter');
     await expect(prompt).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
     expect(uploads).toEqual([]);
     expect(store.events).toEqual([]);
     expect(store.sent).toEqual([]);
@@ -397,7 +397,7 @@ for (const outcome of ['failed', 'uncertain'] as const) {
     expect(store.sent).toEqual(['saved.txt', 'broken.txt']);
     if (outcome === 'uncertain') {
       await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeDisabled();
-      await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
     }
   });
 }
@@ -406,7 +406,7 @@ test('unsupported folder chooser leaves file selection available', async ({ page
   await page.addInitScript(() => { Reflect.deleteProperty(HTMLInputElement.prototype, 'webkitdirectory'); });
   const store = await backend(page);
   await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toHaveCount(0);
-  await expect(page.getByText('Folder selection is unavailable in this browser. Choose files or drop a folder instead.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Folder selection is unavailable in this browser. Upload files or drop a folder instead.', { exact: true })).toBeVisible();
   await page.getByLabel('Choose files to upload').setInputFiles({ name: 'fallback.txt', mimeType: 'text/plain', buffer: Buffer.from('fallback') });
   await expect(completed(page)).toBeAttached();
   expect(store.sent).toEqual(['fallback.txt']);
@@ -427,7 +427,7 @@ test('declining replacement stops the batch without sending later files', async 
   await desktopDrop(page, current(page), [{ name: 'same.txt' }, { name: 'after.txt' }]);
   await page.getByRole('button', { name: 'Keep existing file', exact: true }).click();
   await expect(summary(page)).toContainText('Upload stopped at same.txt.');
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
   await expect(page.locator('[data-upload-result="same.txt"]')).toContainText('Canceled');
   await expect(page.locator('[data-upload-result="after.txt"]')).toContainText('Not attempted');
   expect(store.sent).toEqual([]);
@@ -452,7 +452,7 @@ for (const outcome of ['failed', 'uncertain'] as const) {
     }
     if (outcome === 'uncertain') {
       await expect(page.getByText('Upload status needs checking')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
       await expect(completed(page)).toHaveCount(0);
       await page.screenshot({ path: test.info().outputPath('desktop-upload-unknown-results.png'), fullPage: true });
       store.resolve('broken.txt', 'committed');
@@ -533,7 +533,7 @@ test('cancel while admission is pending does not reopen a late replacement promp
   await page.getByRole('button', { name: 'Cancel upload', exact: true }).click();
   release();
   await expect(summary(page)).toContainText('Upload stopped at same.txt.');
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(store.sent).toEqual([]);
 });
@@ -551,7 +551,7 @@ test('a new batch replaces previous completed feedback', async ({ page }) => {
   const store = await backend(page);
   await desktopDrop(page, current(page), [{ name: 'saved.txt' }]);
   await expect(completed(page)).toBeAttached();
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
   await desktopDrop(page, current(page), [{ name: 'unavailable', unavailable: true }]);
   await expect(summary(page)).toContainText('A dropped item could not be read.');
   await expect(page.getByRole('region', { name: 'Upload results', exact: true }).locator('[data-upload-result]')).toHaveCount(0);
@@ -673,7 +673,7 @@ test('navigation retains unknown results and global reconciliation controls', as
   await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toBeVisible();
   await expect(page.getByText('Upload status needs checking')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await expect(page.getByText('Upload status needs checking')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Dismiss results', exact: true })).toHaveCount(0);
@@ -707,7 +707,7 @@ test('navigation preserves the active queue and its completed report', async ({ 
   await expect(page.getByRole('status', { name: 'Uploading', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cancel upload', exact: true })).toBeVisible();
   release();
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
   await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toBeVisible();
   expect(store.sent).toEqual(['first.txt', 'second.txt']);
   expect(store.events.every(event => event.parent === 'root')).toBe(true);
@@ -720,7 +720,7 @@ test('drop targets are rounded and confined to the listing, with outside drops b
   const region = current(page);
   await expect(region.getByRole('heading')).toHaveCount(0);
   await expect(region.getByLabel('Search files and folders')).toHaveCount(0);
-  await expect(region.getByRole('button', { name: 'Choose files', exact: true })).toHaveCount(0);
+  await expect(region.getByRole('button', { name: 'Upload files', exact: true })).toHaveCount(0);
   const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(['x'], 'outside.txt')); return transfer; });
   await page.locator('.page-heading').dispatchEvent('dragover', { dataTransfer: transfer });
   await expect(region).toHaveAttribute('data-drop-active', 'false');
@@ -852,7 +852,7 @@ test('all bytes sent never implies completion when the final save outcome is unk
   await expect(page.locator('[data-upload-result="saved.txt"]')).toContainText('Saved');
   await expect(page.locator('[data-upload-result="unknown.txt"]')).toContainText('Outcome unknown');
   await expect(completed(page)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
   expect(store.sent).toEqual(['saved.txt', 'unknown.txt']);
 });
 
@@ -1119,7 +1119,7 @@ for (const width of [1280, 390]) {
     });
     await page.getByLabel('Choose files to upload').setInputFiles(Array.from({ length: 60 }, (_, n) => ({ name: `batch-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('contents') })));
     await expect(completed(page)).toHaveText('60 items uploaded');
-    await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
     expect(store.sent).toHaveLength(60);
     expect(requests.filter(path => path === '/folders/root/path?public_links=true')).toHaveLength(1);
     expect(requests.filter(path => path === '/folders/root/path')).toHaveLength(60);
@@ -1185,7 +1185,7 @@ test('cancel during destination lookup sends no later ticket or bytes', async ({
   await page.getByRole('button', { name: 'Cancel upload', exact: true }).click();
   gate.resolve();
   await expect(summary(page)).toContainText('Upload stopped');
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
   expect(tickets).toBe(1);
   expect(store.sent).toEqual(['first.txt']);
 });

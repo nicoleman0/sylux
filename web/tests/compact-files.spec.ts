@@ -31,7 +31,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByRole('group', { name: 'Selected items', exact: true })).toHaveCount(0);
     await expect(page.getByLabel('Search files and folders', { exact: true })).toBeInViewport();
     for (const column of ['Name', 'Modified', 'Size'] as const) await expect(folderSortHeader(page, column).getByRole('button')).toBeInViewport();
-    for (const name of ['New folder', 'Choose files', 'Refresh folder']) await expect(page.getByRole('button', { name, exact: true })).toBeInViewport();
+    for (const name of ['New folder', 'Upload files', 'Refresh folder']) await expect(page.getByRole('button', { name, exact: true })).toBeInViewport();
     const visible = await page.locator('.selectable-row').evaluateAll(rows => rows.filter(row => { const r = row.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }).length);
     expect(visible).toBeGreaterThanOrEqual(12);
     await testInfo.attach('visible-rows', { body: String(visible), contentType: 'text/plain' });

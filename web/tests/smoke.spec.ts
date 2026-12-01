@@ -1039,7 +1039,6 @@ test('late library list cannot replace the next session workspace', async ({ pag
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
-  await page.getByRole('link', { name: 'New library', exact: true }).click();
   await expect(page.getByText('New session file')).toBeVisible();
   release();
   await oldRouteSettled;
@@ -1171,7 +1170,6 @@ test('late folder creation cannot change the next session', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
   await page.getByLabel('Account name').fill('owner'); await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
-  await page.getByRole('navigation', { name: 'Storage', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await page.getByLabel('Folder name', { exact: true }).fill('new-session-input');
@@ -1611,7 +1609,6 @@ test('browser history cannot reveal a previous account folder after reload', asy
   await page.getByLabel('Account name').fill('alice');
   await page.getByLabel('Password', { exact: true }).fill('alice password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.getByRole('link', { name: 'Files', exact: true }).click();
   await page.getByRole('button', { name: `Open ${privateName}`, exact: true }).click();
   await expect(page.getByRole('heading', { name: privateName, exact: true })).toBeVisible();
   const state = await page.evaluate(() => JSON.stringify(window.history.state));
@@ -1622,11 +1619,12 @@ test('browser history cannot reveal a previous account folder after reload', asy
   await page.goBack();
   await expect(page.getByRole('heading', { name: privateName, exact: true })).toBeVisible();
   await signOut(page);
+  await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
   await page.reload();
   await page.getByLabel('Account name').fill('bob');
   await page.getByLabel('Password', { exact: true }).fill('bob password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.getByRole('link', { name: 'Files', exact: true }).click();
   await expect(page.getByRole('row', { name: 'Bob notes.txt', exact: true })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();

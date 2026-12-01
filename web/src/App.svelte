@@ -296,7 +296,7 @@
     void navigate(sharedView ?? 'shared', undefined, { folder, file, grant });
   }
 
-  async function restoreNavigation(retry = false): Promise<void> {
+  async function restoreNavigation(retry = false, plainSignIn = false): Promise<void> {
     if (!user || (retry && restorationPending)) return;
     if (bulkBusy || accountBusy || instanceBusy || shareBusy || directShareBusy || (deferredShareOperation && (share || directShare))) {
       historyReady = false; deferredNavigation = true;
@@ -306,20 +306,19 @@
     const state = window.history.state?.sylux;
     const location = state?.owner && state.owner !== user.id ? parseLocation('#libraries') : parseLocation(window.location.hash);
     const context = savedContext(state, user.id, location);
-    await presentRoute(location, context, undefined, retry);
+    await presentRoute(location, context, undefined, retry, plainSignIn && !state && !window.location.hash);
   }
 
   function staleCursor(error: unknown): boolean {
     return error instanceof HttpError && (error.status === 409 || (error.status === 400 && error.code === 'invalid_cursor'));
   }
 
-  async function presentRoute(location: Location, context: BrowsingContext | null, path?: Folder[], retry = false): Promise<boolean> {
+  async function presentRoute(location: Location, context: BrowsingContext | null, path?: Folder[], retry = false, openSoleLibrary = false): Promise<boolean> {
     if (!user) return false;
     const generation = sessionGeneration;
     const request = ++navigationRequest;
     const isCurrent = () => generation === sessionGeneration && request === navigationRequest;
-    const destination = location.destination === 'settings' && user.role !== 'administrator' ? 'libraries' : location.destination;
-    const isFiles = destination === 'files';
+    let destination = location.destination === 'settings' && user.role !== 'administrator' ? 'libraries' : location.destination;
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const useShell = !presentedRoute;
     const uploadCompletionAtStart = uploadCompletionRevision;
@@ -363,6 +362,26 @@
         }).catch(() => {
           // The overview retries and shows the list error.
         });
+      }
+      if (destination === 'libraries') {
+        try {
+          const items = await readLibraries(isCurrent, controller.signal);
+          if (!items || !isCurrent()) return false;
+          applyLibraries(items);
+          librariesError = '';
+          if (openSoleLibrary && items.length === 1) {
+            path = items;
+            destination = 'files';
+            location = { ...location, destination, folder: items[0].id };
+            pendingRoute = locationHash(location);
+            window.history.replaceState(null, '', pendingRoute);
+          }
+        } catch {
+          if (!isCurrent()) return false;
+          libraries = [];
+          librariesError = 'Could not load your libraries.';
+        }
+        clearSearch();
       }
       if (destination === 'files') {
         if (!path) {
@@ -422,18 +441,6 @@
       } else if (isSharingDestination(destination)) {
         clearSearch();
         sharedLocation = { folder: location.folder, file: location.file, grant: location.grant };
-      } else if (destination === 'libraries') {
-        try {
-          const items = await readLibraries(isCurrent, controller.signal);
-          if (!items || !isCurrent()) return false;
-          applyLibraries(items);
-          librariesError = '';
-        } catch {
-          if (!isCurrent()) return false;
-          libraries = [];
-          librariesError = 'Could not load your libraries.';
-        }
-        clearSearch();
       } else if (destination === 'trash') {
         try {
           const result = await listing.deleted(null, location.trashSort, controller.signal);
@@ -463,7 +470,7 @@
         instanceError = name.status === 'rejected' ? 'Could not load the instance name. Try again.' : '';
         if (name.status === 'fulfilled') { instanceName = name.value; instanceDraft = name.value; }
         clearSearch();
-      } else {
+      } else if (destination === 'account') {
         try {
           const result = await session.usage(controller.signal);
           if (!isCurrent()) return false;
@@ -514,7 +521,7 @@
             const retry = document.getElementById(restorationFailed && !restorationUnavailable ? 'folder-page-retry' : destination === 'trash' && trashError ? 'trash-page-retry' : '');
             const items = pendingMove && active === heading ? listItems() : [];
             const moved = pendingMove ? items[moveIndex(-1, items.length, pendingMove)] : null;
-            const visibleItem = isFiles && restoreScroll && scroll > 0 ? listItems().find(item => {
+            const visibleItem = destination === 'files' && restoreScroll && scroll > 0 ? listItems().find(item => {
               const bounds = item.getBoundingClientRect();
               return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
             }) : null;
@@ -544,13 +551,15 @@
     await navigate('libraries');
   }
 
-  async function createLibrary(name: string): Promise<Folder> {
+  async function createLibrary(name: string): Promise<Folder | null> {
     const generation = sessionGeneration;
+    const route = navigationRequest;
     const created = await listing.createLibrary(name);
-    if (generation === sessionGeneration && !libraries.some((folder) => folder.id === created.id)) {
+    if (generation !== sessionGeneration) return null;
+    if (!libraries.some((folder) => folder.id === created.id)) {
       libraries = [...libraries, created];
     }
-    return created;
+    return route === navigationRequest ? created : null;
   }
 
   async function renameLibrary(folder: Folder, name: string): Promise<Folder> {
@@ -1537,7 +1546,7 @@
         notice = 'Setup complete. Sign in with the new account.';
         return;
       }
-      await openSession(user, generation);
+      await openSession(user, generation, true);
     } catch {
       if (generation !== sessionGeneration) return;
       notice = authView === 'setup' ? 'Setup could not be completed. Check the authorization and account details, then try again.' : 'Sign-in could not be completed. Check the details and try again.';
@@ -1545,7 +1554,7 @@
     } finally { if (generation === sessionGeneration) authBusy = false; }
   }
 
-  async function openSession(signedIn: User, generation: number): Promise<void> {
+  async function openSession(signedIn: User, generation: number, plainSignIn = false): Promise<void> {
     if (textEdit?.ownerId !== signedIn.id) {
       textEdit = { ownerId: signedIn.id, state: { draft: null, operation: null, stale: false } };
     }
@@ -1562,7 +1571,7 @@
         resumeFile = null; resumeReady = false; finishReady = false; uploadExpired = false;
       }
     } catch (error) { uploadNotice = error instanceof Error ? error.message : 'Upload recovery could not be loaded.'; }
-    await restoreNavigation();
+    await restoreNavigation(false, plainSignIn);
   }
 
   async function restoreExternalSession(): Promise<void> {
@@ -1742,7 +1751,7 @@
     } catch { if (generation === sessionGeneration) accountNotice = 'Password could not be reset. Check its length and try again.'; }
     finally { if (generation === sessionGeneration) accountBusy = false; }
   }
-  function clearWorkspace(preserveTextEdit = false): void {
+  function clearWorkspace(preserveTextEdit = false, destination = '#libraries'): void {
     textEditSession?.abort();
     textEditSession = null;
     if (textEdit) {
@@ -1761,7 +1770,7 @@
     bulkAction = null; bulkTargets = []; bulkReport = null; bulkBusy = false; bulkNeedsRefresh = false; bulkError = '';
     clearRouteFeedback(); presentedRoute = false;
     historyReady = false; navigationRequest++; restorationPending = false; restorationFailed = false; restorationUnavailable = false; deferredNavigation = false; deferredAccountOperation = false; deferredInstanceOperation = false; deferredShareOperation = false;
-    window.history.replaceState(null, '', '#libraries');
+    window.history.replaceState(null, '', destination);
     controller?.abort(); controller = null;
     publicUploadCheck?.abort(); publicUploadCheck = null;
     dismissReplacement(); uploadReplacement = false;
@@ -1814,10 +1823,11 @@
   async function signOut(): Promise<void> {
     if (loggingOut) return;
     transfers.clearRecovery();
-    loggingOut = true; client.setSessionExpiredHandler(null); sessionGeneration++; clearAccountForms(); clearWorkspace(); accountView = false; settingsView = false; user = null;
+    const signInUrl = window.location.pathname + window.location.search;
+    loggingOut = true; client.setSessionExpiredHandler(null); sessionGeneration++; clearAccountForms(); clearWorkspace(false, signInUrl); accountView = false; settingsView = false; user = null;
     let logoutFailed = false;
     try { await session.logout(); } catch { logoutFailed = true; }
-    sessionGeneration++; clearAccountForms(); clearWorkspace();
+    sessionGeneration++; clearAccountForms(); clearWorkspace(false, signInUrl);
     if (logoutFailed) notice = 'Sign-out could not be confirmed. Check your connection.';
     client.setCsrfToken(null);
     loggingOut = false;
@@ -3683,7 +3693,7 @@
               <Button variant="outline" disabled={fileMutationDisabled || !currentFolder.id} onclick={(event) => beginCreate(event.currentTarget as HTMLElement)}><PlusIcon />New folder</Button>
               <div class="upload-form">
                 <input class="sr-only" id="upload-file" type="file" multiple tabindex={-1} aria-label="Choose files to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseUploads} />
-                <Button id="choose-file" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-file')?.click()}>Choose files</Button>
+                <Button id="choose-file" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-file')?.click()}>Upload files</Button>
                 {#if folderChooserSupported}
                   <input class="sr-only" id="upload-folder" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose folder to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseFolderUploads} />
                   <Button id="choose-folder" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-folder')?.click()}>Choose folder</Button>
@@ -3691,7 +3701,7 @@
               </div>
               <RefreshButton size="default" label="Refresh" busyLabel="Refreshing…" busy={loading || searchLoading} disabled={routeDisablesControls || bulkBusy || bulkNeedsRefresh} onclick={() => { if (restorationPending || loading || searchLoading || bulkBusy || bulkNeedsRefresh) return; void refreshWorkspace(); }} aria-label="Refresh folder" />
             </section>
-            {#if !folderChooserSupported}<p id="folder-upload-help" class="text-xs text-muted-foreground mb-3">Folder selection is unavailable in this browser. Choose files or drop a folder instead.</p>{/if}
+            {#if !folderChooserSupported}<p id="folder-upload-help" class="text-xs text-muted-foreground mb-3">Folder selection is unavailable in this browser. Upload files or drop a folder instead.</p>{/if}
             {#if currentSortAttempt?.failed}<p class="mb-2 text-sm text-destructive" role="alert">Could not sort files. Choose a column to try again.</p>{/if}
             <section class="file-drop-region" role="table" aria-label="Files in current folder" ondragover={(event) => dragOver(event, currentFolder)} ondragleave={(event) => dragLeave(event, currentFolder)} ondrop={(event) => dropEntry(event, currentFolder)} data-drop-target="current-folder" data-drop-active={dropTarget === currentFolder.id}>
             {#if !listingError && entriesFolderId && entriesFolderId === currentFolder.id && (entries.length || !loading)}
@@ -3709,7 +3719,7 @@
             {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={folderRetryActive} keepFocus class="mt-2" onclick={() => retryFolder(true)} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
             {:else if initialRoutePending}{@render routePlaceholder()}
             {:else if loading && !initialRoutePending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
-            {:else if entries.length === 0}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong><p class="text-muted-foreground text-sm">Upload a file or create a folder.</p></div>
+            {:else if entries.length === 0}<div class="rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong></div>
             {:else}<div role="rowgroup" class="file-list">{#each entries as entry (entry.id)}
               <div role="row" tabindex="-1" aria-label={entry.name} data-entry-id={entry.id} draggable={!fileMutationDisabled && !moveNeedsRefresh} ondragstart={(event) => startDrag(event, entry)} ondragend={endDrag} ondragover={(event) => entry.kind === 'folder' && dragOver(event, entry)} ondragleave={(event) => entry.kind === 'folder' && dragLeave(event, entry)} ondrop={(event) => entry.kind === 'folder' && dropEntry(event, entry)} data-drop-target={entry.kind === 'folder' ? entry.id : undefined} data-drop-active={dropTarget === entry.id} class={`file-row selectable-row modified-row ${selectedIds.includes(entry.id) ? 'selected-row' : ''} ${dropTarget === entry.id ? 'drop-active' : ''}`}>
                 <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${entry.name}`} checked={selectedIds.includes(entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, entry.id)} /></label></div>

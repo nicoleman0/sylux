@@ -19,7 +19,7 @@
     onopen: (folder: Folder) => void;
     onretry: () => void;
     onreload: () => void;
-    oncreate: (name: string) => Promise<Folder>;
+    oncreate: (name: string) => Promise<Folder | null>;
     onrename: (folder: Folder, name: string) => Promise<Folder>;
     onshare: (folder: Folder, trigger: HTMLElement) => void;
     onpubliclink: (folder: Folder, trigger: HTMLElement) => void;
@@ -53,9 +53,15 @@
     busy = true;
     formError = '';
     try {
-      const library = target ? await onrename(target, name.trim()) : await oncreate(name.trim());
-      notice = target ? `Renamed to ${library.name}.` : `Created ${library.name}.`;
-      open = false;
+      if (target) {
+        const library = await onrename(target, name.trim());
+        notice = `Renamed to ${library.name}.`;
+        open = false;
+      } else {
+        const created = await oncreate(name.trim());
+        open = false;
+        if (created) onopen(created);
+      }
     } catch (failure) {
       const code = failure instanceof HttpError ? failure.code : undefined;
       if (code === 'name_conflict') {
@@ -114,7 +120,7 @@
       {/each}
     </ul>
   {:else if !pending || retaining}
-    <p class="text-muted-foreground">No libraries yet.</p>
+    <p class="text-muted-foreground">Create a library to store your files and folders.</p>
   {/if}
 {/if}
 

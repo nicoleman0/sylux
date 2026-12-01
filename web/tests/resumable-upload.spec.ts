@@ -89,7 +89,7 @@ async function fixture(page: Page, faults: Faults = {}) {
     original, login, offsets, faults, bytes: () => bytes, admissions: () => admissions, posts: () => posts, effects: () => effects,
     journal: () => page.evaluate(() => JSON.parse(sessionStorage.getItem('sylux-upload-v1:owner') ?? 'null')),
     choose: async () => {
-      await expect(button(page, 'Choose files')).toBeEnabled();
+      await expect(button(page, 'Upload files')).toBeEnabled();
       await page.getByLabel('Choose files to upload').setInputFiles({ name: 'video.bin', mimeType: 'application/octet-stream', buffer: original });
     },
     release: async () => { for (const route of held.splice(0)) await route.abort('connectionreset').catch(() => undefined); },
@@ -330,9 +330,9 @@ test('expired never-admitted journal is resolved before another upload', async (
   await page.route('**/uploads/1234567890abcdef1234567890abcdef', route => route.fulfill({ status: 404, json: { code: 'upload_not_found' } }));
   await page.route('**/uploads', route => route.fulfill({ status: 401, json: { code: 'invalid_mutation_ticket' } }));
   await page.reload(); await server.login();
-  await expect(button(page, 'Choose files')).toBeDisabled();
+  await expect(button(page, 'Upload files')).toBeDisabled();
   await button(page, 'Check upload status').click();
-  await expect(button(page, 'Choose files')).toBeEnabled();
+  await expect(button(page, 'Upload files')).toBeEnabled();
   expect(await server.journal()).toBeNull();
   expect(server.admissions()).toBe(0);
 });
