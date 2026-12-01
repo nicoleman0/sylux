@@ -1,4 +1,4 @@
-import { folderSortHeader } from './fixtures/folder-sort';
+import { chooseCompactFolderSort, folderSortHeader } from './fixtures/folder-sort';
 import { expect, test, type Page } from '@playwright/test';
 
 const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: 'root:1' };
@@ -343,12 +343,15 @@ for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme });
       await installBackend(page);
 
-      const folderHeader = folderSortHeader(page, 'Name').getByRole('button');
-      await folderHeader.focus();
-      await page.keyboard.press('Enter');
-      await expect(folderHeader).toBeFocused();
+      if (width === 375) {
+        await chooseCompactFolderSort(page, 'Name, Z to A');
+      } else {
+        const folderHeader = folderSortHeader(page, 'Name').getByRole('button');
+        await folderHeader.press('Enter');
+        await expect(folderHeader).toBeFocused();
+        await expect(folderSortHeader(page, 'Name')).toHaveAttribute('aria-sort', 'descending');
+      }
       await expect.poll(() => fileNames(page)).toEqual(['Zulu.txt', 'Bravo.txt']);
-      await expect(page.getByRole('table', { name: 'Files in current folder' }).locator('[role="columnheader"][aria-sort="descending"]')).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: test.info().outputPath(`columns-files-${theme}-${width}.png`), fullPage: true });
 

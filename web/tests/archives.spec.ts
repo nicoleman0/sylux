@@ -120,7 +120,7 @@ for (const [status, code, message] of [
 }
 
 test.describe('repeated selection download at maximum scroll', () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test.use({ viewport: { width: 390, height: 320 }, hasTouch: true, isMobile: true });
 
   for (const outcome of ['success', 'failure'] as const) {
     test(`keeps touch targets still through archive ${outcome}`, async ({ page }) => {
@@ -137,7 +137,7 @@ test.describe('repeated selection download at maximum scroll', () => {
       await expect(page.getByRole('status')).toHaveText(success);
       await expect.poll(backend.archiveGets).toBe(1);
 
-      // Fit the toolbar and third row at maximum scroll with the old notice still present.
+      // Measure from a short viewport so scrollHeight excludes empty viewport space.
       const height = await download.evaluate(button =>
         Math.ceil(document.documentElement.scrollHeight - (button.getBoundingClientRect().bottom + scrollY) + 120));
       await page.setViewportSize({ width: 390, height });

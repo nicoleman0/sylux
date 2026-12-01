@@ -324,9 +324,18 @@ test('folder chooser preserves the selected root and nested paths in the current
     await writeFile(join(directory, 'Nested', 'second.txt'), 'second');
     const store = await backend(page);
     await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Destination', exact: true })).toBeFocused();
     await expect(page.getByText('Choose folder skips empty folders. Drop a folder to include them.', { exact: true })).toHaveCount(0);
     const chooser = page.getByLabel('Choose folder to upload', { exact: true });
-    const [dialog] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose folder', exact: true }).click()]);
+    const options = page.getByRole('button', { name: 'Upload options', exact: true });
+    await expect(options).toBeEnabled();
+    await options.press('Enter');
+    const uploadFolder = page.getByRole('menuitem', { name: 'Upload folder', exact: true });
+    await expect(uploadFolder).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(options).toBeFocused();
+    await options.press('Enter');
+    const [dialog] = await Promise.all([page.waitForEvent('filechooser'), uploadFolder.press('Enter')]);
     await dialog.setFiles(directory);
     await expect(completed(page)).toBeAttached();
     const album = store.entries.find(entry => entry.name === 'Album')!;
@@ -347,13 +356,13 @@ test('folder chooser preserves the selected root and nested paths in the current
     await expect(summary(page)).toContainText('Upload stopped at Album.');
     expect(store.events).toHaveLength(6);
     expect(store.sent).toHaveLength(3);
-    await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeEnabled();
     await page.screenshot({ path: test.info().outputPath('folder-chooser-desktop-light.png'), fullPage: true });
     await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
     await page.screenshot({ path: test.info().outputPath('folder-chooser-desktop-dark.png'), fullPage: true });
     await page.getByRole('button', { name: 'Switch to light mode', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('folder-chooser-mobile-light.png'), fullPage: true });
     await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
@@ -383,7 +392,7 @@ for (const path of ['', 'file.txt', '/Album/file.txt', 'Album//file.txt', 'Album
     await expect(summary(page)).toContainText('Nothing was uploaded.');
     expect(store.events).toEqual([]);
     expect(store.sent).toEqual([]);
-    await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeEnabled();
   });
 }
 
@@ -396,7 +405,7 @@ for (const outcome of ['failed', 'uncertain'] as const) {
     await expect(page.locator('[data-upload-result="Album/after.txt"]')).toContainText('Not attempted');
     expect(store.sent).toEqual(['saved.txt', 'broken.txt']);
     if (outcome === 'uncertain') {
-      await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeDisabled();
       await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
     }
   });
@@ -405,9 +414,13 @@ for (const outcome of ['failed', 'uncertain'] as const) {
 test('unsupported folder chooser leaves file selection available', async ({ page }) => {
   await page.addInitScript(() => { Reflect.deleteProperty(HTMLInputElement.prototype, 'webkitdirectory'); });
   const store = await backend(page);
-  await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toHaveCount(0);
   await expect(page.getByText('Folder selection is unavailable in this browser. Upload files or drop a folder instead.', { exact: true })).toBeVisible();
-  await page.getByLabel('Choose files to upload').setInputFiles({ name: 'fallback.txt', mimeType: 'text/plain', buffer: Buffer.from('fallback') });
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Upload files', exact: true }).press('Enter'),
+  ]);
+  await chooser.setFiles({ name: 'fallback.txt', mimeType: 'text/plain', buffer: Buffer.from('fallback') });
   await expect(completed(page)).toBeAttached();
   expect(store.sent).toEqual(['fallback.txt']);
 });
@@ -884,7 +897,7 @@ test('cancel acknowledges a pending cancellation response and disables repeated 
   });
   await desktopDrop(page, current(page), [{ name: 'cancel.txt' }, { name: 'after.txt' }]);
   await expect(page.locator('.upload-batch-progress')).toContainText('Sending:');
-  await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel upload', exact: true }).click();
   await cancelStarted.promise;
@@ -896,7 +909,7 @@ test('cancel acknowledges a pending cancellation response and disables repeated 
   await expect(page.locator('[data-upload-result="after.txt"]')).toContainText('Not attempted');
   await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeFocused();
   await page.getByRole('button', { name: 'Files', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Choose folder', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Upload options', exact: true })).toBeEnabled();
   await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toHaveCount(0);
 });
 

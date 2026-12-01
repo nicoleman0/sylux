@@ -31,8 +31,9 @@
   import FileIcon from '@lucide/svelte/icons/file';
   import FolderIcon from '@lucide/svelte/icons/folder';
   import LibraryIcon from '@lucide/svelte/icons/library';
+  import { DropdownMenu } from 'bits-ui';
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
-  import PlusIcon from '@lucide/svelte/icons/plus';
   import CheckIcon from '@lucide/svelte/icons/check';
   import SortHeader from './lib/SortHeader.svelte';
   import RefreshButton from './lib/RefreshButton.svelte';
@@ -755,11 +756,56 @@
   let loading = $state(false);
   let listingError = $state('');
   let listingRequest = $state(0);
+  const folderSortLabels = {
+    name_asc: 'Name, A to Z',
+    name_desc: 'Name, Z to A',
+    modified_asc: 'Modified, oldest first',
+    modified_desc: 'Modified, newest first',
+    size_asc: 'Size, smallest first',
+    size_desc: 'Size, largest first',
+  } satisfies Record<FolderSort, string>;
+  let compactFolderSortLayout = $state(false);
+  let compactFolderSortOpen = $state(false);
+  let compactFolderSortButton = $state<HTMLButtonElement | null>(null);
+  let compactFolderSortMenu = $state<HTMLDivElement | null>(null);
   let folderSort = $state<FolderSort>('name_asc');
   let folderSortAttempt = $state<{ request: number; sort: FolderSort; failed: boolean } | null>(null);
   const currentSortAttempt = $derived(folderSortAttempt?.request === listingRequest ? folderSortAttempt : null);
   const pendingFolderSort = $derived(currentSortAttempt?.failed ? undefined : currentSortAttempt?.sort);
   const folderSortBlocked = $derived(loading || bulkBusy || bulkNeedsRefresh || restorationFailed);
+  onMount(() => {
+    const layout = window.matchMedia('(max-width: 620px)');
+    compactFolderSortLayout = layout.matches;
+    const change = (event: MediaQueryListEvent) => void updateFolderSortLayout(event.matches);
+    layout.addEventListener('change', change);
+    return () => layout.removeEventListener('change', change);
+  });
+
+  function focusFolderSort(compact: boolean, sort: FolderSort): void {
+    const [column] = sort.split('_');
+    const button = compact ? compactFolderSortButton :
+      document.querySelector<HTMLElement>(`.folder-sort-head [aria-label="${column[0].toUpperCase() + column.slice(1)}"] button`);
+    button?.focus({ preventScroll: true });
+  }
+
+  async function updateFolderSortLayout(compact: boolean): Promise<void> {
+    const active = document.activeElement;
+    const inMenu = !!active && !!compactFolderSortMenu?.contains(active);
+    const sortHadFocus = compact ? active?.matches('.folder-sort-head .sort-heading') :
+      (!!active && active === compactFolderSortButton) || inMenu;
+    const option = inMenu ? active?.closest<HTMLElement>('[data-folder-sort-option]')?.dataset.folderSortOption as FolderSort | undefined : undefined;
+    const sort = option ?? pendingFolderSort ?? folderSort;
+    const navigation = navigationRequest;
+    // Keep the outgoing control focusable until the new layout is ready.
+    compactFolderSortLayout = compact;
+    if (!compact) compactFolderSortOpen = false;
+    if (!sortHadFocus) return;
+
+    await tick();
+    if (compactFolderSortLayout !== compact || navigation !== navigationRequest || restorationPending || !filesView || searchQuery) return;
+    if (document.activeElement === active || document.activeElement === document.body) focusFolderSort(compact, sort);
+  }
+
   let searchSort = $state<ResultSort>('name_asc');
   let trashSort = $state<ResultSort>('name_asc');
   let accountSort = $state<AccountSort>('name_asc');
@@ -1173,6 +1219,7 @@
   const fileControlsDisabled = $derived(restorationFailed || (workspaceRefreshing && loading) || bulkBusy || bulkNeedsRefresh || moveNeedsRefresh || !!dropPending || moveBusy || renameBusy || trashBusy || !!namespaceUnknown || folderBusy || transferBusy || uploadBatchBusy);
   const fileMutationBusy = $derived(restorationPending || currentFolderRetryBusy || fileControlsDisabled);
   const fileMutationDisabled = $derived(routeDisablesControls || fileControlsDisabled);
+  const uploadPickerDisabled = $derived(fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt);
 
   function restoreFocus(trigger: HTMLElement | null, fallback = 'folder-title'): void {
     if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
@@ -1226,11 +1273,15 @@
     finally { if (generation === sessionGeneration && requestId === listingRequest) loading = false; }
   }
 
-  async function sortFolderBy(column: 'name' | 'modified' | 'size'): Promise<void> {
-    if (restorationPending || folderSortBlocked || searchQuery || accountView || settingsView || showTrash) return;
+  function sortFolderBy(column: 'name' | 'modified' | 'size'): void {
+    void setFolderSort(nextSort(pendingFolderSort ?? folderSort, column));
+  }
 
-    const sort = nextSort(pendingFolderSort ?? folderSort, column);
-    if (pendingFolderSort && sort === folderSort) {
+  async function setFolderSort(sort: FolderSort): Promise<void> {
+    if (restorationPending || folderSortBlocked || searchQuery || accountView || settingsView || showTrash) return;
+    if (sort === (pendingFolderSort ?? folderSort)) return;
+
+    if (sort === folderSort) {
       listingRequest++;
       folderSortAttempt = null;
       return;
@@ -1259,7 +1310,7 @@
       if (focusedRow) {
         await tick();
         if (isCurrent() && !focusedRow.isConnected && document.activeElement === document.body) {
-          document.querySelector<HTMLElement>(`.folder-sort-head [aria-label="${column[0].toUpperCase() + column.slice(1)}"] button`)?.focus({ preventScroll: true });
+          focusFolderSort(compactFolderSortLayout, sort);
         }
       }
     } catch {
@@ -3728,20 +3779,31 @@
                 {#if searchPageIndex > 0 || searchHasMore}<div class="flex flex-wrap gap-2 mt-3">{#if searchPageIndex > 0}<Button variant="outline" size="sm" onclick={searchPrevious} disabled={searchLoading || bulkBusy}>Previous page</Button>{/if}{#if searchHasMore}<Button variant="outline" size="sm" onclick={searchNext} disabled={searchLoading || bulkBusy}>Next page</Button>{/if}</div>{/if}
               </section>
             {:else}
-            <section class="upload-toolbar" aria-label="Upload files" inert={folderRetryActive}>
-              <Button variant="outline" disabled={fileMutationDisabled || !currentFolder.id} onclick={(event) => beginCreate(event.currentTarget as HTMLElement)}><PlusIcon />New folder</Button>
+            <section class="upload-toolbar" aria-label="File actions" inert={folderRetryActive}>
               <div class="upload-form">
-                <input class="sr-only" id="upload-file" type="file" multiple tabindex={-1} aria-label="Choose files to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseUploads} />
-                <Button id="choose-file" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-file')?.click()}>Upload files</Button>
+                <input hidden id="upload-file" type="file" multiple aria-label="Choose files to upload" disabled={uploadPickerDisabled} onchange={chooseUploads} />
+                <Button id="choose-file" type="button" disabled={uploadPickerDisabled} onclick={() => document.getElementById('upload-file')?.click()}>Upload files</Button>
                 {#if folderChooserSupported}
-                  <input class="sr-only" id="upload-folder" type="file" webkitdirectory multiple tabindex={-1} aria-label="Choose folder to upload" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onchange={chooseFolderUploads} />
-                  <Button id="choose-folder" variant="outline" type="button" disabled={fileMutationDisabled || !!unresolvedUploadId || !!replacementPrompt} onclick={() => document.getElementById('upload-folder')?.click()}>Choose folder</Button>
+                  <input hidden id="upload-folder" type="file" webkitdirectory multiple aria-label="Choose folder to upload" disabled={uploadPickerDisabled} onchange={chooseFolderUploads} />
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger disabled={uploadPickerDisabled}>
+                      {#snippet child({ props })}
+                        <Button {...props} id="choose-folder" variant="outline" size="icon" aria-label="Upload options" title="Upload options"><ChevronDownIcon aria-hidden="true" /></Button>
+                      {/snippet}
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content preventScroll={false} sideOffset={4} align="start" class="folder-action-menu bg-popover text-popover-foreground z-50 rounded-md border p-1 shadow-md outline-none">
+                        <DropdownMenu.Item class="menu-item" onSelect={() => document.getElementById('upload-folder')?.click()}>Upload folder</DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
                 {/if}
               </div>
-              <RefreshButton size="default" label="Refresh" busyLabel="Refreshing…" busy={loading || searchLoading} disabled={routeDisablesControls || bulkBusy || bulkNeedsRefresh} onclick={() => { if (restorationPending || loading || searchLoading || bulkBusy || bulkNeedsRefresh) return; void refreshWorkspace(); }} aria-label="Refresh folder" />
+              <Button variant="outline" disabled={fileMutationDisabled || !currentFolder.id} onclick={(event) => beginCreate(event.currentTarget as HTMLElement)}>New folder</Button>
+              <RefreshButton class="folder-refresh" size="default" label="Refresh" busyLabel="Refreshing…" busy={loading || searchLoading} keepFocus disabled={routeDisablesControls || bulkBusy || bulkNeedsRefresh} onclick={() => { if (restorationPending || loading || searchLoading || bulkBusy || bulkNeedsRefresh) return; void refreshWorkspace(); }} aria-label="Refresh folder" />
             </section>
             {#if !folderChooserSupported}<p id="folder-upload-help" class="text-xs text-muted-foreground mb-3">Folder selection is unavailable in this browser. Upload files or drop a folder instead.</p>{/if}
-            {#if currentSortAttempt?.failed}<p class="mb-2 text-sm text-destructive" role="alert">Could not sort files. Choose a column to try again.</p>{/if}
+            {#if currentSortAttempt?.failed}<p class="mb-2 text-sm text-destructive" role="alert">Could not sort files. Choose a sort order to try again.</p>{/if}
             {@render selectionToolbar(
               loading && !initialRoutePending ? 'Loading…' : `${entries.length} ${entries.length === 1 ? 'item' : 'items'}${hasMore || pageIndex > 0 ? ' on this page' : ''}`,
               !initialRoutePending && !listingError,
@@ -3750,12 +3812,39 @@
             <section class="file-drop-region" role="table" aria-label="Files in current folder" ondragover={(event) => dragOver(event, currentFolder)} ondragleave={(event) => dragLeave(event, currentFolder)} ondrop={(event) => dropEntry(event, currentFolder)} data-drop-target="current-folder" data-drop-active={dropTarget === currentFolder.id}>
             {#if !listingError && entriesFolderId && entriesFolderId === currentFolder.id && (entries.length || !loading)}
               <div role="rowgroup" class="file-list">
-                <div role="row" class="list-head selectable-head modified-head folder-sort-head">
+                <div role="row" class="list-head selectable-head modified-head folder-sort-head" class:compact-sort-layout={compactFolderSortLayout}>
                   {@render selectionHeader(loading)}
                   <SortHeader label="Name" column="name" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('name')} />
                   <SortHeader label="Modified" column="modified" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('modified')} />
                   <SortHeader label="Size" column="size" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('size')} />
-                  <span role="columnheader"><span class="sr-only">Options</span></span>
+                  <span role="columnheader" class="folder-options-heading"><span class="sr-only">Options</span></span>
+                  <div class="compact-folder-sort" role="columnheader">
+                    <DropdownMenu.Root bind:open={compactFolderSortOpen}>
+                      <DropdownMenu.Trigger disabled={routeDisablesControls || folderSortBlocked} bind:ref={compactFolderSortButton}>
+                        {#snippet child({ props })}
+                          <Button {...props} variant="ghost" aria-busy={!!pendingFolderSort}>
+                            Sort: {folderSortLabels[folderSort]}
+                            {#if pendingFolderSort}<LoaderCircleIcon class="animate-spin motion-reduce:animate-none" aria-hidden="true" />{:else}<ChevronDownIcon aria-hidden="true" />{/if}
+                          </Button>
+                        {/snippet}
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content bind:ref={compactFolderSortMenu} preventScroll={false} sideOffset={4} align="start"
+                          onCloseAutoFocus={(event) => { if (!compactFolderSortLayout) event.preventDefault(); }} class="folder-action-menu bg-popover text-popover-foreground z-50 rounded-md border p-1 shadow-md outline-none">
+                          <DropdownMenu.RadioGroup bind:value={() => folderSort, (sort) => void setFolderSort(sort as FolderSort)}>
+                            {#each Object.entries(folderSortLabels) as [sort, label] (sort)}
+                              <DropdownMenu.RadioItem value={sort} data-folder-sort-option={sort} class="menu-item gap-2">
+                                {#snippet children({ checked })}
+                                  <CheckIcon class={checked ? 'size-4' : 'size-4 invisible'} aria-hidden="true" />
+                                  {label}
+                                {/snippet}
+                              </DropdownMenu.RadioItem>
+                            {/each}
+                          </DropdownMenu.RadioGroup>
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  </div>
                 </div>
               </div>
             {/if}
