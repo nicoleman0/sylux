@@ -373,11 +373,11 @@
         {#each entries as entry (entry.id)}{@render row(entry, '', location.grant, !!grant)}{/each}
       </ul>
     {:else if !query && !location.folder && roots.length}
-      <ul class="divide-y rounded-lg border" aria-label={destination === 'published' ? 'Libraries shared with all' : 'Folders shared with me'}>
+      <ul class="divide-y rounded-lg border" aria-label={destination === 'published' ? 'Public libraries' : 'Folders shared with me'}>
         {#each roots as root (root.entry.id)}{@render row(root.entry, `Shared by ${root.owner} · ${root.permission === 'write' ? 'Write' : 'Read only'}`, root.grant_id)}{/each}
       </ul>
     {:else if !busy}
-      <p>{query ? 'No matching files or folders.' : location.folder ? 'This folder is empty.' : destination === 'published' ? 'No libraries have been shared with all.' : 'No folders or libraries have been shared with you.'}</p>
+      <p>{query ? 'No matching files or folders.' : location.folder ? 'This folder is empty.' : destination === 'published' ? 'No libraries are public.' : 'No folders or libraries have been shared with you.'}</p>
     {/if}
   {/if}
   {#if next && !error}<Button variant="outline" class="justify-self-start" disabled={busy} onclick={() => { onrefresh(); notice = ''; void load(location, next); }}>Load more</Button>{/if}

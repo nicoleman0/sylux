@@ -133,7 +133,7 @@ test('recipient lookup recovers from failure and ignores older results', async (
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeFocused();
   const storage = page.getByRole('navigation', { name: 'Storage', exact: true });
   await expect(storage.getByRole('button', { name: 'Shared with me', exact: true })).toBeVisible();
-  await expect(storage.getByRole('button', { name: 'Shared with all', exact: true })).toBeVisible();
+  await expect(storage.getByRole('button', { name: 'Public', exact: true })).toBeVisible();
   await expect(page).toHaveURL(/#files\/root$/);
   await page.getByRole('button', { name: 'Options for Project' }).click();
   await page.getByRole('menuitem', { name: 'Share', exact: true }).click();

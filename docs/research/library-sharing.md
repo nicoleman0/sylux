@@ -41,10 +41,10 @@ owns direct grants, Shared with me and direct-grant revocation.
 ## Instance publication
 
 [SYL-112](https://linear.app/corvus-dev/issue/SYL-112/publish-a-library-to-everyone-signed-into-the-instance)
-owns library publication, withdrawal and Shared with all.
+owns library publication, withdrawal and Public.
 
 - **Candidate behavior.** An authorized publisher can publish or withdraw a whole library.
-  Publication gives signed-in accounts access through Shared with all, subject
+  Publication gives signed-in accounts access through Public, subject
   to the same server-side checks as a direct grant. Publication alone gives
   anonymous visitors no access. Private sibling libraries remain private.
 - **Nick approval required.** Let only an enabled library owner publish and
@@ -79,7 +79,7 @@ assigned overlap evidence to SYL-112. See Linear for current dependencies.
   and check that the first account also loses access.
 - **OVR-02.** With both grants active again, revoke the direct grant first.
   The recipient can still find and open the library, including the folder,
-  through Shared with all. Withdraw publication and verify that discovery,
+  through Public. Withdraw publication and verify that discovery,
   search and new direct requests now fail.
 - **OVR-03.** Grant the same account a library and a nested folder directly.
   Revoke the library grant. The nested grant still works and the rest of the
