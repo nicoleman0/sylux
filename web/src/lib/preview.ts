@@ -23,6 +23,10 @@ export function isImagePreviewName(name: string): boolean {
   return IMAGE_EXTENSIONS.has(name.split('.').at(-1)?.toLowerCase() ?? '');
 }
 
+export function isTextPreviewName(name: string): boolean {
+  return TEXT_EXTENSIONS.has(name.split('.').at(-1)?.toLowerCase() ?? '');
+}
+
 function previewLimit(entry: FileEntry): number {
   return entry.name.split('.').at(-1)?.toLowerCase() === 'pdf' ? PDF_PREVIEW_LIMIT : PREVIEW_LIMIT;
 }
@@ -36,7 +40,7 @@ export function previewUnavailable(entry: FileEntry): string | null {
   const limit = previewLimit(entry);
   if (typeof entry.size === 'number' && entry.size > limit) return tooLarge(limit).message;
   const extension = entry.name.split('.').at(-1)?.toLowerCase() ?? '';
-  if (extension !== 'pdf' && !TEXT_EXTENSIONS.has(extension) && !IMAGE_EXTENSIONS.has(extension)) return 'Preview is not available for this file type. Download the file to open it.';
+  if (extension !== 'pdf' && !isTextPreviewName(entry.name) && !IMAGE_EXTENSIONS.has(extension)) return 'Preview is not available for this file type. Download the file to open it.';
   return null;
 }
 

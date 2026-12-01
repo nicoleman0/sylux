@@ -4,6 +4,7 @@
   import AppSidebar from '$lib/components/app-sidebar.svelte';
   import AppearanceSettings from '$lib/AppearanceSettings.svelte';
   import LibraryHome from '$lib/LibraryHome.svelte';
+  import ListingEntryName from '$lib/ListingEntryName.svelte';
   import DirectShareDialog from '$lib/DirectShareDialog.svelte';
   import SharedWorkspace from '$lib/SharedWorkspace.svelte';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
@@ -573,6 +574,13 @@
       if (currentFolder.id === renamed.id) currentFolder = renamed;
     }
     return renamed;
+  }
+
+  function entrySizeLabel(entry: Entry): string | null {
+    const size = entry.size;
+    return typeof size === 'number' && Number.isFinite(size)
+      ? formatSize(size)
+      : null;
   }
 
   function formatSize(bytes: number): string {
@@ -3349,10 +3357,15 @@
   <option value="size_asc">Size: smallest first</option><option value="size_desc">Size: largest first</option>
 {/snippet}
 
-{#snippet modifiedDateLabel(entry: Entry)}
+{#snippet compactEntryMetadata(entry: Entry, size: string | null)}
+  {@const date = modifiedTime(entry)}
+  <span class="mobile-file-size" aria-hidden="true">{size ?? 'Size unknown'}{#if date}{' · '}<time datetime={date.datetime} title={date.full}>{date.compact}</time>{/if}</span>
+{/snippet}
+
+{#snippet modifiedDateLabel(entry: Entry, showPlaceholder = true)}
   {@const date = modifiedTime(entry)}
   {#if date}<time datetime={date.datetime} title={date.full}><span aria-hidden="true">{date.compact}</span><span class="sr-only">Modified {date.full}</span></time>
-  {:else}{@const label = entry.kind === 'folder' ? 'Modified date not applicable' : 'Modified date unknown'}<span title={label}><span class="sr-only">{label}</span><span aria-hidden="true">—</span></span>{/if}
+  {:else}{@const label = entry.kind === 'folder' ? 'Modified date not applicable' : 'Modified date unknown'}<span title={label}><span class="sr-only">{label}</span>{#if showPlaceholder}<span aria-hidden="true">—</span>{/if}</span>{/if}
 {/snippet}
 
 <svelte:window ondragover={externalDrag} ondrop={externalDrag} onkeydown={listKeydown} onfocusin={trackListFocus} onpointerdowncapture={(event) => { if (destinationAction === 'move' && destinationBusy && moveDialog && event.target instanceof Node && !moveDialog.contains(event.target)) event.preventDefault(); }} />
@@ -3767,11 +3780,18 @@
                 <div role="rowgroup" class="file-list">
                 {#if !searchLoading && !searchInputError && !searchError}
                   {#each searchItems as hit (hit.entry.id)}
+                    {@const size = entrySizeLabel(hit.entry)}
                     <div role="row" aria-label={hit.entry.name} data-entry-id={hit.entry.id} class={`file-row search-row selectable-row modified-row ${selectedIds.includes(hit.entry.id) ? 'selected-row' : ''}`}>
                       <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${hit.entry.name} in ${searchLocation(hit)}`} checked={selectedIds.includes(hit.entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(hit.entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, hit.entry.id)} /></label></div>
-                      <div role="cell" class="search-item-main name-cell"><button type="button" class="item-name" disabled={bulkBusy} title={hit.entry.name} aria-label={`${hit.entry.kind === 'folder' ? 'Open' : 'Preview'} ${hit.entry.name}`} aria-describedby={publicFolderIds.has(hit.entry.id) ? `search-row-public-link-${hit.entry.id}` : undefined} onclick={(event) => hit.entry.kind === 'folder' ? openSearchFolder(hit) : openPreview(hit.entry, event.currentTarget)}><span class:folder-icon={hit.entry.kind === 'folder'} aria-hidden="true">{#if hit.entry.kind === 'folder'}<FolderIcon />{:else}<FileIcon />{/if}</span><span class="item-label"><span class="filename">{hit.entry.name}</span>{#if publicFolderIds.has(hit.entry.id)}<span id={`search-row-public-link-${hit.entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}<span class="mobile-file-size" aria-hidden="true">{typeof hit.entry.size === 'number' ? formatSize(hit.entry.size) : 'Size unknown'} · {@render modifiedDateLabel(hit.entry)}</span></span></button></div>
+                      <div role="cell" class="search-item-main name-cell">
+                        <ListingEntryName entry={hit.entry} disabled={bulkBusy} aria-label={`${hit.entry.kind === 'folder' ? 'Open' : 'Preview'} ${hit.entry.name}`} aria-describedby={publicFolderIds.has(hit.entry.id) ? `search-row-public-link-${hit.entry.id}` : undefined} onclick={(event) => hit.entry.kind === 'folder' ? openSearchFolder(hit) : openPreview(hit.entry, event.currentTarget)}>
+                          {#if publicFolderIds.has(hit.entry.id)}<span id={`search-row-public-link-${hit.entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}
+                          {@render compactEntryMetadata(hit.entry, size)}
+                        </ListingEntryName>
+                      </div>
                         <div role="cell" class="search-location file-location"><span class="search-location-path">{searchLocation(hit)}</span><Button class="search-open-folder" variant="outline" size="sm" disabled={bulkBusy} onclick={() => openSearchFolder(hit, true)} aria-label={`Open containing folder for ${hit.entry.name}`}>Open folder</Button></div>
-                      <span role="cell" class="file-modified">{@render modifiedDateLabel(hit.entry)}</span><span role="cell" class="file-size">{hit.entry.kind === 'folder' ? '—' : typeof hit.entry.size === 'number' ? formatSize(hit.entry.size) : '—'}</span>
+                      <span role="cell" class="file-modified">{@render modifiedDateLabel(hit.entry, false)}</span>
+                      <span role="cell" class="file-size">{hit.entry.kind === 'folder' ? '—' : size ?? '—'}</span>
                       <div role="cell" class="options-cell"><EntryOptions entry={hit.entry} disabled={bulkBusy || bulkNeedsRefresh || !!dropPending || moveBusy} moveDisabled={moveNeedsRefresh} copyDisabled={moveNeedsRefresh || !!pendingCopy} downloadDisabled={archiveBusy} downloading={archiveBusy && archiveTargets.includes(hit.entry.id)} onaction={(action, trigger) => entryAction(action, hit.entry, trigger)} /></div>
                     </div>
                   {/each}
@@ -3853,9 +3873,17 @@
             {:else if loading && !initialRoutePending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
             {:else if entries.length === 0}<div class="rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong></div>
             {:else}<div role="rowgroup" class="file-list">{#each entries as entry (entry.id)}
+              {@const size = entrySizeLabel(entry)}
               <div role="row" tabindex="-1" aria-label={entry.name} data-entry-id={entry.id} draggable={!fileMutationDisabled && !moveNeedsRefresh} ondragstart={(event) => startDrag(event, entry)} ondragend={endDrag} ondragover={(event) => entry.kind === 'folder' && dragOver(event, entry)} ondragleave={(event) => entry.kind === 'folder' && dragLeave(event, entry)} ondrop={(event) => entry.kind === 'folder' && dropEntry(event, entry)} data-drop-target={entry.kind === 'folder' ? entry.id : undefined} data-drop-active={dropTarget === entry.id} class={`file-row selectable-row modified-row ${selectedIds.includes(entry.id) ? 'selected-row' : ''} ${dropTarget === entry.id ? 'drop-active' : ''}`}>
                 <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${entry.name}`} checked={selectedIds.includes(entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, entry.id)} /></label></div>
-                <div role="cell" class="name-cell"><button type="button" class="item-name" title={entry.name} aria-label={`${entry.kind === 'folder' ? 'Open' : 'Preview'} ${entry.name}`} aria-describedby={publicFolderIds.has(entry.id) ? `folder-row-public-link-${entry.id}` : undefined} disabled={loading || bulkBusy} onclick={(event) => entry.kind === 'folder' ? openFolder(entry) : openPreview(entry, event.currentTarget)}><span class:folder-icon={entry.kind === 'folder'} aria-hidden="true">{#if entry.kind === 'folder'}<FolderIcon />{:else}<FileIcon />{/if}</span><span class="item-label"><span class="filename">{entry.name}</span>{#if publicFolderIds.has(entry.id)}<span id={`folder-row-public-link-${entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}<span class="mobile-file-size" aria-hidden="true">{typeof entry.size === 'number' && Number.isFinite(entry.size) ? formatSize(entry.size) : 'Size unknown'} · {@render modifiedDateLabel(entry)}</span></span></button></div><span role="cell" class="file-modified">{@render modifiedDateLabel(entry)}</span><span role="cell" class="file-size">{typeof entry.size === 'number' && Number.isFinite(entry.size) ? formatSize(entry.size) : 'Size unknown'}</span>
+                <div role="cell" class="name-cell">
+                  <ListingEntryName entry={entry} aria-label={`${entry.kind === 'folder' ? 'Open' : 'Preview'} ${entry.name}`} aria-describedby={publicFolderIds.has(entry.id) ? `folder-row-public-link-${entry.id}` : undefined} disabled={loading || bulkBusy} onclick={(event) => entry.kind === 'folder' ? openFolder(entry) : openPreview(entry, event.currentTarget)}>
+                    {#if publicFolderIds.has(entry.id)}<span id={`folder-row-public-link-${entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}
+                    {@render compactEntryMetadata(entry, size)}
+                  </ListingEntryName>
+                </div>
+                <span role="cell" class="file-modified">{@render modifiedDateLabel(entry, false)}</span>
+                <span role="cell" class="file-size">{size ?? 'Size unknown'}</span>
                 <div role="cell" class="options-cell"><EntryOptions {entry} disabled={loading || bulkBusy || bulkNeedsRefresh || !!dropPending || moveBusy} moveDisabled={moveNeedsRefresh} copyDisabled={moveNeedsRefresh || !!pendingCopy} downloadDisabled={archiveBusy} downloading={archiveBusy && archiveTargets.includes(entry.id)} onaction={(action, trigger) => entryAction(action, entry, trigger)} /></div>
               </div>
             {/each}</div>{/if}

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { modifiedTime } from '$lib/modified-time';
-  import FileIcon from '@lucide/svelte/icons/file';
+  import ListingEntryName from '$lib/ListingEntryName.svelte';
+  import type { Entry } from '$lib/listing';
   import FolderIcon from '@lucide/svelte/icons/folder';
   import MoreHorizontalIcon from '@lucide/svelte/icons/ellipsis';
   import * as Button from '$lib/components/ui/button/index.js';
@@ -44,6 +45,14 @@
     { label: 'Note', token: '--type-note', sample: 'Private to your account' },
   ];
   const sampleModified = modifiedTime({ kind: 'file', modified_at: 1767227400 })!;
+  const sampleEntries: { entry: Pick<Entry, 'kind' | 'name'>; size?: string; dated?: boolean }[] = [
+    { entry: { kind: 'folder', name: 'Projects' }, size: '0 B' },
+    { entry: { kind: 'file', name: 'Landscape.jpg' }, size: '42 KB', dated: true },
+    { entry: { kind: 'file', name: 'Inventory.csv' }, size: '2 KB' },
+    { entry: { kind: 'file', name: 'Meeting notes.txt' }, size: '0 B', dated: true },
+    { entry: { kind: 'file', name: 'Payload.xyz' }, size: '99 B' },
+    { entry: { kind: 'file', name: 'quarterly-results-export_2026-11-14_final-review-approved.pdf' }, size: '1.15 GB', dated: true },
+  ];
   let darkMode = $state(false);
   let samples = $state<ColorSample[]>(colorTokens.map((color) => ({ ...color, value: '' })));
   let sampleNotice = $state('');
@@ -185,27 +194,27 @@
                 <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact selection-trash-label">Move to Trash</span>
               </Button.Root>
             </div>
-          {:else}<p class="list-summary">1 item</p>{/if}
+          {:else}<p class="list-summary">{sampleEntries.length} items</p>{/if}
         </div>
         <div class="list-head selectable-head modified-head"><span aria-hidden="true"></span><span>Name</span><span class="file-modified">Modified</span><span class="file-size">Size</span><span class="sr-only">Options</span></div>
-        <article class="file-row selectable-row modified-row" class:selected-row={sampleSelected}>
-          <label class="entry-selection"><input type="checkbox" aria-label="Select Projects sample" bind:checked={sampleSelected} /></label>
-          <div class="name-cell"><button type="button" class="item-name" onclick={() => sampleNotice = 'Folder action selected.'}><span class="folder-icon" aria-hidden="true"><FolderIcon /></span><span class="item-label"><span class="filename">Projects</span><span class="mobile-file-size" aria-hidden="true">0 B · —</span></span></button></div>
-          <span class="file-modified" title="Modified date not applicable"><span class="sr-only">Modified date not applicable</span><span aria-hidden="true">—</span></span><span class="file-size">0 B</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Project actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
-        </article>
-        <article class="file-row selectable-row modified-row">
-          <label class="entry-selection"><input type="checkbox" aria-label="Select Report.pdf sample" /></label>
-          <div class="name-cell"><button type="button" class="item-name" onclick={() => sampleNotice = 'File action selected.'}><span aria-hidden="true"><FileIcon /></span><span class="item-label"><span class="filename">Report.pdf</span><span class="mobile-file-size" aria-hidden="true">42 KB · <time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time></span></span></button></div>
-          <span class="file-modified"><time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time></span><span class="file-size">42 KB</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Report actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
-        </article>
-        <article class="file-row selectable-row modified-row">
-          <label class="entry-selection"><input type="checkbox" aria-label="Select quarterly results sample" /></label>
-          <div class="name-cell"><button type="button" class="item-name" title="quarterly-results-export_2026-11-14_final-review-approved.pdf" onclick={() => sampleNotice = 'File action selected.'}><span aria-hidden="true"><FileIcon /></span><span class="item-label"><span class="filename">quarterly-results-export_2026-11-14_final-review-approved.pdf</span><span class="mobile-file-size" aria-hidden="true">1.15 GB · <time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time></span></span></button></div>
-          <span class="file-modified"><time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time></span><span class="file-size">1.15 GB</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Quarterly results file actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
-        </article>
+        {#each sampleEntries as { entry, size, dated }, index (entry.name)}
+          <article class="file-row selectable-row modified-row" class:selected-row={index === 0 && sampleSelected}>
+            <label class="entry-selection">
+              {#if index === 0}<input type="checkbox" aria-label={`Select ${entry.name} sample`} bind:checked={sampleSelected} />
+              {:else}<input type="checkbox" aria-label={`Select ${entry.name} sample`} />{/if}
+            </label>
+            <div class="name-cell">
+              <ListingEntryName {entry} onclick={() => sampleNotice = entry.kind === 'folder' ? 'Folder action selected.' : 'File action selected.'}>
+                {#if size}<span class="mobile-file-size" aria-hidden="true">{size}{#if dated}{' · '}<time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time>{/if}</span>{/if}
+              </ListingEntryName>
+            </div>
+            <span class="file-modified">
+              {#if dated}<time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time>{/if}
+            </span>
+            <span class="file-size">{size ?? ''}</span>
+            <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label={`Options for ${entry.name}`} onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
+          </article>
+        {/each}
         <div class="account-row">
           <div class="account-identity"><strong>alex</strong></div><span class="account-role">User</span>
           <span><AccountStatus enabled={true} /></span>
