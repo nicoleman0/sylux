@@ -3299,13 +3299,17 @@
     {#if selectedEntries.length}
       <div class="selection-toolbar" role="group" aria-label="Selected items">
         <div class="selection-count">
-          <span class="whitespace-nowrap" aria-live="polite">{selectedEntries.length} selected</span>
+          <span aria-live="polite">{selectedEntries.length} selected</span>
           {#if searchQuery}<span class="selection-scope">Loaded page only</span>{/if}
         </div>
         <Button variant="ghost" size="sm" aria-label="Clear selection" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>
           <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
         </Button>
-        <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} onclick={() => downloadArchive(selectedEntries)}>{archiveBusy ? 'Preparing…' : 'Download'}</Button>
+        <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
+          {#if archiveBusy}
+            <span class="selection-label-wide">Preparing…</span><span class="selection-label-compact">Wait…</span>
+          {:else}Download{/if}
+        </Button>
         <Button variant="outline" size="sm" aria-label="Move selected" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move</Button>
         <Button variant="outline" size="sm" aria-label="Move to Trash" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>
           <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact">Trash</span>
@@ -3404,7 +3408,6 @@
                   onresume={openPreview} onsaved={textEditSaved} />
               {/if}
             {/key}
-            {#if archiveBusy}<p role="status" class="workspace-feedback">Preparing download…</p>{/if}
             {#if actionNotice}
               {#key feedbackRevision}<div class="action-feedback workspace-feedback">
                 <p role="status"><CheckIcon aria-hidden="true" /><span>{actionNotice}</span></p>
@@ -3738,6 +3741,9 @@
             {@render publicLinksStatus()}
           </section>
         {/if}
+            <div id="archive-progress" aria-live="polite">
+              {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
+            </div>
         </div>
         {#if !accountView && !settingsView && !showTrash && !sharedView}
           <footer class="shortcuts-footer">

@@ -256,6 +256,10 @@ h1:focus, h2:focus { outline: none; }
   .selection-label-wide { display: none; }
   .selection-label-compact { display: inline; }
 }
+@media (max-width: 360px) {
+  .selection-toolbar { gap: 2px; }
+  .selection-toolbar [data-slot="button"] { padding-inline: 3px; }
+}
 .file-row.selectable-row, .list-head.selectable-head { grid-template-columns: 44px minmax(0, 1fr) 100px 44px; }
 .file-row.modified-row, .list-head.modified-head { grid-template-columns: 44px minmax(0, 1fr) 116px 100px 44px; }
 .file-modified { color: var(--muted-foreground); font-size: var(--type-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }

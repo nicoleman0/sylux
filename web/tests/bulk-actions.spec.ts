@@ -533,6 +533,92 @@ for (const surface of ['Files', 'Search'] as const) {
   }
 }
 
+for (const surface of ['Files', 'Search'] as const) {
+  for (const width of [320, 390, 1440]) {
+    const touch = width !== 1440;
+    test.describe(`${surface} archive at ${width}px`, () => {
+      test.use({ viewport: { width, height: 900 }, hasTouch: touch, isMobile: touch });
+
+      test('keeps the list and selection controls stable during archive preparation', async ({ page }) => {
+        const large = width === 320;
+        const backend = surface === 'Search'
+          ? await installSearchBulkBackend(page, large ? 101 : 5, large ? 100 : 4)
+          : await installBulkBackend(page, true);
+        if (surface === 'Files' && large) {
+          for (let index = 0; index < 96; index++) {
+            const id = `fixture-${index}`;
+            backend.entries.push({ id, parent_id: 'root', name: `${id}.bin`, kind: 'file', size: 1, etag: `"${id}:1"` });
+          }
+          await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
+        }
+        const table = page.getByRole('table', { name: surface === 'Files' ? 'Files in current folder' : 'Search matches' });
+        const header = table.getByRole('checkbox', { name: 'Select all loaded items' });
+        const rows = table.getByRole('cell').getByRole('checkbox');
+        await expect(rows).toHaveCount(large ? 100 : 4);
+        if (large) await header.check();
+        else {
+          await rows.nth(0).check();
+          await rows.nth(1).check();
+        }
+
+        const toolbar = page.getByRole('group', { name: 'Selected items' });
+        const download = toolbar.getByRole('button', { name: 'Download', exact: true });
+        const toolbarFits = () => toolbar.evaluate(group => {
+          const slot = group.parentElement!.getBoundingClientRect();
+          return Array.from(group.children).every(child => {
+            const bounds = child.getBoundingClientRect();
+            return bounds.left >= slot.left && bounds.right <= slot.right
+              && bounds.top >= slot.top && bounds.bottom <= slot.bottom
+              && child.scrollWidth <= child.clientWidth + 2;
+          });
+        });
+        expect(await toolbarFits()).toBe(true);
+        const target = rows.nth(2);
+        const box = (await target.boundingBox())!;
+        await expect(target).toBeInViewport({ ratio: 1 });
+        const checkedIds = () => table.locator('[data-entry-id]:has(input:checked)').evaluateAll(rows => rows.map(row => row.getAttribute('data-entry-id')));
+        const submitted = await checkedIds();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const requests: string[][] = [];
+        await page.route('**/archives', async route => {
+          expect(route.request().method()).toBe('POST');
+          requests.push(route.request().postDataJSON().entry_ids);
+          await held;
+          await route.fulfill({ status: 500, json: { code: 'internal' } });
+        });
+        try {
+          await download.click();
+          const busy = toolbar.getByRole('button', { name: touch ? 'Wait…' : 'Preparing…', exact: true });
+          await expect(busy).toBeDisabled();
+          await expect(busy).toHaveAttribute('aria-busy', 'true');
+          await expect(busy).toHaveAccessibleDescription('Preparing download…');
+          await expect.poll(() => requests).toEqual([submitted]);
+          await expect(page.getByText('Preparing download…', { exact: true })).toBeVisible();
+          expect(await target.boundingBox()).toEqual(box);
+          if (surface === 'Search') await expect(toolbar.getByText('Loaded page only')).toBeVisible();
+          await expect(toolbar.getByText(large ? '100 selected' : '2 selected', { exact: true })).toBeVisible();
+          expect(await toolbarFits()).toBe(true);
+
+          const x = box.x + box.width / 2;
+          const y = box.y + box.height / 2;
+          if (touch) await page.touchscreen.tap(x, y);
+          else await page.mouse.click(x, y);
+          const targetId = await target.locator('xpath=ancestor::*[@data-entry-id]').getAttribute('data-entry-id');
+          const expected = large ? submitted.filter(id => id !== targetId) : [...submitted, targetId];
+          await expect.poll(checkedIds).toEqual(expected);
+          expect(requests).toEqual([submitted]);
+        } finally {
+          release();
+        }
+        await expect(page.getByRole('status')).toContainText('Download could not be started.');
+        await expect(download).toBeEnabled();
+        expect(await target.boundingBox()).toEqual(box);
+      });
+    });
+  }
+}
+
 test('empty Files and Search tables have no selection toolbar row or cell', async ({ page }) => {
   await installBulkBackend(page);
   await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
