@@ -3591,9 +3591,9 @@
               {/if}
             </p>
             {#if actionNotice}
-              <!-- Hidden twin of the row without the disclosure button; it only measures the text. -->
+              <!-- Hidden twin of the row without the disclosure button; it only measures the text (shown via CSS content). -->
               <div class="action-feedback routine-feedback status-probe" aria-hidden="true" inert>
-                <p><CheckIcon /><span class="status-message" bind:this={probeMessage}>{actionNotice.message}</span></p>
+                <p><CheckIcon /><span class="status-message" data-text={actionNotice.message} bind:this={probeMessage}></span></p>
                 <span data-slot="button" class={buttonVariants({ variant: 'ghost', size: 'icon' })}><XIcon /></span>
               </div>
             {/if}
@@ -4273,6 +4273,8 @@
   .workspace-header:has(.routine-feedback) .workspace-location { flex: none; }
   .workspace-status:not(.routine-feedback) { position: absolute; }
   .workspace-status { position: relative; }
+  /* Generated text, so the twin adds no DOM text node for queries or assistive tech to find. */
+  .status-probe .status-message::before { content: attr(data-text); }
   .status-probe { position: absolute; inset-inline: 0; top: 0; visibility: hidden; pointer-events: none; }
   @media (width > 620px) {
     .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }

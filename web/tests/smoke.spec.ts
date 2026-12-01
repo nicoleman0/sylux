@@ -411,6 +411,10 @@ test.describe('disclosure decision is steady around its threshold', () => {
       await login(page, 0, library);
       await upload(page);
       await expect(page.locator('#file-action-status')).toHaveText(`Uploaded to ${library}`);
+      // The measuring twin must not add a second text match or accessible result.
+      await expect(page.getByText(`Uploaded to ${library}`, { exact: true })).toHaveCount(1);
+      expect(await page.locator('.status-probe').evaluate(node => node.textContent!.trim())).toBe('');
+      await expect(page.getByRole('status').filter({ hasText: 'Uploaded to' })).toHaveCount(1);
       await page.waitForTimeout(250);
       await watch(page);
       await page.waitForTimeout(1500);
