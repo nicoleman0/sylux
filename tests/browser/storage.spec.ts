@@ -939,12 +939,14 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await folderDialog.getByLabel('Folder name').press('Enter');
     await expect(tab.getByRole('link', { name: 'Destination', exact: true })).toBeVisible();
     const input = tab.getByLabel('Choose shared files to upload');
+    const sharedDownload = (name: string) => tab.getByRole('list', { name: 'Files in shared folder', exact: true })
+      .getByRole('link', { name: `Download ${name}`, exact: true });
     async function uploadFile(name: string, bytes: string) {
       await expect(input).toBeEnabled();
       await input.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
     }
     await uploadFile('added.bin', 'first bytes');
-    await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
+    await expect(sharedDownload('added.bin')).toBeVisible();
     await uploadFile('added.bin', 'replacement bytes');
     const replace = tab.getByRole('dialog', { name: 'Replace added.bin?', exact: true });
     await replace.getByRole('button', { name: 'Replace file' }).press('Enter');
@@ -987,12 +989,12 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(check).toBeFocused();
     await expect(rename.getByRole('alert')).toHaveText('The item or your access changed. Refresh shared files before trying again.');
     await check.press('Enter');
-    await expect(tab.getByRole('link', { name: 'owner-renamed.bin', exact: true })).toBeVisible();
+    await expect(sharedDownload('owner-renamed.bin')).toBeVisible();
     await entryAction('owner-renamed.bin', 'Rename');
     const currentName = tab.getByRole('dialog', { name: 'Rename owner-renamed.bin', exact: true }).getByLabel('New name');
     await currentName.fill('renamed.bin');
     await currentName.press('Enter');
-    await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toBeVisible();
+    await expect(sharedDownload('renamed.bin')).toBeVisible();
     await entryAction('renamed.bin', 'Move');
     const move = tab.getByRole('dialog', { name: 'Move renamed.bin', exact: true });
     await expect(move.getByRole('button', { name: 'Choose a library' })).toHaveCount(0);
@@ -1011,9 +1013,11 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(tab.getByRole('heading', { name: library, exact: true })).toBeVisible();
     await tab.goForward();
     await expect(tab).toHaveURL(childBookmark);
+    await expect(sharedDownload('renamed.bin')).toBeVisible();
     await entryAction('renamed.bin', 'Move to Trash');
     await tab.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).press('Enter');
-    await expect(tab.getByRole('link', { name: 'renamed.bin', exact: true })).toHaveCount(0);
+    await expect(sharedDownload('renamed.bin')).toHaveCount(0);
+    await expect(tab.getByText('This folder is empty.', { exact: true })).toBeVisible();
     await tab.goto(bookmark);
     await expect(button(tab, 'Choose files')).toBeEnabled();
 
@@ -1042,7 +1046,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(button(tab, 'Choose files')).toHaveCount(0);
     await expect(button(tab, 'New folder')).toHaveCount(0);
     await expect(button(tab, 'Options for Destination')).toHaveCount(0);
-    await expect(tab.getByRole('link', { name: 'stale.bin', exact: true })).toHaveCount(0);
+    await expect(sharedDownload('stale.bin')).toHaveCount(0);
     await expect(tab.getByText('The upload could not be saved. Refresh this share to check your access.')).toBeVisible();
     await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
 
@@ -1053,9 +1057,8 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await restore.getByRole('button', { name: 'Restore and share' }).click();
     await expect(button(page, 'Restore added.bin')).toHaveCount(0);
     await button(tab, 'Refresh shared files').press('Enter');
-    await expect(tab.getByRole('link', { name: 'added.bin', exact: true })).toBeVisible();
-    const restoredDownload = button(tab, 'Download added.bin');
-    await expect(restoredDownload).toBeEnabled();
+    const restoredDownload = sharedDownload('added.bin');
+    await expect(restoredDownload).toBeVisible();
     const [saved] = await Promise.all([
       tab.waitForEvent('download', { timeout: actionTimeout }),
       restoredDownload.press('Enter'),
@@ -1075,7 +1078,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
 
     await button(tab, 'Refresh shared files').press('Enter');
     await uploadFile('published.bin', 'signed-in publication');
-    await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
+    await expect(sharedDownload('published.bin')).toBeVisible();
     await tab.setViewportSize({ width: 1440, height: 900 });
     await button(tab, 'Public').press('Enter');
     await tab.getByRole('link', { name: new RegExp(library) }).press('Enter');
@@ -1095,7 +1098,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await publicDialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
     await uploadFile('public-denied.bin', 'owner approval required');
     await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
-    await expect(tab.getByRole('link', { name: 'public-denied.bin', exact: true })).toHaveCount(0);
+    await expect(sharedDownload('public-denied.bin')).toHaveCount(0);
 
     const allowPublic = button(page, `Allow contributions to folders with public links for ${recipient}`);
     const blockPublic = button(page, `Block contributions to folders with public links for ${recipient}`);
@@ -1106,7 +1109,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await closeShare.click();
     await button(tab, 'Refresh shared files').press('Enter');
     await uploadFile('public-allowed.bin', 'public contribution');
-    await expect(tab.getByRole('link', { name: 'public-allowed.bin', exact: true })).toBeVisible();
+    await expect(sharedDownload('public-allowed.bin')).toBeVisible();
 
     await changeBeforeCommit('public-stale.bin', async () => {
       await button(page, `Share ${library}`).press('Enter');
@@ -1116,11 +1119,12 @@ test('a named writer works in the selected library and the owner keeps recovery'
       await closeShare.click();
     });
     await expect(tab.getByText('The upload could not be saved. Refresh this share to check your access.')).toBeVisible();
-    await expect(tab.getByRole('link', { name: 'public-stale.bin', exact: true })).toHaveCount(0);
+    await expect(sharedDownload('public-stale.bin')).toHaveCount(0);
     await expect(tab.getByText('Upload status needs checking')).toHaveCount(0);
     await button(tab, 'Refresh shared files').press('Enter');
     await uploadFile('public-denied-again.bin', 'owner approval removed');
     await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
+    await expect(sharedDownload('public-denied-again.bin')).toHaveCount(0);
 
     const signedOut = await storageContext();
     signedOut.setDefaultTimeout(actionTimeout);

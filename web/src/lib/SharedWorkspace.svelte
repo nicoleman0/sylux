@@ -15,6 +15,7 @@
   import FilePreview from './FilePreview.svelte';
   import RefreshButton from './RefreshButton.svelte';
   import type { Entry, FileEntry, Folder, SearchHit } from './listing';
+  import { isTextPreviewName, previewUnavailable } from './preview';
   import type { TextEditState } from './text-edit';
 
   type SharedLocation = { folder: string; file?: string; grant?: string };
@@ -37,6 +38,8 @@
   let entries = $state<Entry[]>([]);
   let results = $state<SearchHit[]>([]);
   let file = $state<FileEntry | null>(null);
+  let rowPreview = $state<{ entry: FileEntry; grant?: string } | null>(null);
+  let previewTrigger: HTMLAnchorElement | null = null;
   let queryInput = $state('');
   let query = $state('');
   let next = $state<string | null>(null);
@@ -51,7 +54,17 @@
   let edit = $state<TextEditState>({ draft: null, operation: null, stale: false });
   const title = $derived(sharingTitle(destination));
   const folder = $derived(path.at(-1));
-  const pdf = $derived(file?.name.toLowerCase().endsWith('.pdf') ? file : null);
+  const routedPreview = $derived(file && (isPdf(file) || canPreviewText(file)) ? file : null);
+  const preview = $derived(rowPreview?.entry ?? routedPreview);
+  const previewGrant = $derived(rowPreview ? rowPreview.grant : location.grant);
+
+  function isPdf(entry: FileEntry): boolean {
+    return entry.name.toLowerCase().endsWith('.pdf');
+  }
+
+  function canPreviewText(entry: FileEntry): boolean {
+    return destination === 'shared' && isTextPreviewName(entry.name) && !previewUnavailable(entry);
+  }
 
   let moveRequest: AbortController | undefined;
   onDestroy(() => { request?.abort(); moveRequest?.abort(); editSession.abort(); });
@@ -61,6 +74,7 @@
     const scope = destination;
     untrack(() => {
       path = []; roots = []; entries = []; results = []; file = null; query = ''; queryInput = ''; next = null; grant = null; notice = '';
+      rowPreview = null; previewTrigger = null;
       if (!mutationBusy) closeChange();
       void load(target, null, scope);
     });
@@ -143,15 +157,40 @@
     return locationHash({ destination, folder: folder ?? '', file, grant: id, query: '', sort: 'name_asc' });
   }
 
+  function plainActivation(event: MouseEvent): boolean {
+    return !event.button && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+  }
+
   function follow(event: MouseEvent, folder?: string, file?: string, id = location.grant): void {
-    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!plainActivation(event)) return;
     event.preventDefault();
     onnavigate(folder, file, folder || file ? id : undefined);
   }
 
-  function download(entry: FileEntry): void {
+  function openTextPreview(event: MouseEvent & { currentTarget: HTMLAnchorElement }, entry: FileEntry, grant?: string): void {
+    if (!plainActivation(event)) return;
+    event.preventDefault();
+    previewTrigger = event.currentTarget;
+    rowPreview = { entry, grant };
+  }
+
+  async function closePreview(): Promise<void> {
+    if (!rowPreview) {
+      onnavigate(folder?.id, undefined, location.grant);
+      return;
+    }
+    const trigger = previewTrigger;
+    const target = location;
+    rowPreview = null; previewTrigger = null;
+    await tick();
+    if (!retained && target === location) {
+      (trigger?.isConnected ? trigger : document.getElementById('shared-title'))?.focus();
+    }
+  }
+
+  function download(entry: FileEntry, selected: string | undefined): void {
     const anchor = document.createElement('a');
-    anchor.href = sharing.content(entry.id, location.grant);
+    anchor.href = sharing.content(entry.id, selected);
     anchor.download = entry.name;
     anchor.click();
   }
@@ -187,7 +226,7 @@
   const moveDestination = $derived(movePath.at(-1));
 
   function begin(action: EntryAction | 'create', target: Entry, trigger: HTMLElement): void {
-    if (action === 'download') { if (target.kind === 'file') download(target); return; }
+    if (action === 'download') { if (target.kind === 'file') download(target, location.grant); return; }
     if (!grant || writesBlocked || (action !== 'create' && action !== 'rename' && action !== 'move' && action !== 'delete')) return;
     onrefresh(); notice = '';
     change = { action, target, grant: { ...grant } };
@@ -301,12 +340,22 @@
 </script>
 
 {#snippet row(entry: Entry, detail = '', selected = location.grant, writable = false, containingFolder?: Folder)}
+  {@const opensText = entry.kind === 'file' && canPreviewText(entry)}
+  {@const downloads = destination === 'shared' && entry.kind === 'file' && !opensText && !isPdf(entry)}
   <li class="flex min-h-11 items-center gap-3 px-3 py-1">
-    <a class="flex min-h-9 min-w-0 flex-1 items-center gap-3 rounded-sm [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      href={entry.kind === 'folder' ? link(entry.id, undefined, selected) : link(undefined, entry.id, selected)}
-      onclick={(event) => entry.kind === 'folder' ? follow(event, entry.id, undefined, selected) : follow(event, undefined, entry.id, selected)}>
+    <a class={['flex min-w-0 flex-1 items-center gap-3 rounded-sm [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', downloads ? 'min-h-11' : 'min-h-9']}
+      href={downloads ? sharing.content(entry.id, selected) : entry.kind === 'folder' ? link(entry.id, undefined, selected) : link(undefined, entry.id, selected)}
+      download={downloads ? entry.name : undefined}
+      aria-label={downloads ? `Download ${entry.name}${detail ? ` in ${detail}` : ''}` : undefined}
+      onclick={(event) => {
+        if (downloads) return;
+        if (entry.kind === 'folder') follow(event, entry.id, undefined, selected);
+        else if (opensText) openTextPreview(event, entry, selected);
+        else follow(event, undefined, entry.id, selected);
+      }}>
       {#if entry.kind === 'folder'}<FolderIcon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{:else}<FileIcon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{/if}
       <span><span class="font-medium">{entry.name}</span>{#if detail}<span class="block text-xs text-muted-foreground">{detail}</span>{/if}</span>
+      {#if downloads}<span class="ml-auto shrink-0 text-xs text-muted-foreground">Download</span>{/if}
     </a>
     {#if containingFolder && selected}
       <a class="shrink-0 rounded-sm text-xs underline focus-visible:outline-2 focus-visible:outline-ring"
@@ -315,8 +364,8 @@
     {/if}
     {#if writable}
       <EntryOptions {entry} sharedWrite disabled={writeControlsDisabled} onaction={(action, trigger) => begin(action, entry, trigger)} />
-    {:else if entry.kind === 'file'}
-      <Button variant="ghost" size="icon" class="size-11" aria-label={`Download ${entry.name}`} title={`Download ${entry.name}`} onclick={() => download(entry)}><DownloadIcon /></Button>
+    {:else if entry.kind === 'file' && !downloads}
+      <Button variant="ghost" size="icon" class="size-11" aria-label={`Download ${entry.name}`} title={`Download ${entry.name}`} onclick={() => download(entry, selected)}><DownloadIcon /></Button>
     {/if}
   </li>
 {/snippet}
@@ -357,11 +406,8 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if busy}<p role="status">Loading shared files…</p>{/if}
-  {#if file && !pdf}<Button variant="outline" class="justify-self-start" onclick={() => file && download(file)}><DownloadIcon />Download file</Button>{/if}
-  {#if pdf}
-    <FilePreview entry={pdf} url={sharing.content(pdf.id, location.grant)} {client} readOnly inert={retained} bind:edit editSignal={editSession.signal}
-      onclose={() => onnavigate(folder?.id, undefined, location.grant)} ondownload={() => pdf && download(pdf)} onresume={() => {}} onsaved={() => {}} />
-  {:else if !location.file && !error}
+  {#if file && !routedPreview}<Button variant="outline" class="justify-self-start" onclick={() => file && download(file, location.grant)}><DownloadIcon />Download file</Button>{/if}
+  {#if !location.file && !error}
     {#if query && results.length}
       <ul class="divide-y rounded-lg border" aria-label="Shared search results">
         {#each results as hit (hit.entry.id)}
@@ -382,6 +428,9 @@
   {/if}
   {#if next && !error}<Button variant="outline" class="justify-self-start" disabled={busy} onclick={() => { onrefresh(); notice = ''; void load(location, next); }}>Load more</Button>{/if}
 </section>
+
+<FilePreview entry={preview} url={preview ? sharing.content(preview.id, previewGrant) : ''} {client} readOnly inert={retained} bind:edit editSignal={editSession.signal}
+  onclose={closePreview} ondownload={() => preview && download(preview, previewGrant)} onresume={() => {}} onsaved={() => {}} />
 
 <Dialog.Root open={!!change} onOpenChange={(open) => { if (!open && !retained) closeChange(); }}>
   {#if change}
