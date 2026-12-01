@@ -12,6 +12,7 @@ async function workspace(page: Page, fileNames: readonly string[] = longNames) {
     if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
     if (path === '/auth/local') return route.fulfill({ json: { account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' } });
     if (path === '/folders/root/path' || path === '/libraries') return route.fulfill({ json: { items: [root] } });
+    if (path === '/entries/search') return route.fulfill({ json: { items: entries.map(entry => ({ entry, location: [root] })), has_more: false, next_cursor: null } });
     if (path === '/folders/root/children') return route.fulfill({ json: { items: entries, has_more: false, next_cursor: null } });
     return route.continue();
   });
@@ -59,6 +60,68 @@ for (const theme of ['light', 'dark'] as const) {
     await expect.poll(() => stem.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
     expect(await extension.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(name).toHaveAccessibleName(`Preview ${longNames[0]}`);
+    await checkbox.focus();
+    const clippedBox = await row.boundingBox();
+    await page.keyboard.press('Tab');
+    await expect(name).toBeFocused();
+    await expect(page.locator('.filename-reveal')).toHaveText(longNames[0], { useInnerText: true });
+    expect(await row.boundingBox()).toEqual(clippedBox);
+  });
+
+  test(`keyboard discovers the full name without moving Files or Search rows in ${theme}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1000, height: 470 });
+    await page.emulateMedia({ colorScheme: theme });
+    const names = [...longNames, `${'x'.repeat(240)}.csv`, `notes.${'extension'.repeat(20)}`];
+    await workspace(page, names);
+    const reveal = page.locator('.filename-reveal');
+    for (const view of ['Files in current folder', 'Search matches']) {
+      if (view === 'Search matches') await page.getByRole('searchbox', { name: 'Search files and folders' }).fill('report');
+      const table = page.getByRole('table', { name: view });
+      const rows = table.locator('.file-row');
+      const boxes = () => rows.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+      for (const [index, filename] of names.entries()) {
+        const row = table.getByRole('row', { name: filename, exact: true });
+        const name = row.getByRole('button', { name: `Preview ${filename}`, exact: true });
+        const checkbox = row.getByRole('checkbox');
+        await checkbox.focus();
+        await name.scrollIntoViewIfNeeded();
+        if (index === 0) {
+          await page.keyboard.press('Space');
+          await expect(checkbox).toBeChecked();
+        }
+        const before = await boxes();
+        await page.keyboard.press('Tab');
+        await expect(name).toBeFocused();
+        await expect(name).toHaveCSS('outline-style', 'solid');
+        await expect(name).toHaveCSS('outline-width', '2px');
+        await expect(reveal).toBeVisible();
+        await expect(reveal).toHaveText(filename, { useInnerText: true });
+        await expect(reveal).toHaveCSS('pointer-events', 'none');
+        expect(await boxes()).toEqual(before);
+        await expect(table.getByRole('row', { name: names[0], exact: true }).getByRole('checkbox')).toBeChecked();
+        await expect.poll(() => reveal.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return box.left >= 7 && box.right <= innerWidth - 7 && box.top >= 7 && box.bottom <= innerHeight - 7 &&
+            node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight;
+        })).toBe(true);
+        if (index === 0 || index === names.length - 1) {
+          await page.screenshot({ path: testInfo.outputPath(`${view === 'Search matches' ? 'search' : 'files'}-${theme}-${index}.png`) });
+        }
+      }
+      await page.keyboard.press('Escape');
+      await expect(reveal).toHaveCount(0);
+      await expect(table.getByRole('row', { name: names[0], exact: true }).getByRole('checkbox')).not.toBeChecked();
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const row = page.getByRole('row', { name: names[3], exact: true });
+    await row.getByRole('checkbox').focus();
+    await page.keyboard.press('Tab');
+    await expect(row.getByRole('button', { name: `Preview ${names[3]}`, exact: true })).toBeFocused();
+    await expect(reveal).toHaveCount(0);
+    await expect(row.locator('.filename')).toHaveText(names[3]);
+    expect(await row.locator('.filename').evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 
   for (const [fixture, fileNames] of [['long', longNames], ['everyday', ['2026-11 Mortgage statement.pdf', 'Family holiday photos - Cornwall - selected originals.jpg']]] as const) {

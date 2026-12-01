@@ -204,11 +204,9 @@
               {:else}<input type="checkbox" aria-label={`Select ${entry.name} sample`} />{/if}
             </label>
             <div class="name-cell">
-              <button type="button" class="item-name" title={entry.name} onclick={() => sampleNotice = entry.kind === 'folder' ? 'Folder action selected.' : 'File action selected.'}>
-                <ListingEntryName {entry}>
-                  {#if size}<span class="mobile-file-size" aria-hidden="true">{size}{#if dated}{' · '}<time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time>{/if}</span>{/if}
-                </ListingEntryName>
-              </button>
+              <ListingEntryName {entry} onclick={() => sampleNotice = entry.kind === 'folder' ? 'Folder action selected.' : 'File action selected.'}>
+                {#if size}<span class="mobile-file-size" aria-hidden="true">{size}{#if dated}{' · '}<time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time>{/if}</span>{/if}
+              </ListingEntryName>
             </div>
             <span class="file-modified">
               {#if dated}<time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time>{/if}
