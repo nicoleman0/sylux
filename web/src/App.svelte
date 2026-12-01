@@ -330,6 +330,7 @@
     historyReady = false;
     deferredNavigation = false; deferredAccountOperation = false; deferredInstanceOperation = false; deferredShareOperation = false;
     restorationPending = true;
+    clearCompletedFeedback();
     clearRouteFeedback();
     const watched = routeFocus = watchFocus(trigger);
     const controller = routeController = new AbortController();
@@ -749,7 +750,6 @@
   let bulkReport = $state<BulkReport | null>(null);
   let bulkBusy = $state(false);
   const bulkSucceeded = $derived(bulkReport?.results.filter((result) => result.status === 'succeeded').length ?? 0);
-  const bulkComplete = $derived(!!bulkReport && !bulkBusy && bulkSucceeded === bulkReport.results.length);
   let bulkNeedsRefresh = $state(false);
   let bulkError = $state('');
   let bulkRetry = false;
@@ -861,7 +861,18 @@
   let searchController: AbortController | null = null;
   let browseDirty = false;
   let notice = $state('');
-  let actionNotice = $state('');
+  type ActionNoticeRegion = 'Upload results' | 'Move results' | 'Trash results';
+  let actionNotice = $state<{ message: string; region?: ActionNoticeRegion; sequence: number } | null>(null);
+  let actionNoticeSequence = 0;
+  let previousDismissFocus: HTMLElement | null = null;
+  let workspaceHeader = $state<HTMLElement>();
+  let actionStatusHeight = $state(0);
+  let actionMessageHeight = $state(0);
+  const downloadRequested = 'Download requested. Check your browser for progress.';
+
+  function showActionNotice(message: string, region?: ActionNoticeRegion): void {
+    actionNotice = { message, region, sequence: ++actionNoticeSequence };
+  }
   let feedbackRevision = $state(0);
   let folderName = $state('');
   let folderBusy = $state(false);
@@ -940,7 +951,7 @@
   }
   async function finishRemoval(result: RemovalResult): Promise<void> {
     clearCompletedFeedback();
-    actionNotice = `Removed ${result.count} ${result.count === 1 ? 'item' : 'items'} permanently`;
+    showActionNotice(`Removed ${result.count} ${result.count === 1 ? 'item' : 'items'} permanently`);
     saveRemoval(result.cleanup === 'complete' ? null : { id: result.operation_id, confirmation: '', result, message: 'Removal is complete. Storage cleanup is pending.' });
     removalSelection = [];
     if (showTrash) {
@@ -1076,6 +1087,7 @@
   let uploadResults = $state<UploadResult[]>([]);
   let uploadBatchDestination = $state('');
   let uploadNotice = $state('');
+  let replacementRecovery = $state<{ message: string; revision: number } | null>(null);
   let uploadBatchStage = $state('Preparing');
   let uploadBatchCanceled = $state(false);
   const batchFiles = $derived(uploadResults.filter((item) => item.kind === 'file'));
@@ -1093,7 +1105,6 @@
   let uploadReportVisible = $state(false);
   let uploadCompletionRevision = 0;
   let compactUnresolvedUpload = $state(false);
-  const uploadComplete = $derived(!uploadBatchBusy && uploadResults.length > 0 && uploadResults.every((item) => item.status === 'saved' || item.status === 'created'));
 
   type UploadReport = { id: number; destination: string; status: string; notice: string; results: UploadResult[]; expanded: boolean };
   let previousUploadReports = $state<UploadReport[]>([]);
@@ -1106,27 +1117,45 @@
 
   function clearCompletedFeedback(uploadCompletionAtBoundary = uploadCompletionRevision): void {
     feedbackRevision++;
-    archiveFeedbackSpace = null;
+    previousDismissFocus = null;
+    archiveFeedbackSpace = null; archiveFeedbackAllowed = false;
     if (!removalSubmitting) removalPreview = null;
     if (!pendingCopy) copyRecoveryMessage = '';
-    notice = ''; actionNotice = ''; removalError = ''; removalSelection = [];
-    if (!bulkBusy) {
-      if (!bulkNeedsRefresh) { bulkReport = null; bulkError = ''; }
-    }
-    previousUploadReports = previousUploadReports.filter((report) => report.results.some((result) => result.status === 'unknown'));
+    notice = ''; removalError = ''; removalSelection = [];
+    if (actionNotice?.region !== 'Upload results' || uploadCompletionAtBoundary === uploadCompletionRevision) actionNotice = null;
+    if (replacementRecovery && replacementRecovery.revision <= uploadCompletionAtBoundary) replacementRecovery = null;
     if (!uploadBatchBusy) {
       if (unresolvedUploadId || uploadResults.some((result) => result.status === 'unknown')) compactUnresolvedUpload = true;
-      else if (uploadCompletionAtBoundary === uploadCompletionRevision) {
-        uploadReportVisible = false;
-        uploadResultsExpanded = false;
-      }
+      else if (uploadBatchCanceled && !uploadResults.some((result) => result.status === 'failed')) uploadReportVisible = false;
     }
   }
 
-  async function dismissActionNotice(): Promise<void> {
-    feedbackRevision++; actionNotice = '';
+  function dismissActionNotice(): void {
+    const previous = previousDismissFocus;
+    previousDismissFocus = null;
+    feedbackRevision++; actionNotice = null;
+    void restoreDismissedFeedbackFocus(previous);
+  }
+
+  function dismissReplacementRecovery(): void {
+    replacementRecovery = null;
+    void restoreDismissedFeedbackFocus(null);
+  }
+
+  async function restoreDismissedFeedbackFocus(previous: HTMLElement | null): Promise<void> {
+    const generation = sessionGeneration, navigation = navigationRequest;
     await tick();
-    document.getElementById(accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title')?.focus();
+    if (generation !== sessionGeneration || navigation !== navigationRequest || document.activeElement !== document.body) return;
+    const heading = document.getElementById(sharedView ? 'shared-title' : accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title');
+    const target = [previous, heading].find(canFocusInView) ?? workspaceHeader?.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]');
+    target?.focus({ preventScroll: true });
+  }
+
+  function canFocusInView(element: HTMLElement | null): element is HTMLElement {
+    if (!element?.isConnected || element === document.body || element.matches(':disabled')) return false;
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return !!hit && element.contains(hit);
   }
 
   async function dismissBulkReport(): Promise<void> {
@@ -1138,6 +1167,8 @@
 
   let workspaceRefreshing = $state(false);
   let refreshSourceFolder = $state('');
+  const retainFolderRows = $derived(entriesFolderId === currentFolder.id && entries.length > 0 &&
+    (renameBusy || (workspaceRefreshing && refreshSourceFolder === currentFolder.id)));
   let folderRetryBusy = $state(false);
   let folderRetryRequest = $state(0);
   const currentFolderRetryBusy = $derived(folderRetryBusy && folderRetryRequest === listingRequest);
@@ -1180,13 +1211,19 @@
     if ((folderRetryBusy && folderRetryRequest === listingRequest) || loading) return;
     const generation = sessionGeneration;
     const request = listingRequest + 1;
+    clearCompletedFeedback();
     folderRetryBusy = true; folderRetryRequest = request;
     try { await refresh(true); }
     finally { if (generation === sessionGeneration && request === folderRetryRequest) folderRetryBusy = false; }
   }
 
-  function uploadSuccessMessage(): string {
-    return uploadResults.length === 1 ? `Uploaded to ${uploadBatchDestination}` : `${uploadResults.length} items uploaded`;
+  function publishUploadSuccess(): void {
+    uploadReportVisible = false;
+    uploadCompletionRevision++;
+    const count = uploadResults.length;
+    if (count === 1 && uploadReplacement) return;
+    const summary = count === 1 ? `Uploaded to ${uploadBatchDestination}` : `${count} items uploaded`;
+    showActionNotice(summary, 'Upload results');
   }
 
   async function inspectUploadDestination(result: UploadResult): Promise<void> {
@@ -1824,8 +1861,8 @@
     sharedView = null; sharedLocation = { folder: '', file: undefined };
     webdavAvailable = false; webdavOpen = false; webdavTrigger = null;
     clearSearch();
-    archiveBusy = false; archiveTargets = []; archiveFeedbackSpace = null;
-    actionNotice = ''; compactUnresolvedUpload = false;
+    archiveBusy = false; archiveTargets = []; archiveFeedbackSpace = null; archiveFeedbackAllowed = false;
+    actionNotice = null; previousDismissFocus = null; compactUnresolvedUpload = false;
     workspaceRefreshing = false; workspaceRefreshRequest++; folderRetryBusy = false; moveCloseRefreshBusy = false; entriesFolderId = '';
     bulkAction = null; bulkTargets = []; bulkReport = null; bulkBusy = false; bulkNeedsRefresh = false; bulkError = '';
     clearRouteFeedback(); presentedRoute = false;
@@ -1833,7 +1870,7 @@
     window.history.replaceState(null, '', destination);
     controller?.abort(); controller = null;
     publicUploadCheck?.abort(); publicUploadCheck = null;
-    dismissReplacement(); uploadReplacement = false;
+    dismissReplacement(); uploadReplacement = false; replacementRecovery = null;
     uploadBatchCanceled = true; uploadBatchBusy = false; uploadBatchStatus = '';
     uploadResults = []; uploadResultsExpanded = false; uploadReportVisible = false; previousUploadReports = []; uploadNotice = ''; unresolvedUploadResult = null;
     transfers.invalidate(); transfers = new TransferApi(client, mutations);
@@ -1909,7 +1946,7 @@
       folderError = 'Enter a folder name without slashes or control characters.';
       await tick(); folderInput?.focus(); return;
     }
-    const generation = sessionGeneration;
+    const generation = sessionGeneration, feedback = feedbackRevision;
     const parent = currentFolder;
     folderBusy = true; folderError = ''; notice = '';
     try {
@@ -1922,12 +1959,13 @@
       return;
     }
     if (generation !== sessionGeneration) return;
-    folderName = ''; notice = 'Folder created.';
+    folderName = '';
     try {
-      if (generation !== sessionGeneration) return;
-      if (!await refresh()) notice = 'Folder created. Refresh your files to see it.';
-    } catch { if (generation === sessionGeneration) notice = 'Folder created. Refresh your files to see it.'; }
-    finally { if (generation === sessionGeneration) { folderBusy = false; createOpen = false; } }
+      const refreshed = await refresh().catch(() => false);
+      if (generation === sessionGeneration && feedback === feedbackRevision) {
+        showActionNotice(refreshed ? 'Folder created.' : 'Folder created. Refresh your files to see it.');
+      }
+    } finally { if (generation === sessionGeneration) { folderBusy = false; createOpen = false; } }
   }
 
   // The dialog moves focus itself: to the name field on open, back to the trigger on close.
@@ -1944,7 +1982,7 @@
     const target = searchQuery ? searchItems.find((hit) => hit.entry.id === renameId)?.entry : entries.find((entry) => entry.id === renameId);
     if (namespaceUnknown) { renameError = 'Close this dialog and check Files and Trash before continuing.'; return; }
     if (!target || !renameName.trim() || renameBusy) return;
-    const generation = sessionGeneration;
+    const generation = sessionGeneration, feedback = feedbackRevision;
     renameBusy = true; renameError = '';
     try { await listing.rename(target.id, renameName.trim(), target.etag); }
     catch (error) {
@@ -1954,9 +1992,9 @@
       return;
     }
     if (generation !== sessionGeneration) return;
-    const refreshed = await refresh();
+    const refreshed = await refresh().catch(() => false);
     if (generation !== sessionGeneration) return;
-    notice = refreshed ? 'Name updated.' : 'Name updated. Refresh your files to see it.';
+    if (feedback === feedbackRevision) showActionNotice(refreshed ? 'Name updated.' : 'Name updated. Refresh your files to see it.');
     renameBusy = false; closeRename();
   }
 
@@ -2077,7 +2115,7 @@
     const destination = movePath.at(-1);
     if (namespaceUnknown) { moveError = 'Close this dialog and check Files and Trash before continuing.'; return; }
     if (!target || !destination || moveBusy || !canConfirmMove) return;
-    const generation = sessionGeneration;
+    const generation = sessionGeneration, feedback = feedbackRevision;
     moveBusy = true; moveError = '';
     try {
       if (!await withTreeSharingConfirmation(target, 'move', token => listing.move(target.id, destination.id, target.etag, token), destination.name)) {
@@ -2096,11 +2134,8 @@
     // Refresh can replace the source row in both folder and search views.
     moveTrigger = null;
     closeMove(); moveBusy = false;
-    clearCompletedFeedback(); actionNotice = `Moved to ${destination.name}`;
-    const completion = feedbackRevision;
-    try {
-      if (generation === sessionGeneration) await refresh();
-    } catch { if (generation === sessionGeneration && feedbackRevision === completion) actionNotice = `Moved to ${destination.name}. Refresh your files to update the folder list.`; }
+    if (feedback === feedbackRevision) showActionNotice(`Moved to ${destination.name}`);
+    await refresh();
   }
 
   function saveCopy(pending: PendingCopy | null): void {
@@ -2144,19 +2179,12 @@
     saveCopy(null);
     copyRecoveryMessage = '';
     const generation = sessionGeneration;
-    if (feedback === feedbackRevision) {
-      clearCompletedFeedback();
-      actionNotice = `Copied to ${pending.destination}`;
-    }
-    if (!accountView && !settingsView && !showTrash) {
-      const completion = feedbackRevision;
-      const refreshed = await refresh();
-      if (!refreshed && generation === sessionGeneration && completion === feedbackRevision &&
-          actionNotice === `Copied to ${pending.destination}`) {
-        actionNotice += '. Refresh Files to see the copy.';
-      }
-    } else {
-      entriesFolderId = '';
+    let refreshed = true;
+    if (!accountView && !settingsView && !showTrash) refreshed = await refresh().catch(() => false);
+    else entriesFolderId = '';
+    if (generation === sessionGeneration && feedback === feedbackRevision) {
+      const message = `Copied to ${pending.destination}`;
+      showActionNotice(refreshed ? message : `${message}. Refresh Files to see the copy.`);
     }
   }
 
@@ -2299,7 +2327,23 @@
     try {
       if (generation === sessionGeneration && !await refresh()) bulkError = 'Could not refresh your files. The item results are kept below.';
     } catch { if (generation === sessionGeneration) bulkError = 'Could not refresh your files. The item results are kept below.'; }
-    finally { if (generation === sessionGeneration) bulkBusy = false; }
+    finally {
+      if (generation === sessionGeneration) {
+        bulkBusy = false;
+        publishBulkSuccess();
+      }
+    }
+  }
+
+  function publishBulkSuccess(): void {
+    if (!bulkReport || bulkError || bulkSucceeded !== bulkReport.results.length) return;
+    const { action, destination, results } = bulkReport;
+    const moved = action === 'move';
+    const message = results.length === 1
+      ? (moved ? `Moved to ${destination?.name}` : 'Moved to trash')
+      : `${results.length} items ${moved ? 'moved' : 'moved to trash'}`;
+    bulkReport = null;
+    showActionNotice(message, moved ? 'Move results' : 'Trash results');
   }
 
   async function folderEntries(folderId: string, generation: number): Promise<Entry[]> {
@@ -2351,7 +2395,12 @@
     } catch {
       if (generation === sessionGeneration) bulkError = 'Could not check the item results. Check your connection and refresh before retrying.';
       return false;
-    } finally { if (generation === sessionGeneration) bulkBusy = false; }
+    } finally {
+      if (generation === sessionGeneration) {
+        bulkBusy = false;
+        publishBulkSuccess();
+      }
+    }
   }
 
   async function retryBulk(trigger: HTMLElement): Promise<void> {
@@ -2429,16 +2478,14 @@
     const target = draggedEntry;
     if (!event.dataTransfer?.types.includes(dragType) || !canDrop(target, destination) || !target) return;
     event.preventDefault(); event.stopPropagation(); endDrag();
-    const generation = sessionGeneration;
+    const generation = sessionGeneration, feedback = feedbackRevision;
     dropPending = { entry: target, destination }; dropError = ''; notice = '';
     try {
       if (!await withTreeSharingConfirmation(target, 'move', token => listing.move(target.id, destination.id, target.etag, token), destination.name)) return;
       if (generation === sessionGeneration) knownParents.set(target.id, destination.id);
       if (generation !== sessionGeneration) return;
-      clearCompletedFeedback(); actionNotice = `Moved to ${destination.name}`;
-      const completion = feedbackRevision;
-      try { await refresh(); }
-      catch { if (generation === sessionGeneration && feedbackRevision === completion) actionNotice += '. Refresh your files to update the folder list.'; }
+      if (feedback === feedbackRevision) showActionNotice(`Moved to ${destination.name}`);
+      await refresh();
     } catch (error) { if (generation === sessionGeneration) { dropError = moveFailure(error); if (moveOutcomeUncertain(error)) moveNeedsRefresh = true; } }
     finally { if (generation === sessionGeneration) dropPending = null; }
   }
@@ -2461,7 +2508,7 @@
       void runUploadBatch(read, destination);
     } catch (error) {
       retainUploadReport();
-      uploadBatchDestination = destination.name; uploadNotice = '';
+      uploadBatchDestination = destination.name; uploadNotice = ''; uploadBatchCanceled = false;
       uploadResults = []; uploadResultsExpanded = false; uploadReportVisible = true; unresolvedUploadResult = null; notice = '';
       uploadBatchStatus = error instanceof Error ? error.message : 'The dropped items could not be read. Nothing was uploaded.';
     }
@@ -2505,7 +2552,7 @@
     const generation = sessionGeneration;
     clearCompletedFeedback();
     retainUploadReport();
-    uploadNotice = ''; actionNotice = ''; compactUnresolvedUpload = false;
+    uploadNotice = ''; compactUnresolvedUpload = false;
     uploadReportVisible = true;
     uploadBatchDestination = destination.name; uploadBatchStage = 'Preparing'; uploadBatchCurrentIndex = -1;
     uploadBatchBusy = true; uploadBatchCanceled = false; uploadBatchStatus = 'Reading files and folders…'; notice = '';
@@ -2603,8 +2650,8 @@
         try { await refreshAfterUpload(generation, grant); } catch { /* Keep the confirmed item counts visible. */ }
         finally {
           if (generation === sessionGeneration) {
-            uploadCompletionRevision++;
             uploadBatchBusy = false;
+            if (complete && !uploadBatchCanceled) publishUploadSuccess();
             if (uploadBatchCanceled) {
               await tick();
               restoreFocus(document.getElementById(sharedView ? 'shared-choose-file' : 'choose-file'), sharedView ? 'shared-title' : accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : 'folder-title');
@@ -2633,13 +2680,13 @@
     if (!retainingRoute && !accountView && !settingsView && !showTrash) {
       const refreshed = await refresh();
       if (generation === sessionGeneration && feedback === feedbackRevision) {
-        actionNotice = refreshed ? 'Changes saved.' : 'Changes saved. Refresh files to see them.';
+        showActionNotice(refreshed ? 'Changes saved.' : 'Changes saved. Refresh files to see them.');
         await tick();
         if (visible && generation === sessionGeneration && feedback === feedbackRevision && document.activeElement === document.body) {
           restoreFocus(null);
         }
       }
-    } else if (generation === sessionGeneration && feedback === feedbackRevision) actionNotice = 'Changes saved.';
+    } else if (generation === sessionGeneration && feedback === feedbackRevision) showActionNotice('Changes saved.');
   }
   let share = $state<{ entry: Entry | null; trigger: HTMLElement } | null>(null);
   let webdavAvailable = $state(false);
@@ -2815,7 +2862,7 @@
         if (!refreshed) throw new Error('Workspace refresh failed');
         const shouldFocus = document.activeElement === trigger || document.activeElement === document.body;
         namespaceUnknown = null;
-        clearCompletedFeedback(); actionNotice = `${pending.entry.name} is in ${foundLocation}`;
+        clearCompletedFeedback(); showActionNotice(`${pending.entry.name} is in ${foundLocation}`);
         await tick();
         if (shouldFocus && generation === sessionGeneration && navigation === navigationRequest &&
           (document.activeElement === trigger || document.activeElement === document.body)) {
@@ -2845,7 +2892,7 @@
     try {
       await listing.trash(target.id, target.etag);
       if (sessionVersion !== sessionGeneration) return;
-      clearCompletedFeedback(); actionNotice = 'Moved to trash';
+      clearCompletedFeedback(); showActionNotice('Moved to trash');
       await refresh();
       if (sessionVersion !== sessionGeneration) return;
       trashTarget = null;
@@ -2878,7 +2925,7 @@
         return;
       }
       if (sessionVersion !== sessionGeneration) return;
-      clearCompletedFeedback(); actionNotice = 'Restored';
+      clearCompletedFeedback(); showActionNotice('Restored');
       if (showTrash && navigation === navigationRequest) {
         deletedItems = []; trashPageIndex = 0; trashPageCursors = [null]; trashNextCursor = null; trashHasMore = false; trashRetry = null;
         await loadTrash();
@@ -2927,9 +2974,20 @@
     if (uploadBatchBusy) {
       if (batchActive?.kind === 'file') batchActive.status = 'saved';
     }
-    uploadNotice = uploadReplacement ? grant ? 'The previous file is in the owner’s Trash.' : 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.' : '';
+    uploadNotice = '';
+    if (uploadReplacement) {
+      actionNotice = null;
+      replacementRecovery = {
+        revision: ++uploadCompletionRevision,
+        message: grant
+          ? 'Replacement complete. The previous file is in the owner’s Trash.'
+          : 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.',
+      };
+    }
     if (uploadBatchBusy) return;
     try { await refreshAfterUpload(generation, grant); } catch { /* Keep the confirmed commit outcome visible. */ }
+    if (generation === sessionGeneration && uploadReportVisible && uploadResults.length &&
+      uploadResults.every((item) => item.status === 'saved' || item.status === 'created')) publishUploadSuccess();
   }
 
   function chooseSharedUploads(files: File[], folder: Folder, grant: WriteGrant, directory: boolean): void {
@@ -3262,7 +3320,6 @@
   }
 
   async function download(entry: Entry): Promise<void> {
-    if (!archiveBusy) archiveFeedbackSpace = null;
     try {
       const anchor = document.createElement('a');
       anchor.href = listing.downloadUrl(entry.id);
@@ -3270,17 +3327,16 @@
       anchor.rel = 'noopener';
       anchor.download = entry.name;
       anchor.click();
-      notice = 'Download requested. Check your browser for progress.';
+      showActionNotice(downloadRequested);
     } catch { notice = 'Download could not be completed.'; }
   }
 
   let archiveBusy = $state(false);
+  let archiveFeedbackAllowed = false;
   let archiveTargets = $state<string[]>([]);
   let workspaceFeedbackAbove: HTMLDivElement | undefined = $state();
   let workspaceFeedbackBelow: HTMLDivElement | undefined = $state();
-  let archiveFeedbackSpace = $state<{ above: number; below: number; outcome?: string } | null>(null);
-  const showArchiveFeedbackSpace = $derived(filesView && archiveFeedbackSpace &&
-    (archiveBusy || (notice !== '' && notice === archiveFeedbackSpace.outcome)));
+  let archiveFeedbackSpace = $state<{ above: number; below: number } | null>(null);
   function archiveFailure(error: unknown): string {
     if (error instanceof HttpError && error.code === 'archive_entry_limit') return `Too many items to download together. The limit is ${(error.details?.limit ?? 10000).toLocaleString()} files and folders, including folder contents. Download smaller groups.`;
     if (error instanceof HttpError && error.code === 'archive_name_conflict') return 'Two selected items have the same name. Download them separately.';
@@ -3293,11 +3349,11 @@
     const generation = sessionGeneration;
     // Clearing feedback can move the rows or shorten the page at maximum scroll.
     const above = filesView ? workspaceFeedbackAbove?.getBoundingClientRect().height ?? 0 : 0;
-    const below = filesView && notice ? workspaceFeedbackBelow?.getBoundingClientRect().height ?? 0 : 0;
+    const below = filesView && (notice || archiveFeedbackSpace) ? workspaceFeedbackBelow?.getBoundingClientRect().height ?? 0 : 0;
     clearCompletedFeedback();
     if (above || below) archiveFeedbackSpace = { above, below };
     archiveBusy = true; archiveTargets = targets.map((entry) => entry.id);
-    const feedback = feedbackRevision;
+    archiveFeedbackAllowed = true;
     try {
       const ticket = await listing.archive(targets.map((entry) => entry.id));
       if (generation !== sessionGeneration) return;
@@ -3306,14 +3362,10 @@
       anchor.rel = 'noopener';
       anchor.download = ticket.name;
       anchor.click();
-      if (feedback === feedbackRevision) setArchiveOutcome('Download requested. Check your browser for progress.');
+      if (archiveFeedbackAllowed) showActionNotice(downloadRequested);
     } catch (error) {
-      if (generation === sessionGeneration && feedback === feedbackRevision) setArchiveOutcome(archiveFailure(error));
-    } finally { if (generation === sessionGeneration) { archiveBusy = false; archiveTargets = []; } }
-  }
-  function setArchiveOutcome(message: string): void {
-    notice = message;
-    if (archiveFeedbackSpace) archiveFeedbackSpace.outcome = message;
+      if (generation === sessionGeneration && archiveFeedbackAllowed) notice = archiveFailure(error);
+    } finally { if (generation === sessionGeneration) { archiveBusy = false; archiveTargets = []; archiveFeedbackAllowed = false; } }
   }
 
   async function openFolder(folder: Folder): Promise<boolean> {
@@ -3472,8 +3524,30 @@
         {/snippet}
       </AppSidebar>
       <Sidebar.Inset class="min-w-0">
-        <header class="app-header workspace-header">
-          <div class="workspace-location"><Sidebar.Trigger /><span class="header-divider shrink-0"></span><span class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span></div>
+        <header class="app-header workspace-header" bind:this={workspaceHeader}>
+          <div class="workspace-location">
+            <Sidebar.Trigger class="shrink-0" /><span class="header-divider shrink-0"></span>
+            {#if !actionNotice}
+              <span class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
+            {/if}
+            <div class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
+              role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Long status text needs keyboard scrolling.) -->
+              <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
+                class:sr-only={!actionNotice} bind:clientHeight={actionStatusHeight}
+                tabindex={actionNotice && actionMessageHeight > actionStatusHeight ? 0 : undefined}>
+                {#if actionNotice}
+                  <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span bind:offsetHeight={actionMessageHeight}>{actionNotice.message}</span>{/key}
+                {/if}
+              </p>
+              {#if actionNotice}
+                {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
+                <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
+                  onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
+                  onclick={dismissActionNotice}><XIcon /></Button>
+              {/if}
+            </div>
+          </div>
           <div class="header-actions">
             <HeaderIconButton label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} pressed={darkMode} onclick={toggleTheme}>{#if darkMode}<SunIcon />{:else}<MoonIcon />{/if}</HeaderIconButton>
             <HeaderIconButton label="Log out" disabled={loggingOut} onclick={signOut}><LogOutIcon /></HeaderIconButton>
@@ -3489,12 +3563,13 @@
               {/if}
             {/key}
         <div class={filesView ? 'flow-root' : 'contents'} bind:this={workspaceFeedbackAbove}
-          style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.above ? `${archiveFeedbackSpace.above}px` : undefined}>
-            {#if actionNotice}
-              {#key feedbackRevision}<div class="action-feedback workspace-feedback">
-                <p role="status"><CheckIcon aria-hidden="true" /><span>{actionNotice}</span></p>
-                <Button variant="ghost" size="icon" aria-label="Dismiss notification" title="Dismiss notification" onclick={dismissActionNotice}><XIcon /></Button>
-              </div>{/key}
+          style:min-block-size={filesView && archiveFeedbackSpace?.above ? `${archiveFeedbackSpace.above}px` : undefined}>
+            {#if replacementRecovery}
+              <Alert.Root role="group" aria-label="Replacement guidance" class="my-3 flex items-start justify-between gap-3">
+                <p role="status" class="min-w-0 wrap-anywhere">{#key replacementRecovery}<span>{replacementRecovery.message}</span>{/key}</p>
+                <Button variant="ghost" size="icon" class="shrink-0" aria-label="Dismiss replacement guidance"
+                  title="Dismiss replacement guidance" onclick={dismissReplacementRecovery}><XIcon /></Button>
+              </Alert.Root>
             {/if}
             {#if trashBusy && restoringId && !showTrash}
               <div class="action-feedback workspace-feedback" aria-busy="true">
@@ -3533,26 +3608,22 @@
               </section>
             {/if}
             {#if bulkReport}
-              <section class:action-feedback={bulkComplete} class:bulk-results={!bulkComplete} aria-label={bulkReport.action === 'move' ? 'Move results' : 'Trash results'} aria-busy={bulkBusy}>
-                {#if bulkComplete}
-                  <p role="status"><CheckIcon aria-hidden="true" /><span>{bulkReport.results.length === 1 ? bulkReport.action === 'move' ? `Moved to ${bulkReport.destination?.name}` : 'Moved to trash' : `${bulkReport.results.length} items ${bulkReport.action === 'move' ? 'moved' : 'moved to trash'}`}</span></p>
-                {:else}
-                  <div class="action-feedback-heading"><h2>{bulkReport.action === 'move' ? 'Move results' : 'Trash results'}</h2>{#if !bulkBusy && !bulkNeedsRefresh}<Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={dismissBulkReport}><XIcon /></Button>{/if}</div>
-                  <p role="status">{bulkSucceeded} of {bulkReport.results.length} succeeded{bulkBusy ? '. Working…' : '.'}{#if bulkReport.results.some((result) => result.status === 'uncertain')}{' '}{bulkReport.results.filter((result) => result.status === 'uncertain').length} unconfirmed.{/if}</p>
-                  <ul>{#each bulkReport.results.filter((result) => result.status !== 'succeeded') as result (result.entry.id)}<li><strong>{result.entry.name}</strong><span>{result.location}</span><span>{result.message}</span></li>{/each}</ul>
-                {/if}
+              <section class="bulk-results" aria-label={bulkReport.action === 'move' ? 'Move results' : 'Trash results'} aria-busy={bulkBusy}>
+                <div class="action-feedback-heading"><h2>{bulkReport.action === 'move' ? 'Move results' : 'Trash results'}</h2>{#if !bulkBusy && !bulkNeedsRefresh}<Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={dismissBulkReport}><XIcon /></Button>{/if}</div>
+                <p role="status">{bulkSucceeded} of {bulkReport.results.length} succeeded{bulkBusy ? '. Working…' : '.'}{#if bulkReport.results.some((result) => result.status === 'uncertain')}{' '}{bulkReport.results.filter((result) => result.status === 'uncertain').length} unconfirmed.{/if}</p>
+                <ul>{#each bulkReport.results.filter((result) => result.status !== 'succeeded') as result (result.entry.id)}<li><strong>{result.entry.name}</strong><span>{result.location}</span><span>{result.message}</span></li>{/each}</ul>
                 {#if bulkError}<p role="alert">{bulkError}</p>{/if}
-                {#if bulkComplete}<Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={dismissBulkReport}><XIcon /></Button>{:else}<div class="flex flex-wrap gap-2">
+                <div class="flex flex-wrap gap-2">
                   {#if bulkNeedsRefresh}<RefreshButton label="Refresh before retry" busyLabel="Checking results…" busy={bulkBusy} onclick={reconcileBulk} />{/if}
                   {#if bulkReport.results.some((result) => result.status === 'failed')}<Button variant="outline" disabled={bulkBusy || bulkNeedsRefresh || fileMutationBusy || loading} onclick={(event) => retryBulk(event.currentTarget)}>Retry failed items</Button>{/if}
-                </div>{/if}
+                </div>
               </section>
             {/if}
             {#if unresolvedUploadId}<Alert.Root variant={resumeReady || finishReady ? 'default' : 'destructive'}><Alert.Title>{resumeReady ? 'Upload paused' : finishReady ? 'Upload not saved yet' : uploadExpired ? 'Upload expired' : 'Upload status needs checking'}</Alert.Title><Alert.Description><p>{unresolvedUploadName}</p><p role="status">{uploadNotice}</p>{#if transferBusy}<p role="status">{transferPhase === 'checking' ? 'Checking file' : transferPhase === 'saving' ? 'Saving' : 'Uploading'}: {progress}%{#if transferWaiting}. {transferWaiting}{/if}</p>{/if}<div class="mt-2 flex flex-wrap gap-2"><Button id="upload-check" variant="outline" size="sm" onclick={reconcileUpload} disabled={transferBusy}>Check upload status</Button>{#if resumeReady}<input class="sr-only" type="file" bind:this={reselectInput} onchange={reselectUpload} aria-label="Original upload file" /><Button variant="outline" size="sm" onclick={() => resumeFile ? void resumeUpload(resumeFile) : reselectInput?.click()} disabled={transferBusy || uploadBatchBusy} aria-busy={transferBusy}>{resumeFile ? 'Resume upload' : 'Select original file'}</Button>{/if}{#if finishReady}<Button variant="outline" size="sm" onclick={finishUpload} disabled={transferBusy} aria-busy={transferBusy && transferPhase === 'saving'}>Finish saving</Button>{/if}{#if unresolvedCancel}<Button variant="outline" size="sm" onclick={retryCancel} disabled={transferBusy}>{cancelPending ? 'Retry cancellation' : 'Cancel upload'}</Button>{/if}</div></Alert.Description></Alert.Root>{/if}
             {#if (uploadBatchBusy || uploadReportVisible) && (uploadBatchStatus || uploadResults.length)}
               <section class="upload-batch-report" aria-label="Upload results">
                 {#if uploadNotice}<p class="upload-feedback" role="status">{uploadNotice}</p>{/if}
-                {#if uploadBatchStatus && !uploadBatchBusy && !uploadComplete}<p class="upload-batch-status" role="status">{uploadBatchStatus}</p>{/if}
+                {#if uploadBatchStatus && !uploadBatchBusy}<p class="upload-batch-status" role="status">{uploadBatchStatus}</p>{/if}
                 {#if uploadBatchBusy}
                   {#if batchFiles.length > 1}
                     <div class="upload-batch-progress">
@@ -3584,15 +3655,11 @@
                   {/if}
                 {/if}
                 {#if !uploadBatchBusy && uploadReportVisible}
-                  {#if uploadComplete}
-                    <div class="action-feedback"><p role="status"><CheckIcon aria-hidden="true" /><span>{uploadSuccessMessage()}</span></p><Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={() => dismissUploadReport()}><XIcon /></Button></div>
-                  {:else}
-                    <div class="action-feedback-heading"><p role="status">{batchSaved + batchFoldersCreated} of {uploadResults.length} items added{#if uploadResults.some((result) => result.status === 'unknown')}; {uploadResults.filter((result) => result.status === 'unknown').length} unconfirmed{/if}</p>{#if !unresolvedUploadId && uploadReportDismissible(uploadResults)}<Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={() => dismissUploadReport()}><XIcon /></Button>{/if}</div>
-                    {#if uploadResults.length}<details open={uploadResultsExpanded} ontoggle={(event) => uploadResultsExpanded = event.currentTarget.open}>
-                      <summary>Results for {uploadResults.length} {uploadResults.length === 1 ? 'item' : 'items'}</summary>
-                      <ul>{#each uploadResults.filter((result) => !compactUnresolvedUpload || (result.status !== 'saved' && result.status !== 'created')) as result, index (index)}<li data-upload-result={result.path}><span class="upload-result-path">{result.path}</span><span>{uploadResultLabel(result)}</span>{#if result.status === 'unknown' && result.kind === 'folder'}<Button variant="outline" size="sm" onclick={() => inspectUploadDestination(result)}>Inspect destination</Button>{#if result.inspectionError}<span role="alert">{result.inspectionError}</span>{/if}{/if}</li>{/each}</ul>
-                    </details>{/if}
-                  {/if}
+                  <div class="action-feedback-heading"><p role="status">{batchSaved + batchFoldersCreated} of {uploadResults.length} items added{#if uploadResults.some((result) => result.status === 'unknown')}; {uploadResults.filter((result) => result.status === 'unknown').length} unconfirmed{/if}</p>{#if !unresolvedUploadId && uploadReportDismissible(uploadResults)}<Button variant="ghost" size="icon" aria-label="Dismiss results" title="Dismiss results" onclick={() => dismissUploadReport()}><XIcon /></Button>{/if}</div>
+                  {#if uploadResults.length}<details open={uploadResultsExpanded} ontoggle={(event) => uploadResultsExpanded = event.currentTarget.open}>
+                    <summary>Results for {uploadResults.length} {uploadResults.length === 1 ? 'item' : 'items'}</summary>
+                    <ul>{#each uploadResults.filter((result) => !compactUnresolvedUpload || (result.status !== 'saved' && result.status !== 'created')) as result, index (index)}<li data-upload-result={result.path}><span class="upload-result-path">{result.path}</span><span>{uploadResultLabel(result)}</span>{#if result.status === 'unknown' && result.kind === 'folder'}<Button variant="outline" size="sm" onclick={() => inspectUploadDestination(result)}>Inspect destination</Button>{#if result.inspectionError}<span role="alert">{result.inspectionError}</span>{/if}{/if}</li>{/each}</ul>
+                  </details>{/if}
                 {/if}
               </section>
             {/if}
@@ -3853,7 +3920,7 @@
             {/if}
             {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={folderRetryActive} keepFocus class="mt-2" onclick={() => retryFolder(true)} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
             {:else if initialRoutePending}{@render routePlaceholder()}
-            {:else if loading && !initialRoutePending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
+            {:else if loading && !initialRoutePending && !retainFolderRows}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
             {:else if entries.length === 0}<div class="rounded-lg border border-dashed px-4 py-10 text-center"><strong class="font-medium">This folder is empty</strong></div>
             {:else}<div role="rowgroup" class="file-list">{#each entries as entry (entry.id)}
               {@const size = entrySizeLabel(entry)}
@@ -3879,7 +3946,7 @@
           </section>
         {/if}
             <div class="flow-root" bind:this={workspaceFeedbackBelow}
-              style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.below ? `${archiveFeedbackSpace.below}px` : undefined}>
+              style:min-block-size={filesView && archiveFeedbackSpace?.below ? `${archiveFeedbackSpace.below}px` : undefined}>
               <div id="archive-progress" aria-live="polite">
                 {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
               </div>
@@ -4134,6 +4201,12 @@
   .action-feedback-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .action-feedback-heading h2 { margin: 0; }
   .workspace-feedback { margin-block: 12px; }
+  .workspace-location { flex: 1; }
+  .header-actions { flex-shrink: 0; }
+  .routine-feedback { flex: 1; gap: 4px; }
+  .routine-feedback p { gap: 6px; align-items: flex-start; max-block-size: 3lh; overflow-y: auto; line-height: 1.25; }
+  .routine-feedback p :global(svg) { margin-block-start: 2px; }
+  .routine-feedback :global(button) { flex-shrink: 0; }
   .file-drop-region { border-radius: var(--radius-lg); }
   .file-drop-region[data-drop-active="true"] { outline: 2px solid var(--primary); outline-offset: -2px; }
   :global(.drop-active) { border-radius: var(--radius-lg); background: var(--accent); outline: 2px solid var(--primary); outline-offset: -2px; }

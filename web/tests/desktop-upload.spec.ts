@@ -247,7 +247,7 @@ async function desktopDrop(page: Page, target: Locator, sources: Source[], fallb
 
 const current = (page: Page) => page.locator('[data-drop-target="current-folder"]');
 const summary = (page: Page) => page.locator('.upload-batch-status');
-const completed = (page: Page) => page.getByRole('status').filter({ hasText: /^Uploaded to |^\d+ items uploaded$/ });
+const completed = (page: Page) => page.getByRole('status').filter({ hasText: /^\s*(?:Uploaded to |\d+ items uploaded(?:\.|$))/ });
 
 test('mixed desktop drops preserve nested and empty folders across directory batches', async ({ page }) => {
   const store = await backend(page);
@@ -458,9 +458,9 @@ for (const outcome of ['failed', 'uncertain'] as const) {
     await expect(page.getByRole('row', { name: 'saved.txt', exact: true })).toBeVisible();
     if (outcome === 'failed') {
       await page.getByRole('button', { name: 'Account', exact: true }).click();
-      await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
       await page.getByRole('button', { name: 'Files', exact: true }).click();
-      await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
       expect(store.sent).toEqual(['saved.txt', 'broken.txt']);
     }
     if (outcome === 'uncertain') {
@@ -652,12 +652,17 @@ for (const boundary of ['refresh', 'folder', 'back', 'forward', 'account', 'tras
   });
 }
 
-test('failed and canceled upload display clears on refresh without retrying files', async ({ page }) => {
+test('failed upload details stay available and navigation clears a canceled batch without retrying files', async ({ page }) => {
   const store = await backend(page, { name: 'broken.txt', outcome: 'failed' });
   await desktopDrop(page, current(page), [{ name: 'broken.txt' }, { name: 'after.txt' }]);
   await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
   await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Upload results', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
+  await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
+  await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
+  await page.goBack();
+  await expect(page.locator('[data-upload-result="broken.txt"]')).toContainText('Failed');
+  await page.getByRole('button', { name: 'Dismiss results', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toBeEnabled();
   await desktopDrop(page, current(page), [{ name: 'same.txt' }, { name: 'after.txt' }]);
   await page.getByRole('button', { name: 'Keep existing file', exact: true }).click();

@@ -27,6 +27,11 @@ async function workspace(page: Page, extraFile = false) {
     if (path === '/folders/root/path') return json({ items: [root] });
     if (path === '/libraries') return json({ items: [root] });
     if (path === '/folders/root/children') return json({ items: entries, next_cursor: null, has_more: false });
+    if (path === '/entries/file' && request.method() === 'PATCH') {
+      const file = entries.find(entry => entry.id === 'file')!;
+      file.name = request.postDataJSON().name;
+      return json(file);
+    }
     if (path === '/archives') {
       selections.push(request.postDataJSON().entry_ids);
       await gate;
@@ -78,8 +83,10 @@ for (const theme of ['light', 'dark'] as const) {
       expect(backend.selections).toEqual([['folder']]);
       await page.screenshot({ path: test.info().outputPath(`archive-pending-${width}-${theme}.png`), fullPage: true });
       backend.finish();
-      await expect(page.getByRole('status')).toContainText('Download requested. Check your browser for progress.');
+      await expect(page.locator('.workspace-header').getByRole('status')).toHaveText('Download requested. Check your browser for progress.');
       await expect.poll(backend.archiveGets).toBe(1);
+      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      if (evidence) await page.screenshot({ path: `${evidence}/archive-success-${width}-${theme}.png`, animations: 'disabled' });
       await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
       await expect(page.getByText('Download requested. Check your browser for progress.', { exact: true })).toHaveCount(0);
       await page.getByRole('checkbox', { name: 'Select Documents', exact: true }).check();
@@ -175,6 +182,36 @@ test.describe('repeated selection download at maximum scroll', () => {
     });
   }
 });
+
+for (const dismissRename of [false, true]) {
+  test(`completed archive publishes after a rename ${dismissRename ? 'dismissal' : 'while its status is visible'}`, async ({ page }) => {
+    const backend = await workspace(page);
+    backend.pause();
+    await folderDownload(page);
+    const header = page.locator('.workspace-header');
+    const pending = page.locator('#archive-progress');
+    await expect(pending).toHaveText('Preparing download…');
+
+    await page.getByRole('button', { name: 'Options for Notes.txt', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    await page.getByLabel('New name').fill('Revised.txt');
+    await page.getByRole('button', { name: 'Save name', exact: true }).click();
+    await expect(header.getByRole('status')).toHaveText('Name updated.');
+    await expect(pending).toHaveText('Preparing download…');
+
+    if (dismissRename) {
+      await header.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+      await expect(header.getByRole('status')).toHaveCount(0);
+      await expect(pending).toHaveText('Preparing download…');
+    }
+
+    backend.finish();
+    await expect.poll(backend.archiveGets).toBe(1);
+    await expect(header.getByRole('status')).toHaveText('Download requested. Check your browser for progress.');
+    await expect(pending).toBeEmpty();
+    await expect(page.getByText('Name updated.', { exact: true })).toHaveCount(0);
+  });
+}
 
 test('refresh clears feedback while an active archive request continues', async ({ page }) => {
   const backend = await workspace(page);

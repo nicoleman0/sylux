@@ -804,7 +804,7 @@ test('search trash reports a folder conflict and keeps it available', async ({ p
   expect(backend.mutations.map(item => item.id)).toEqual(['match-0', 'match-1', 'match-folder']);
 });
 
-test('search changes clear completed failures without retrying their mutations', async ({ page }) => {
+test('search changes retain failures without retrying their mutations', async ({ page }) => {
   const backend = await installSearchBulkBackend(page, 2);
   backend.failures.set('match-0', { status: 409, code: 'name_conflict' });
   backend.failures.set('match-1', { status: 409, code: 'name_conflict' });
@@ -813,8 +813,8 @@ test('search changes clear completed failures without retrying their mutations',
   await expect(page.getByRole('region', { name: 'Move results' }).getByText('0 of 2 succeeded.', { exact: true })).toBeVisible();
   backend.failures.clear();
   await page.getByRole('searchbox').fill('alpha');
-  await expect(page.getByRole('region', { name: 'Move results' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Retry failed items', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Move results' })).toContainText('0 of 2 succeeded.');
+  await expect(page.getByRole('button', { name: 'Retry failed items', exact: true })).toBeVisible();
   expect(backend.mutations.map(item => item.id)).toEqual(['match-0', 'match-1']);
 });
 
@@ -884,7 +884,8 @@ for (const scenario of ['single-success', 'large-success', 'partial-failure', 'u
     }
     await moveSelected(page);
     const report = page.getByRole('region', { name: 'Move results' });
-    await expect(report).toHaveAttribute('aria-busy', 'false');
+    if (scenario.endsWith('success')) await expect(report.getByRole('status')).toContainText(scenario === 'single-success' ? 'Moved to' : 'items moved');
+    else await expect(report).toHaveAttribute('aria-busy', 'false');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 844 });

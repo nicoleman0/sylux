@@ -5,11 +5,14 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Request } from '@playwright/test';
 import { MockTransport } from '../src/lib/mock-transport';
 
-async function installBackend(page: import('@playwright/test').Page): Promise<void> {
+async function installBackend(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
   const root = { id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: 'root-1:1' };
   const entries: Array<Record<string, unknown>> = [
     { id: 'file-1', parent_id: 'root-1', name: 'Welcome.txt', kind: 'file', size: 13, generation: 1, etag: '"g1"' },
   ];
+  for (let index = 1; index <= extraRows; index++) {
+    entries.push({ id: `fixture-${index}`, parent_id: root.id, name: `Archive ${index}.txt`, kind: 'file', size: 1024 * index, generation: 1, etag: '"g1"' });
+  }
   const deleted: Array<Record<string, unknown>> = [];
   let uploadedName = '';
   let uploadedCommitted = false;
@@ -108,8 +111,8 @@ async function signOut(page: import('@playwright/test').Page, behindDialog = fal
   else await action.click();
 }
 
-async function login(page: import('@playwright/test').Page): Promise<void> {
-  await installBackend(page);
+async function login(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
+  await installBackend(page, extraRows);
   await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
@@ -156,6 +159,199 @@ test('login, folder create/rename, and upload work with mocked API', async ({ pa
   await page.keyboard.press('Escape');
   await signOut(page);
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
+});
+
+for (const [width, height] of [[1280, 850], [390, 760]]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: theme });
+      await login(page, 24);
+      await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark).*/);
+      const live = page.locator('#file-action-status');
+      const announcements = await live.evaluateHandle(node => {
+        const messages: string[] = [];
+        new MutationObserver(() => {
+          const message = node.textContent?.trim();
+          if (message) messages.push(message);
+        }).observe(node, { subtree: true, childList: true, characterData: true });
+        return messages;
+      });
+
+      await page.locator('#upload-file').setInputFiles({ name: 'Project notes.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+      await expect(live).toHaveText('Uploaded to Files');
+      const options = page.getByRole('button', { name: 'Options for Project notes.txt', exact: true });
+      await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
+      await expect(live).toBeInViewport();
+      const headerIsReachable = () => page.locator('.workspace-header').evaluate(header => {
+        const statusStrip = document.querySelector('#file-action-status')!.parentElement!;
+        const hitButton = (button: HTMLButtonElement) => {
+          const rect = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        };
+        const strip = statusStrip.getBoundingClientRect();
+        const band = header.getBoundingClientRect();
+        return strip.top >= band.top && strip.bottom <= band.bottom &&
+          Array.from(header.querySelectorAll('button')).every(hitButton);
+      });
+      await expect.poll(headerIsReachable).toBe(true);
+      await page.setViewportSize({ width: width === 390 ? 1280 : 390, height });
+      await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
+      await expect.poll(headerIsReachable).toBe(true);
+      await page.setViewportSize({ width, height });
+      await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
+      await expect.poll(headerIsReachable).toBe(true);
+      await options.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('menuitem', { name: 'Rename', exact: true }).press('Enter');
+      await expect(page.getByLabel('New name')).toBeFocused();
+      await page.getByLabel('New name').fill('Project notes revised.txt');
+      await page.getByRole('button', { name: 'Save name', exact: true }).press('Enter');
+
+      await expect(page.getByRole('button', { name: 'Preview Project notes revised.txt', exact: true })).toBeInViewport();
+      await expect(live).toHaveText('Name updated.');
+      await expect(live).toBeInViewport();
+      await expect(page.getByRole('status').filter({ hasText: /Uploaded to Files|Name updated\./ })).toHaveCount(1);
+      await expect(page.getByText('Uploaded to Files', { exact: true })).toHaveCount(0);
+      await expect.poll(headerIsReachable).toBe(true);
+      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.']);
+      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      const renamedOptions = page.getByRole('button', { name: 'Options for Project notes revised.txt', exact: true });
+      await expect(renamedOptions).toBeFocused();
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await expect.poll(headerIsReachable).toBe(true);
+      if (evidence) await page.screenshot({ path: `${evidence}/scrolled-${width}-${theme}.png`, animations: 'disabled' });
+      const beforeDismiss = await page.evaluate(() => ({ y: scrollY, max: document.documentElement.scrollHeight - innerHeight }));
+      expect(beforeDismiss.y).toBeGreaterThan(0);
+      expect(beforeDismiss.y).toBe(beforeDismiss.max);
+      const row = await renamedOptions.boundingBox();
+      const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
+      if (theme === 'dark') {
+        await dismiss.focus();
+        await page.keyboard.press('Enter');
+      } else await dismiss.click();
+      await expect(live).toHaveText('');
+      await expect(renamedOptions).toBeFocused();
+      expect(await page.evaluate(() => scrollY)).toBe(beforeDismiss.y);
+      expect(await renamedOptions.boundingBox()).toEqual(row);
+      if (evidence) await page.screenshot({ path: `${evidence}/dismissed-${width}-${theme}.png`, animations: 'disabled' });
+
+      await renamedOptions.press('Enter');
+      await page.getByRole('menuitem', { name: 'Rename', exact: true }).press('Enter');
+      await page.getByLabel('New name').fill('Project notes final.txt');
+      await page.getByRole('button', { name: 'Save name', exact: true }).press('Enter');
+      await expect(live).toHaveText('Name updated.');
+      if (evidence) {
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.screenshot({ path: `${evidence}/settled-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
+      }
+
+      await page.getByRole('button', { name: 'Refresh folder', exact: true }).press('Enter');
+      await expect(live).toHaveText('');
+      await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toBeEnabled();
+      await expect(live).toHaveText('');
+      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.', 'Name updated.']);
+    });
+  }
+}
+
+test('dismissing routine status finds visible focus when the previous target is offscreen', async ({ page }) => {
+  await login(page, 24);
+  await page.locator('#upload-file').setInputFiles({ name: 'Other.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+  const status = page.locator('#file-action-status');
+  await expect(status).toHaveText('Uploaded to Files');
+  const previous = page.getByRole('button', { name: 'Options for Welcome.txt', exact: true });
+  await previous.focus();
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await expect(previous).not.toBeInViewport();
+  const scrolled = await page.evaluate(() => scrollY);
+
+  await page.getByRole('button', { name: 'Dismiss results', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('');
+  await expect(page.getByRole('button', { name: 'Toggle Sidebar', exact: true })).toBeFocused();
+  expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeInViewport();
+});
+
+for (const width of [1280, 390]) {
+  test(`first download and rename keep row hit targets fixed at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 760 });
+    await login(page, 32);
+    await page.route('**/entries/fixture-28/content', route => route.fulfill({
+      contentType: 'application/octet-stream',
+      body: 'download fixture',
+    }));
+    const status = page.locator('#file-action-status');
+    const options = page.getByRole('button', { name: 'Options for Archive 28.txt', exact: true });
+    const next = page.getByRole('button', { name: 'Options for Archive 29.txt', exact: true });
+    const geometry = () => next.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return {
+        x: rect.x, y: rect.y, width: rect.width, height: rect.height, scroll: window.scrollY,
+        hit: button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+      };
+    });
+
+    await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
+    const beforeDownload = await geometry();
+    expect(beforeDownload.scroll).toBeGreaterThan(0);
+    expect(beforeDownload.hit).toBe(true);
+    await options.click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: 'Download', exact: true }).click();
+    expect((await download).suggestedFilename()).toBe('Archive 28.txt');
+    await expect(status).toContainText('Download requested.');
+    await expect.poll(geometry).toEqual(beforeDownload);
+    const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+    if (evidence) await page.screenshot({ path: `${evidence}/file-download-${width}.png`, animations: 'disabled' });
+
+    const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
+    await dismiss.click();
+    await expect(status).toBeEmpty();
+    await expect.poll(geometry).toEqual(beforeDownload);
+    await page.mouse.click(beforeDownload.x + beforeDownload.width / 2, beforeDownload.y + beforeDownload.height / 2);
+    await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    await page.getByLabel('New name').fill('Renamed 29.txt');
+    await page.getByRole('button', { name: 'Save name', exact: true }).click();
+    await expect(status).toHaveText('Name updated.');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    const renamed = page.getByRole('button', { name: 'Options for Renamed 29.txt', exact: true });
+    await expect(renamed).toBeFocused();
+    const bounds = (await renamed.boundingBox())!;
+    expect({ x: bounds.x, y: bounds.y }).toEqual({ x: beforeDownload.x, y: beforeDownload.y });
+
+    const heading = page.getByRole('heading', { name: 'Files', exact: true });
+    const documentTop = () => heading.evaluate(element => element.getBoundingClientRect().top + scrollY);
+    const top = await documentTop();
+    await dismiss.click();
+    await page.evaluate(() => scrollTo(0, 0));
+    await expect.poll(documentTop).toBe(top);
+    await expect(status).toBeEmpty();
+  });
+}
+
+test('one routine status through upload, single-file download and rename', async ({ page }) => {
+  await login(page);
+  const status = page.locator('#file-action-status');
+  await page.locator('#upload-file').setInputFiles({ name: 'Other.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+  await expect(status).toHaveText('Uploaded to Files');
+
+  await page.getByRole('button', { name: 'Options for Welcome.txt', exact: true }).click();
+  const downloadRequested = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Download', exact: true }).click();
+  expect((await downloadRequested).suggestedFilename()).toBe('Welcome.txt');
+  await expect(status).toHaveText('Download requested. Check your browser for progress.');
+  await expect(page.getByText('Uploaded to Files', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Options for Other.txt', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+  await page.getByLabel('New name').fill('Updated.txt');
+  await page.getByRole('button', { name: 'Save name', exact: true }).click();
+  await expect(status).toHaveText('Name updated.');
+  await expect(page.getByText('Download requested. Check your browser for progress.', { exact: true })).toHaveCount(0);
 });
 
 test('search opens nested results and clearing keeps the browsing folder', async ({ page }) => {
