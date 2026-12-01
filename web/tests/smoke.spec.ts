@@ -1316,7 +1316,7 @@ for (const resource of ['accounts', 'trash'] as const) {
     await expect(page.getByText(resource === 'accounts' ? 'No accounts to show.' : 'Trash is empty!', { exact: true })).toHaveCount(0);
     await page.unroute(`**/${resource}${resource === 'trash' ? '?*' : ''}`);
     await page.getByRole('button', { name: resource === 'accounts' ? 'Refresh' : 'Refresh trash' }).click();
-    if (resource === 'accounts') await expect(page.getByText('Administrator', { exact: true })).toBeVisible();
+    if (resource === 'accounts') await expect(page.getByRole('cell', { name: 'Administrator', exact: true })).toBeVisible();
     else await expect(page.getByRole('status').filter({ hasText: /^Trash is empty!$/ })).toBeVisible();
   });
 }
