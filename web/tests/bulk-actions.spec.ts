@@ -86,7 +86,7 @@ async function moveSelected(page: Page) {
 }
 
 async function trashSelected(page: Page) {
-  await page.getByRole('button', { name: 'Move selected to trash', exact: true }).click();
+  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
 }
 
@@ -266,7 +266,7 @@ test('bulk trash requires confirmation and keeps conflicting or forbidden items 
   backend.failures.set('destination', { status: 409, code: 'namespace_conflict' });
   backend.failures.set('beta', { status: 403, code: 'forbidden' });
   await select(page, 'alpha.bin', 'beta.bin', 'Destination');
-  await page.getByRole('button', { name: 'Move selected to trash', exact: true }).click();
+  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('3 selected items');
   await expect(dialog).toHaveAccessibleDescription(/Public links and direct shares rooted in the selected items or their contents are revoked permanently\./);
@@ -434,49 +434,100 @@ async function installSearchBulkBackend(page: Page, count = 4, pageSize = 50) {
 }
 
 for (const surface of ['Files', 'Search'] as const) {
-  for (const width of [1280, 390]) {
+  for (const touch of [false, true]) {
     for (const theme of ['light', 'dark'] as const) {
-      test(`${surface} header stays under the pointer at ${width}px in ${theme}`, async ({ page }) => {
-        await page.setViewportSize({ width, height: 900 });
-        if (surface === 'Search') await installSearchBulkBackend(page);
-        else await installBulkBackend(page);
-        if (theme === 'dark') await page.getByRole('button', { name: 'Switch to dark mode' }).click();
-        const table = page.getByRole('table', { name: surface === 'Files' ? 'Files in current folder' : 'Search matches' });
-        const toolbarRows = table.locator(':scope > [role="row"]');
-        const toolbarCells = toolbarRows.locator(':scope > [role="cell"]');
-        await expect(toolbarRows).toHaveCount(0);
-        await expect(toolbarCells).toHaveCount(0);
-        const header = table.getByRole('checkbox', { name: 'Select all loaded items' });
-        const rows = table.getByRole('cell').getByRole('checkbox');
-        await expect(rows).toHaveCount(4);
-        const box = (await header.boundingBox())!;
-        const x = box.x + box.width / 2;
-        const y = box.y + box.height / 2;
-        for (let iteration = 0; iteration < 2; iteration++) {
-          await page.mouse.click(x, y);
-          await expect(header).toBeChecked();
+      const viewport = touch ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+      test.describe(`${surface} selection at ${viewport.width}px in ${theme}`, () => {
+        test.use({ viewport, hasTouch: touch, isMobile: touch, colorScheme: theme });
+
+        test('keeps checkboxes in place and submits only the intended item', async ({ page }, testInfo) => {
+          const backend = surface === 'Search' ? await installSearchBulkBackend(page) : await installBulkBackend(page);
+          const table = page.getByRole('table', { name: surface === 'Files' ? 'Files in current folder' : 'Search matches' });
+          const header = table.getByRole('checkbox', { name: 'Select all loaded items' });
+          const rows = table.getByRole('cell').getByRole('checkbox');
+          const first = rows.first();
+          const last = rows.last();
+          const lastRow = table.getByRole('row').last();
+          const toolbar = page.getByRole('group', { name: 'Selected items' });
+          const atOriginalPoint = async (box: NonNullable<Awaited<ReturnType<typeof first.boundingBox>>>) => {
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            if (touch) await page.touchscreen.tap(x, y);
+            else await page.mouse.click(x, y);
+          };
+          await expect(rows).toHaveCount(4);
+          await expect(first).toBeInViewport({ ratio: 1 });
+          await expect(last).toBeInViewport({ ratio: 1 });
+          const headerBox = (await header.boundingBox())!;
+          const firstBox = (await first.boundingBox())!;
+          const lastBox = (await last.boundingBox())!;
+          const lastRowBox = await lastRow.boundingBox();
+          const expectStable = async () => {
+            expect(await header.boundingBox()).toEqual(headerBox);
+            expect(await first.boundingBox()).toEqual(firstBox);
+            expect(await last.boundingBox()).toEqual(lastBox);
+            expect(await lastRow.boundingBox()).toEqual(lastRowBox);
+          };
+
+          await atOriginalPoint(headerBox);
           await expect(page.getByText('4 selected', { exact: true })).toBeVisible();
-          const toolbarRow = table.getByRole('row').filter({ has: page.getByRole('group', { name: 'Selected items' }) });
-          await expect(toolbarRow.getByRole('cell')).toHaveAttribute('aria-colspan', surface === 'Files' ? '5' : '6');
-          expect(await header.boundingBox()).toEqual(box);
-          await page.screenshot({ path: test.info().outputPath(`${surface}-${width}-${theme}.png`), animations: 'disabled' });
-          await page.mouse.click(x, y);
+          await expect(table.getByRole('group', { name: 'Selected items' })).toHaveCount(0);
+          await expectStable();
+          await atOriginalPoint(headerBox);
           await expect(header).not.toBeChecked();
-          await expect(table.locator('[role=cell] input:checked')).toHaveCount(0);
-          await expect(toolbarRows).toHaveCount(0);
-          await expect(toolbarCells).toHaveCount(0);
-          expect(await header.boundingBox()).toEqual(box);
-        }
-        await header.focus();
-        await page.keyboard.press('Space');
-        await expect(header).toBeChecked();
-        await expect(header).toBeFocused();
-        await page.keyboard.press('Space');
-        await expect(header).not.toBeChecked();
-        await expect(header).toBeFocused();
-        await rows.first().check();
-        await expect(header).toBeChecked({ indeterminate: true });
-        expect(await header.boundingBox()).toEqual(box);
+          await expect(toolbar).toHaveCount(0);
+          await expectStable();
+
+          for (const [row, box] of [[first, firstBox], [last, lastBox]] as const) {
+            await atOriginalPoint(box);
+            await expect(row).toBeChecked();
+            await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+            await expectStable();
+            await atOriginalPoint(box);
+            await expect(row).not.toBeChecked();
+            await expect(toolbar).toHaveCount(0);
+            await expectStable();
+          }
+
+          await atOriginalPoint(firstBox);
+          await atOriginalPoint(lastBox);
+          await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+          await expectStable();
+          await toolbar.getByRole('button', { name: 'Clear selection', exact: true }).click();
+          await expect(first).toBeFocused();
+          await expectStable();
+
+          await page.keyboard.press('Space');
+          await expect(first).toBeChecked();
+          await expect(header).toBeChecked({ indeterminate: true });
+          await page.keyboard.press('Shift+ArrowDown');
+          await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+          await expectStable();
+          await page.keyboard.press('Escape');
+          await expect(toolbar).toHaveCount(0);
+          await expectStable();
+
+          await atOriginalPoint(lastBox);
+          for (const name of ['Clear selection', 'Download', 'Move selected', 'Move to Trash']) {
+            const action = toolbar.getByRole('button', { name, exact: true });
+            await expect(action).toBeInViewport({ ratio: 1 });
+            if (touch) {
+              const box = (await action.boundingBox())!;
+              expect(box.width).toBeGreaterThanOrEqual(44);
+              expect(box.height).toBeGreaterThanOrEqual(44);
+              await action.tap({ trial: true });
+            } else await action.click({ trial: true });
+          }
+          await page.screenshot({ path: testInfo.outputPath('selected.png'), animations: 'disabled' });
+          const targetId = await lastRow.getAttribute('data-entry-id');
+          const targetName = await lastRow.getAttribute('aria-label');
+          await toolbar.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+          const dialog = page.getByRole('dialog');
+          await expect(dialog.getByRole('listitem')).toHaveText([targetName!]);
+          expect(backend.mutations).toEqual([]);
+          await dialog.getByRole('button', { name: 'Move to trash', exact: true }).click();
+          await expect.poll(() => backend.mutations.map(({ id, action }) => ({ id, action }))).toEqual([{ id: targetId, action: 'trash' }]);
+        });
       });
     }
   }
@@ -538,7 +589,7 @@ test('search range checkboxes name duplicate files by containing folder and clea
   const home = page.getByRole('checkbox', { name: 'Select match.bin in Files / Home', exact: true });
   await work.check();
   await home.click({ modifiers: ['Shift'] });
-  await expect(page.getByText('Current loaded page only', { exact: true })).toBeVisible();
+  await expect(page.getByText('Loaded page only', { exact: true })).toBeVisible();
   backend.staleNext();
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
   await expect(page.getByText('Files changed. Search results have been restarted.', { exact: true })).toBeVisible();

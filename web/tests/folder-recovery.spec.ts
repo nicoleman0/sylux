@@ -312,7 +312,7 @@ for (const reverse of [false, true]) for (const lostReply of [false, true]) test
   const names = ['Select match-tree in Files', 'Select match-file.bin in Files / match-tree / Nested'];
   for (const name of reverse ? names.reverse() : names) await page.getByRole('checkbox', { name, exact: true }).check();
   if (lostReply) store.fail(-1, true);
-  await page.getByRole('button', { name: 'Move selected to trash', exact: true }).click();
+  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('listitem')).toHaveCount(1);
   await expect(dialog).toContainText('Folders include their contents');

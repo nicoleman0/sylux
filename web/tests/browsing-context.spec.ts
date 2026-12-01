@@ -453,7 +453,7 @@ test('busy bulk Back preserves target entry and restores it after completion', a
   const pending = new Promise<void>(resolve => { requested = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/entries/file-100', async route => { requested(); await gate; await route.fulfill({ status: 204 }); });
-  await page.getByRole('button', { name: 'Move selected to trash', exact: true }).click();
+  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
   await pending; await page.goBack();
   expect(await page.evaluate(() => history.state.sylux.destination)).toBe('account');
