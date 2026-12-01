@@ -256,6 +256,7 @@ test('bundled Appearance previews and applies saved accents in both themes', {
     await page.reload();
     await expect(signInButton).toHaveCSS('background-color', expected);
     await submitSignIn();
+    await page.getByRole('button', { name: 'Libraries', exact: true }).click();
     await expect(newLibrary).toHaveCSS('background-color', expected);
     await openAppearance();
     await expect(accent).toHaveValue(color);
