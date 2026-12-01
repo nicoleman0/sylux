@@ -787,6 +787,28 @@ test('skip link focuses the route heading without changing route history', async
   }
 });
 
+test('Back and Forward restore destination focus from an unactivated skip link', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/#files/projects');
+  await login(page);
+  const filesHeading = page.getByRole('heading', { name: 'Projects', level: 1, exact: true });
+  const trashHeading = page.getByRole('heading', { name: 'Trash', level: 1, exact: true });
+  const skip = page.getByRole('link', { name: 'Skip to content', exact: true });
+  await expect(filesHeading).toBeVisible();
+  await sidebar(page, 'Trash');
+  await expect(trashHeading).toBeFocused();
+
+  await skip.focus();
+  await page.evaluate(() => history.back());
+  await expect(page).toHaveURL(/#files\/projects$/);
+  await expect(filesHeading).toBeFocused();
+
+  await skip.focus();
+  await page.evaluate(() => history.forward());
+  await expect(page).toHaveURL(/#trash$/);
+  await expect(trashHeading).toBeFocused();
+});
+
 for (const action of ['stay', 'move away', 'leave and return', 'supersede'] as const) {
   test(`pending skip link owns focus only for its activation and route: ${action}`, async ({ page }) => {
     await fixture(page);
@@ -829,7 +851,7 @@ for (const action of ['stay', 'move away', 'leave and return', 'supersede'] as c
       await filesRequest.fallback();
       await expect(files).not.toHaveAttribute('inert');
       await expect(page).toHaveURL(/#files\/projects$/);
-      await expect(skip).toBeFocused();
+      await expect(files.getByRole('heading', { name: 'Projects', level: 1, exact: true })).toBeFocused();
       return;
     }
 

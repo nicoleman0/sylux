@@ -525,7 +525,7 @@
           cancelSkipFocus();
           if (skipOwnsFocus) {
             heading?.focus();
-          } else if (active !== skipLink && !(retry && active === trigger) &&
+          } else if (!(retry && active === trigger) &&
               ((pendingMove && active === heading) || watched.mayFocus() || active === document.body || leavingSheet)) {
             const retry = document.getElementById(restorationFailed && !restorationUnavailable ? 'folder-page-retry' : destination === 'trash' && trashError ? 'trash-page-retry' : '');
             const items = pendingMove && active === heading ? listItems() : [];
