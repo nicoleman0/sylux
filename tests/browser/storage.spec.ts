@@ -152,7 +152,7 @@ test('private libraries keep same-name folders and saved routes separate', { ann
     await expect(files(index === 0 ? 'sketch.txt' : 'survey.txt')).toHaveCount(0);
   }
 
-  const workspaceLocation = page.locator('.workspace-location > span:last-child');
+  const workspaceLocation = page.locator('[data-slot="workspace-location-label"]');
   await expect(workspaceLocation).toHaveText('Studio');
   await expect(myLibraries).not.toHaveAttribute('aria-current');
   await expect(page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Studio', exact: true })).toHaveAttribute('aria-current', 'location');
@@ -848,7 +848,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   }
 });
 
-test('a named writer works in the selected library and the owner keeps recovery', { annotation: { type: 'harness_case', description: 'storage_direct_write' } }, async () => {
+test('a named writer works in the selected library and the owner keeps recovery', { annotation: { type: 'harness_case', description: 'storage_direct_write' } }, async ({}, testInfo) => {
   test.setTimeout(120_000);
   const actionTimeout = 10_000;
   context.setDefaultTimeout(actionTimeout);
@@ -949,7 +949,12 @@ test('a named writer works in the selected library and the owner keeps recovery'
     const replace = tab.getByRole('dialog', { name: 'Replace added.bin?', exact: true });
     await replace.getByRole('button', { name: 'Replace file' }).press('Enter');
     await expect.poll(() => tab.evaluate(() => document.activeElement?.id)).toMatch(/^shared-(title|choose-file)$/);
-    await expect(tab.getByText('The previous file is in the owner’s Trash.', { exact: true })).toBeVisible();
+    const replacementGuidance = tab.getByRole('group', { name: 'Replacement guidance' }).getByRole('status');
+    await expect(replacementGuidance).toHaveText('The previous file is in the owner’s Trash.');
+    await expect(replacementGuidance).toBeInViewport({ ratio: 1 });
+    expect(await replacementGuidance.evaluate(element =>
+      element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth)).toBe(true);
+    await tab.screenshot({ path: testInfo.outputPath('shared-replacement-guidance.png'), animations: 'disabled' });
 
     async function entryAction(name: string, action: string) {
       const options = button(tab, `Options for ${name}`);

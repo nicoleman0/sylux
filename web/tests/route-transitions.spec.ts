@@ -84,7 +84,7 @@ async function fixture(page: Page, role = 'user') {
           pendingCopy,
           busy: scope.getAttribute('aria-busy') === 'true' || !!scope.querySelector('[aria-busy=true]'),
           inert: scope.hasAttribute('inert'),
-          location: document.querySelector('.workspace-location .truncate')?.textContent?.trim() ?? '',
+          location: document.querySelector('[data-slot="workspace-location-label"]')?.textContent?.trim() ?? '',
           marker: content?.textContent?.trim() ?? '',
           text: scope.innerText,
           controls,

@@ -2980,7 +2980,7 @@
       replacementRecovery = {
         revision: ++uploadCompletionRevision,
         message: grant
-          ? 'Replacement complete. The previous file is in the owner’s Trash.'
+          ? 'The previous file is in the owner’s Trash.'
           : 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.',
       };
     }
@@ -3528,7 +3528,7 @@
           <div class="workspace-location">
             <Sidebar.Trigger class="shrink-0" /><span class="header-divider shrink-0"></span>
             {#if !actionNotice}
-              <span class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
+              <span data-slot="workspace-location-label" class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
             {/if}
             <div class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
               role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
