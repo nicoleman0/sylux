@@ -261,7 +261,8 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 @media (max-width: 360px) {
   .selection-toolbar { gap: 2px; }
   .selection-toolbar [data-slot="button"] { padding-inline: 3px; }
-  .selection-trash-label { font-size: 0.5rem; letter-spacing: -0.03em; white-space: nowrap; }
+  .selection-toolbar [data-slot="button"]:nth-child(3) { width: 66px; }
+  .selection-trash-label { white-space: normal; line-height: 1.1; max-width: 52px; }
 }
 .file-row.selectable-row, .list-head.selectable-head { grid-template-columns: 44px minmax(0, 1fr) 100px 44px; }
 .file-row.modified-row, .list-head.modified-head { grid-template-columns: 44px minmax(0, 1fr) 116px 100px 44px; }
