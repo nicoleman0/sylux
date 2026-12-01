@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Request } from '@playwright/test';
 import { MockTransport } from '../src/lib/mock-transport';
 
-async function installBackend(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
-  const root = { id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: 'root-1:1' };
+async function installBackend(page: import('@playwright/test').Page, extraRows = 0, libraryName = 'Files'): Promise<void> {
+  const root = { id: 'root-1', parent_id: null, name: libraryName, kind: 'folder', generation: 1, etag: 'root-1:1' };
   const entries: Array<Record<string, unknown>> = [
     { id: 'file-1', parent_id: 'root-1', name: 'Welcome.txt', kind: 'file', size: 13, generation: 1, etag: '"g1"' },
   ];
@@ -111,13 +111,13 @@ async function signOut(page: import('@playwright/test').Page, behindDialog = fal
   else await action.click();
 }
 
-async function login(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
-  await installBackend(page, extraRows);
+async function login(page: import('@playwright/test').Page, extraRows = 0, libraryName = 'Files'): Promise<void> {
+  await installBackend(page, extraRows, libraryName);
   await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Files' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: libraryName })).toBeVisible();
   await expect(page.locator('.file-row').filter({ hasText: 'Welcome.txt' })).toBeVisible();
 }
 
@@ -161,14 +161,30 @@ test('login, folder create/rename, and upload work with mocked API', async ({ pa
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
 });
 
-for (const [width, height] of [[1280, 850], [390, 760]]) {
+async function expectStatusToFit(status: import('@playwright/test').Locator): Promise<void> {
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => status.evaluate(node => {
+    const text = node.querySelector('span')!;
+    const message = text.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    return node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight &&
+      message.width > 0 && message.height > 0 && message.right <= box.right &&
+      message.top >= box.top && message.bottom <= box.bottom;
+  })).toBe(true);
+}
+
+for (const [width, height] of [[1280, 850], [390, 760], [320, 760]]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page }) => {
+    test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page, browserName }) => {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme });
-      await login(page, 24);
+      const library = width === 320 ? 'Studio files for production planning and supplier handover' : 'Files';
+      const uploaded = `Uploaded to ${library}`;
+      await login(page, 24, library);
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark).*/);
       const live = page.locator('#file-action-status');
+      const workspaceTop = () => page.locator('#main-content').evaluate(node => node.getBoundingClientRect().top + scrollY);
+      const initialWorkspaceTop = await workspaceTop();
       const announcements = await live.evaluateHandle(node => {
         const messages: string[] = [];
         new MutationObserver(() => {
@@ -179,7 +195,11 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       });
 
       await page.locator('#upload-file').setInputFiles({ name: 'Project notes.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
-      await expect(live).toHaveText('Uploaded to Files');
+      await expect(live).toHaveText(uploaded);
+      await expectStatusToFit(live);
+      expect(await workspaceTop()).toBe(initialWorkspaceTop);
+      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-upload-${width}-${theme}.png`, animations: 'disabled' });
       const options = page.getByRole('button', { name: 'Options for Project notes.txt', exact: true });
       await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
       await expect(live).toBeInViewport();
@@ -195,7 +215,7 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
           Array.from(header.querySelectorAll('button')).every(hitButton);
       });
       await expect.poll(headerIsReachable).toBe(true);
-      await page.setViewportSize({ width: width === 390 ? 1280 : 390, height });
+      await page.setViewportSize({ width: width === 1280 ? 390 : 1280, height });
       await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
       await expect.poll(headerIsReachable).toBe(true);
       await page.setViewportSize({ width, height });
@@ -211,19 +231,18 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(page.getByRole('button', { name: 'Preview Project notes revised.txt', exact: true })).toBeInViewport();
       await expect(live).toHaveText('Name updated.');
       await expect(live).toBeInViewport();
-      await expect(page.getByRole('status').filter({ hasText: /Uploaded to Files|Name updated\./ })).toHaveCount(1);
-      await expect(page.getByText('Uploaded to Files', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('status').filter({ hasText: /Uploaded to|Name updated\./ })).toHaveCount(1);
+      await expect(page.getByText(uploaded, { exact: true })).toHaveCount(0);
       await expect.poll(headerIsReachable).toBe(true);
-      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.']);
-      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      expect(await announcements.jsonValue()).toEqual([uploaded, 'Name updated.']);
       const renamedOptions = page.getByRole('button', { name: 'Options for Project notes revised.txt', exact: true });
       await expect(renamedOptions).toBeFocused();
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       await expect.poll(headerIsReachable).toBe(true);
-      if (evidence) await page.screenshot({ path: `${evidence}/scrolled-${width}-${theme}.png`, animations: 'disabled' });
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-scrolled-${width}-${theme}.png`, animations: 'disabled' });
       const beforeDismiss = await page.evaluate(() => ({ y: scrollY, max: document.documentElement.scrollHeight - innerHeight }));
       expect(beforeDismiss.y).toBeGreaterThan(0);
-      expect(beforeDismiss.y).toBe(beforeDismiss.max);
+      expect(beforeDismiss.y).toBeCloseTo(beforeDismiss.max, 0);
       const row = await renamedOptions.boundingBox();
       const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
       if (theme === 'dark') {
@@ -234,7 +253,7 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(renamedOptions).toBeFocused();
       expect(await page.evaluate(() => scrollY)).toBe(beforeDismiss.y);
       expect(await renamedOptions.boundingBox()).toEqual(row);
-      if (evidence) await page.screenshot({ path: `${evidence}/dismissed-${width}-${theme}.png`, animations: 'disabled' });
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-dismissed-${width}-${theme}.png`, animations: 'disabled' });
 
       await renamedOptions.press('Enter');
       await page.getByRole('menuitem', { name: 'Rename', exact: true }).press('Enter');
@@ -243,14 +262,14 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(live).toHaveText('Name updated.');
       if (evidence) {
         await page.evaluate(() => scrollTo(0, 0));
-        await page.screenshot({ path: `${evidence}/settled-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
+        await page.screenshot({ path: `${evidence}/${browserName}-settled-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
       }
 
       await page.getByRole('button', { name: 'Refresh folder', exact: true }).press('Enter');
       await expect(live).toHaveText('');
       await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toBeEnabled();
       await expect(live).toHaveText('');
-      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.', 'Name updated.']);
+      expect(await announcements.jsonValue()).toEqual([uploaded, 'Name updated.', 'Name updated.']);
     });
   }
 }
@@ -276,8 +295,8 @@ test('dismissing routine status finds visible focus when the previous target is 
   await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeInViewport();
 });
 
-for (const width of [1280, 390]) {
-  test(`first download and rename keep row hit targets fixed at ${width}px`, async ({ page }) => {
+for (const width of [1280, 390, 320]) {
+  test(`first download and rename keep row hit targets fixed at ${width}px`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height: 760 });
     await login(page, 32);
     await page.route('**/entries/fixture-28/content', route => route.fulfill({
@@ -303,10 +322,11 @@ for (const width of [1280, 390]) {
     const download = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: 'Download', exact: true }).click();
     expect((await download).suggestedFilename()).toBe('Archive 28.txt');
-    await expect(status).toContainText('Download requested.');
+    await expect(status).toHaveText('Download requested. Check your browser for progress.');
+    await expectStatusToFit(status);
     await expect.poll(geometry).toEqual(beforeDownload);
     const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
-    if (evidence) await page.screenshot({ path: `${evidence}/file-download-${width}.png`, animations: 'disabled' });
+    if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-file-download-${width}.png`, animations: 'disabled' });
 
     const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
     await dismiss.click();

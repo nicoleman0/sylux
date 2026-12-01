@@ -3542,26 +3542,24 @@
         <header class="app-header workspace-header" bind:this={workspaceHeader}>
           <div class="workspace-location">
             <Sidebar.Trigger class="shrink-0" /><span class="header-divider shrink-0"></span>
-            {#if !actionNotice}
-              <span data-slot="workspace-location-label" class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
-            {/if}
-            <div class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
-              role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Long status text needs keyboard scrolling.) -->
-              <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
-                class:sr-only={!actionNotice} bind:clientHeight={actionStatusHeight}
-                tabindex={actionNotice && actionMessageHeight > actionStatusHeight ? 0 : undefined}>
-                {#if actionNotice}
-                  <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span bind:offsetHeight={actionMessageHeight}>{actionNotice.message}</span>{/key}
-                {/if}
-              </p>
+            <span data-slot="workspace-location-label" class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
+          </div>
+          <div class="workspace-status" class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
+            role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Long status text needs keyboard scrolling.) -->
+            <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
+              class:sr-only={!actionNotice} bind:clientHeight={actionStatusHeight}
+              tabindex={actionNotice && actionMessageHeight > actionStatusHeight ? 0 : undefined}>
               {#if actionNotice}
-                {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
-                <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
-                  onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
-                  onclick={dismissActionNotice}><XIcon /></Button>
+                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span bind:offsetHeight={actionMessageHeight}>{actionNotice.message}</span>{/key}
               {/if}
-            </div>
+            </p>
+            {#if actionNotice}
+              {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
+              <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
+                onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
+                onclick={dismissActionNotice}><XIcon /></Button>
+            {/if}
           </div>
           <div class="header-actions">
             <HeaderIconButton label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} pressed={darkMode} onclick={toggleTheme}>{#if darkMode}<SunIcon />{:else}<MoonIcon />{/if}</HeaderIconButton>
@@ -4217,11 +4215,37 @@
   .action-feedback-heading h2 { margin: 0; }
   .workspace-feedback { margin-block: 12px; }
   .workspace-location { flex: 1; }
+  .workspace-header:has(.routine-feedback) .workspace-location { flex: none; }
+  .workspace-status:not(.routine-feedback) { position: absolute; }
+  @media (width > 480px) {
+    .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }
+  }
   .header-actions { flex-shrink: 0; }
-  .routine-feedback { flex: 1; gap: 4px; }
+  .routine-feedback { flex: 1; gap: 8px; }
   .routine-feedback p { gap: 6px; align-items: flex-start; max-block-size: 3lh; overflow-y: auto; line-height: 1.25; }
   .routine-feedback p :global(svg) { margin-block-start: 2px; }
   .routine-feedback :global(button) { flex-shrink: 0; }
+  @media (pointer: coarse) {
+    .routine-feedback :global(button) { min-inline-size: var(--control-height-touch); }
+  }
+  @media (width <= 480px) {
+    .workspace-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      /* Reserve room for routine notices so selection and archive do not move the rows. */
+      grid-template-rows: 56px minmax(max(3lh, var(--control-height-touch)), auto);
+      height: auto;
+      gap: 0 12px;
+      line-height: 1.25;
+    }
+    .workspace-header .workspace-status {
+      position: static;
+      grid-area: 2 / 1 / 3 / -1;
+    }
+    .workspace-header .workspace-location { min-width: 0; }
+    .header-actions { grid-area: 1 / 2; }
+    .routine-feedback p { max-block-size: none; overflow: visible; }
+  }
   .file-drop-region { border-radius: var(--radius-lg); }
   .file-drop-region[data-drop-active="true"] { outline: 2px solid var(--primary); outline-offset: -2px; }
   :global(.drop-active) { border-radius: var(--radius-lg); background: var(--accent); outline: 2px solid var(--primary); outline-offset: -2px; }
