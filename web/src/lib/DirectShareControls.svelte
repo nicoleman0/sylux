@@ -38,9 +38,14 @@
   let lookupAttempt = $state(0);
   let accountInput = $state<HTMLInputElement | null>(null);
   let panel = $state<HTMLDivElement | null>(null);
-  let error = $state('');
-  let notice = $state('');
+  type Feedback = { error?: string; notice?: string };
+  let namedFeedback = $state<Feedback>({});
+  let publicationFeedback = $state<Feedback>({});
+  let loadFailed = $state(false);
   let loaded = $state(false);
+  const feedback = $derived(publication ? publicationFeedback : namedFeedback);
+  const error = $derived(loadFailed ? 'Could not load access. Try again.' : feedback.error);
+  const needsRefresh = $derived(!loaded && !!(loadFailed || namedFeedback.error || publicationFeedback.error));
   let publicationId = $state<string | null>(null);
   const controller = new AbortController();
 
@@ -171,16 +176,19 @@
   }
 
   async function load(): Promise<void> {
-    busy = 'load'; error = ''; notice = '';
+    busy = 'load';
+    loadFailed = false;
+    namedFeedback = {};
+    publicationFeedback = {};
     try {
       const response = await sharing.grants(folder.id, controller.signal);
       if (!controller.signal.aborted) {
         const confirmed = observeAccess(response);
-        if (confirmed) notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
+        if (confirmed) namedFeedback.notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
       }
     } catch {
-      if (!controller.signal.aborted) { loaded = false; error = 'Could not load access. Try again.'; }
+      if (!controller.signal.aborted) { loaded = false; loadFailed = true; }
     } finally { busy = ''; }
   }
 
@@ -200,7 +208,7 @@
       account, requested: outcomes.get(account)?.requested ?? initialAccess,
     }));
     const trigger = document.activeElement;
-    busy = 'add'; error = ''; notice = '';
+    busy = 'add'; namedFeedback = {};
     pickerOpen = false;
     selectionAnnouncement = '';
     let shared = 0;
@@ -222,10 +230,10 @@
       }
       permission = 'read';
       publicLinkWrites = false;
-      if (shared) notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
+      if (shared) namedFeedback.notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
       if (targets.some(({ account }) => outcomes.get(account)?.kind === 'uncertain')) {
         loaded = false;
-        error = 'Could not confirm some shares. Refresh access before trying again.';
+        namedFeedback.error = 'Could not confirm some shares. Refresh access before trying again.';
       }
     } finally { busy = ''; }
     holdFocus(trigger);
@@ -242,18 +250,18 @@
       ? { permission: 'write', allow_public_link_writes: !grant.allow_public_link_writes }
       : { permission: grant.permission === 'write' ? 'read' : 'write', allow_public_link_writes: false };
     const trigger = document.activeElement;
-    busy = `${control}-${grant.id}`; error = ''; notice = '';
+    busy = `${control}-${grant.id}`; namedFeedback = {};
     const confirmation = control === 'permission'
       ? `${grant.handle} now has ${requested.permission === 'write' ? 'write' : 'read-only'} access.`
       : `Contributions to folders with public links ${requested.allow_public_link_writes ? 'allowed' : 'blocked'} for ${grant.handle}.`;
 
     function report(observed: DirectGrant | undefined): void {
       if (observed && reconcileAccessChange(observed, requested)) {
-        notice = confirmation;
+        namedFeedback.notice = confirmation;
       } else if (observed) {
-        error = 'Access differs from your request. Review the current access.';
+        namedFeedback.error = 'Access differs from your request. Review the current access.';
       } else {
-        error = 'The grant is no longer available. Review the current access.';
+        namedFeedback.error = 'The grant is no longer available. Review the current access.';
       }
     }
 
@@ -272,7 +280,7 @@
       } catch {
         if (controller.signal.aborted) return;
         pendingAccessChange = { id: grant.id, requested };
-        loaded = false; error = 'Could not confirm the change. Refresh access before trying again.';
+        loaded = false; namedFeedback.error = 'Could not confirm the change. Refresh access before trying again.';
       }
     } finally { busy = ''; }
     holdFocus(trigger);
@@ -288,13 +296,13 @@
   async function revoke(grant: DirectGrant): Promise<void> {
     if (busy || !loaded) return;
     const trigger = document.activeElement;
-    busy = grant.id; error = ''; notice = '';
+    busy = grant.id; namedFeedback = {};
     try {
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
       grants = grants.filter(item => item.id !== grant.id);
       mismatches.delete(grant.id);
-      notice = `Revoked access for ${grant.handle}.`;
+      namedFeedback.notice = `Revoked access for ${grant.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (!(failure instanceof HttpError) || failure.status === 404 || failure.status >= 500) {
@@ -302,7 +310,7 @@
           const response = await sharing.grants(folder.id, controller.signal);
           if (controller.signal.aborted) return;
           observeAccess(response);
-          notice = grants.some(item => item.handle === grant.handle)
+          namedFeedback.notice = grants.some(item => item.handle === grant.handle)
             ? `${grant.handle} still has direct access to this folder.`
             : `${grant.handle} has no direct access to this folder.`;
         } catch {
@@ -312,7 +320,7 @@
       } else {
         loaded = false;
       }
-      if (!loaded) error = 'Could not confirm revocation. Refresh access before trying again.';
+      if (!loaded) namedFeedback.error = 'Could not confirm revocation. Refresh access before trying again.';
     } finally { busy = ''; }
     if (!loaded || !grants.some(item => item.id === grant.id)) {
       holdFocus(trigger);
@@ -325,7 +333,7 @@
 
   async function reviewPublication(): Promise<void> {
     if (busy || !loaded) return;
-    error = ''; notice = '';
+    publicationFeedback = {};
     confirmingPublication = true;
     await tick();
     document.getElementById('cancel-publication')?.focus();
@@ -352,16 +360,16 @@
       if (wasPublished) {
         await sharing.withdraw(wasPublished, controller.signal);
         publicationId = null;
-        notice = 'Publication withdrawn.';
+        publicationFeedback.notice = 'Publication withdrawn.';
       } else {
         const result = await sharing.publish(folder.id, controller.signal);
         publicationId = result.id;
-        notice = 'Library published.';
+        publicationFeedback.notice = 'Library published.';
       }
     } catch {
       if (!controller.signal.aborted) {
         loaded = false;
-        error = 'Could not confirm the change. Refresh access before trying again.';
+        publicationFeedback.error = 'Could not confirm the change. Refresh access before trying again.';
       }
     } finally {
       confirmingPublication = false;
@@ -518,7 +526,7 @@
     {/if}
     {#if !confirmingPublication}
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if notice}<p role="status" class="[overflow-wrap:anywhere]">{notice}</p>{/if}
+      {#if feedback.notice}<p role="status" class="[overflow-wrap:anywhere]">{feedback.notice}</p>{/if}
       {#if !publication && !loaded && selected.length}
         {@const attempted = selected.flatMap(account => {
           const outcome = outcomes.get(account);
@@ -552,7 +560,8 @@
           </div>
         {/if}
       {/if}
-      {#if !loaded && error}
+      {#if needsRefresh}
+        {#if !error}<p class="text-muted-foreground">Refresh access to see current sharing settings.</p>{/if}
         <Button id="direct-share-refresh" variant="outline" class="justify-self-start" disabled={!!busy} onclick={async () => {
           const reconciling = selected.some(account => outcomes.get(account)?.kind === 'uncertain');
           await load();

@@ -80,16 +80,18 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     await expect(popup.getByRole('alert')).toContainText('Could not confirm the change.');
     await expect(refresh).toBeFocused();
     await named.press('Enter');
+    await expect.soft(popup.getByRole('alert').filter({ hasText: 'Could not confirm the change.' })).toHaveCount(0);
+    await expect(refresh).toBeEnabled();
     await expect(popup.getByRole('heading', { name: 'Unsubmitted selections' })).toBeVisible();
     await expect(popup.getByRole('list', { name: 'Unsubmitted selections' })).toHaveText('new-reader');
     await expect(popup.getByRole('list', { name: 'Unresolved shares' })).toHaveCount(0);
     if (width === 390) {
       await popup.screenshot({ path: info.outputPath('publication-unsubmitted-390-dark.png'), animations: 'disabled' });
     }
-    await members.press('Enter');
     await refresh.press('Enter');
+    await expect(popup.getByRole('combobox', { name: 'Account name' })).toBeFocused();
+    await members.press('Enter');
     const withdraw = button('Withdraw publication…');
-    await expect(withdraw).toBeFocused();
     await expect(popup.getByText('Published. Everyone signed in has read-only access.')).toBeVisible();
     expect(writeRequests).toBe(1);
     await withdraw.press('Enter');
@@ -98,6 +100,7 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     await button('Withdraw publication').press('Enter');
     await expect(popup.getByRole('status')).toHaveText('Publication withdrawn.');
     await named.press('Enter');
+    await expect.soft(popup.getByText('Publication withdrawn.', { exact: true })).toHaveCount(0);
     await expect(popup.getByRole('button', { name: 'Remove new-reader' })).toBeVisible();
     await expect(popup.getByRole('list', { name: 'Accounts with direct access' })).toContainText('reader');
     await popup.getByRole('button', { name: 'Close', exact: true }).last().press('Enter');

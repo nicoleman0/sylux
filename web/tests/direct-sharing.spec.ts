@@ -303,6 +303,16 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     await expect(unresolved).toContainText('ellie Share unconfirmed');
     const refresh = dialog.getByRole('button', { name: 'Refresh access' });
     await expect(refresh).toBeFocused();
+    await dialog.getByRole('button', { name: 'Signed-in members', exact: true }).press('Enter');
+    await expect.soft(dialog.getByText('Shared with 1 account.', { exact: true })).toHaveCount(0);
+    await expect.soft(dialog.getByText('Could not confirm some shares.', { exact: false })).toHaveCount(0);
+    await expect(dialog.getByRole('heading', { name: 'Unresolved shares' })).toHaveCount(0);
+    await expect(refresh).toBeEnabled();
+    await refresh.press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Could not load access. Try again.');
+    await dialog.getByRole('button', { name: 'Named accounts', exact: true }).press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Could not load access. Try again.');
+    await expect(unresolved.getByRole('listitem')).toHaveCount(3);
     if (width === 390 && scheme === 'light') {
       await dialog.screenshot({ path: info.outputPath('mixed-390-light.png'), animations: 'disabled' });
     }
