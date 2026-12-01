@@ -364,6 +364,92 @@ test.describe('long result follows the width it has', () => {
   });
 });
 
+for (const [width, height] of [[320, 440], [1280, 440]]) {
+  test(`focus reveal leaves Skip and sidebar navigation alone at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await login(page, 24);
+    await page.evaluate(() => scrollTo(0, 360));
+    const start = await page.evaluate(() => scrollY);
+    expect(start).toBe(360);
+    const skip = page.locator('a.skip-link');
+    const entry = width === 320 ? page.locator('[data-slot="sidebar-trigger"]') : page.locator('a.brand, [data-sidebar="header"] a').first();
+    await entry.focus();
+    await page.keyboard.press('Shift+Tab');
+    if (width === 320) await expect(skip).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+    await skip.focus();
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+    await page.keyboard.press('Shift+Tab');
+    await expect(skip).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+  });
+}
+
+test.describe('disclosure decision is steady around its threshold', () => {
+  const library = 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals';
+  const upload = (page: import('@playwright/test').Page) =>
+    page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+  const watch = (page: import('@playwright/test').Page) => page.evaluate(() => {
+    const counts = { changes: 0 };
+    new MutationObserver(records => {
+      for (const record of records) for (const node of [...record.addedNodes, ...record.removedNodes]) {
+        if (node instanceof HTMLElement && (node.matches('[data-notice-detail]') || node.querySelector('[data-notice-detail]'))) counts.changes++;
+      }
+    }).observe(document.querySelector('.workspace-status')!, { childList: true, subtree: true });
+    (window as unknown as { disclosureChanges: typeof counts }).disclosureChanges = counts;
+  });
+  const changes = (page: import('@playwright/test').Page) => page.evaluate(() => (window as unknown as { disclosureChanges: { changes: number } }).disclosureChanges.changes);
+  const clamped = (page: import('@playwright/test').Page) => page.locator('#file-action-status span.status-message').evaluate(node => node.scrollHeight > node.clientHeight + 1);
+
+  for (const touch of [false, true]) for (const width of [334, 335, 336, 337]) {
+    test.describe(`${touch ? 'touch' : 'mouse'}`, () => {
+    test.use({ hasTouch: touch });
+    test(`a fresh upload at ${width}px mounts the disclosure once or not at all`, async ({ page, browserName }) => {
+      test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+      await page.setViewportSize({ width, height: 760 });
+      await login(page, 0, library);
+      await upload(page);
+      await expect(page.locator('#file-action-status')).toHaveText(`Uploaded to ${library}`);
+      await page.waitForTimeout(250);
+      await watch(page);
+      await page.waitForTimeout(1500);
+      expect(await changes(page), 'the disclosure must not mount and unmount while idle').toBe(0);
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      if (await disclosure.count()) {
+        // Not a false disclosure: the text is still clipped with the button out of the way.
+        await page.evaluate(() => { document.querySelector<HTMLElement>('[data-notice-detail]')!.style.display = 'none'; });
+        expect(await clamped(page), 'a shown disclosure must hide real truncation').toBe(true);
+        await page.evaluate(() => { document.querySelector<HTMLElement>('[data-notice-detail]')!.style.display = ''; });
+      } else {
+        expect(await clamped(page), 'no disclosure means the text fits').toBe(false);
+      }
+    });
+    test(`resizing to ${width}px keeps focus and mounts steady`, async ({ page, browserName }) => {
+      test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+      await page.setViewportSize({ width: 320, height: 760 });
+      await login(page, 0, library);
+      await upload(page);
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      await expect(disclosure).toBeVisible();
+      await disclosure.focus();
+      await page.setViewportSize({ width, height: 760 });
+      await page.waitForTimeout(250);
+      await watch(page);
+      await page.waitForTimeout(1500);
+      expect(await changes(page)).toBe(0);
+      if (await disclosure.count()) {
+        await expect(disclosure).toBeFocused();
+        expect(await clamped(page)).toBe(true);
+      } else {
+        await expect(page.getByRole('button', { name: 'Dismiss results', exact: true })).toBeFocused();
+        expect(await clamped(page)).toBe(false);
+      }
+    });
+    });
+  }
+});
+
 for (const [width, height] of [[1280, 850], [390, 760], [320, 760]]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page, browserName }) => {

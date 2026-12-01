@@ -39,7 +39,7 @@
   import RefreshButton from './lib/RefreshButton.svelte';
   import OidcApprovals from './lib/OidcApprovals.svelte';
   import * as Alert from '$lib/components/ui/alert/index.js';
-  import { Button } from '$lib/components/ui/button/index.js';
+  import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -882,48 +882,40 @@
   let actionNoticeSequence = 0;
   let previousDismissFocus: HTMLElement | null = null;
   let workspaceHeader = $state<HTMLElement>();
-  let statusMessage = $state<HTMLElement | null>(null);
+  let probeMessage = $state<HTMLElement | null>(null);
   let statusClamped = $state(false);
   let noticeDetailOpen = $state(false);
   let noticeDetailTrigger: HTMLElement | null = null;
   // The status shows at most the reserved lines; a longer result opens in full on request.
-  // Measured on a hidden copy at the width the text has without the disclosure button, so the
-  // answer does not depend on whether the button is currently shown.
+  // The decision is read from a permanent hidden row that lays the text out beside Dismiss only,
+  // so it cannot depend on whether the disclosure button is currently shown.
   $effect(() => {
-    const message = statusMessage;
+    const message = probeMessage;
     if (!message) { statusClamped = false; return; }
+    void actionNotice?.message;
     const measure = () => {
-      const detail = message.closest('.workspace-status')?.querySelector<HTMLElement>('[data-notice-detail]') ?? null;
-      const gap = parseFloat(getComputedStyle(message.parentElement!).columnGap) || 0;
-      const room = message.getBoundingClientRect().width + (detail ? detail.getBoundingClientRect().width + gap : 0);
-      const probe = message.cloneNode(true) as HTMLElement;
-      probe.setAttribute('aria-hidden', 'true');
-      probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;line-height:1.25;width:${room}px`;
-      // Outside the live region, so the copy is never announced.
-      const host = message.closest('.workspace-status')!;
-      host.append(probe);
-      const next = probe.scrollHeight > probe.clientHeight + 1;
-      probe.remove();
-      if (!next && statusClamped && detail && document.activeElement === detail) {
-        message.closest('.workspace-status')?.querySelector<HTMLElement>('[data-notice-dismiss]')?.focus({ preventScroll: true });
+      const next = message.scrollHeight > message.clientHeight + 1;
+      if (!next && statusClamped && document.activeElement?.matches('[data-notice-detail]')) {
+        document.querySelector<HTMLElement>('[data-notice-dismiss]')?.focus({ preventScroll: true });
       }
       statusClamped = next;
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(message);
-    observer.observe(message.parentElement!);
     return () => observer.disconnect();
   });
-  // Keyboard focus under the sticky header scrolls into view; pointer focus and routing are left alone.
+  // Keyboard focus on file workspace content that the sticky header covers scrolls into view.
+  // Skip, the sidebar, dialogs and the header itself are never moved, and pointer focus is left alone.
   $effect(() => {
     const reveal = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !workspaceHeader || !target.matches(':focus-visible')) return;
-      if (workspaceHeader.contains(target) || target.closest('[role="dialog"]')) return;
-      const covered = workspaceHeader.getBoundingClientRect().bottom;
+      if (!target.closest('#main-content') || target.closest('[role="dialog"]')) return;
+      const covered = workspaceHeader.getBoundingClientRect();
       const box = target.getBoundingClientRect();
-      if (box.top < covered && box.bottom > 0 && box.bottom > box.top) window.scrollBy(0, box.top - covered - 8);
+      const beside = box.right <= covered.left || box.left >= covered.right;
+      if (!beside && box.top < covered.bottom && box.bottom > 0 && box.bottom > box.top) window.scrollBy(0, box.top - covered.bottom - 8);
     };
     document.addEventListener('focusin', reveal);
     return () => document.removeEventListener('focusin', reveal);
@@ -3595,9 +3587,16 @@
             <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
               class:sr-only={!actionNotice}>
               {#if actionNotice}
-                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span class="status-message" bind:this={statusMessage}>{actionNotice.message}</span>{/key}
+                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span class="status-message">{actionNotice.message}</span>{/key}
               {/if}
             </p>
+            {#if actionNotice}
+              <!-- Hidden twin of the row without the disclosure button; it only measures the text. -->
+              <div class="action-feedback routine-feedback status-probe" aria-hidden="true" inert>
+                <p><CheckIcon /><span class="status-message" bind:this={probeMessage}>{actionNotice.message}</span></p>
+                <span data-slot="button" class={buttonVariants({ variant: 'ghost', size: 'icon' })}><XIcon /></span>
+              </div>
+            {/if}
             {#if actionNotice && statusClamped}
               <Button variant="ghost" size="icon" aria-label="Show full message" title="Show full message" data-notice-detail
                 onclick={(event) => { noticeDetailTrigger = event.currentTarget; noticeDetailOpen = true; }}><Maximize2Icon /></Button>
@@ -4273,6 +4272,8 @@
   .workspace-location { flex: 1; }
   .workspace-header:has(.routine-feedback) .workspace-location { flex: none; }
   .workspace-status:not(.routine-feedback) { position: absolute; }
+  .workspace-status { position: relative; }
+  .status-probe { position: absolute; inset-inline: 0; top: 0; visibility: hidden; pointer-events: none; }
   @media (width > 620px) {
     .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }
     /* Match the old in-location gap so the text keeps the width it had. */
@@ -4287,9 +4288,9 @@
   :global(.full-message-dialog) { display: grid; grid-template-rows: auto minmax(0, 1fr); max-height: calc(100dvh - 2rem); overflow: hidden; }
   :global(.full-message) { overflow-wrap: anywhere; overflow-y: auto; min-height: 0; }
   :global(.full-message:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
-  .routine-feedback :global(button) { flex-shrink: 0; }
+  .routine-feedback :global([data-slot="button"]) { flex-shrink: 0; }
   @media (pointer: coarse) {
-    .routine-feedback :global(button) { min-inline-size: var(--control-height-touch); }
+    .routine-feedback :global([data-slot="button"]) { min-inline-size: var(--control-height-touch); }
   }
   @media (width <= 620px) {
     .workspace-header {
@@ -4303,7 +4304,7 @@
       line-height: 1.25;
     }
     .workspace-header .workspace-status {
-      position: static;
+      position: relative;
       grid-area: 2 / 1 / 3 / -1;
       margin: 0;
     }
