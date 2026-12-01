@@ -375,6 +375,7 @@
             location = { ...location, destination, folder: items[0].id };
             pendingRoute = locationHash(location);
             window.history.replaceState(null, '', pendingRoute);
+            if (useShell) showDestination(destination);
           }
         } catch {
           if (!isCurrent()) return false;

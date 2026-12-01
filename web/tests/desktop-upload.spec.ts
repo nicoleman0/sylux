@@ -1075,7 +1075,7 @@ for (const failure of ['unavailable', 'changed-session']) {
       await page.getByLabel('Account name').fill('owner');
       await page.getByLabel('Password', { exact: true }).fill('password');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
       await page.getByRole('button', { name: 'Account', exact: true }).click();
     }
     inspection.resolve();
