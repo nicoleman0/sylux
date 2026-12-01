@@ -174,61 +174,101 @@ async function expectStatusToFit(status: import('@playwright/test').Locator): Pr
 }
 
 const longLibraries = {
-  // 87 and 255 ASCII characters (the 255-byte product limit) with no break opportunity.
-  unbroken: 'StudioNorthProductionEditorialReviewSupplierHandoverFinalDelivery2026Q4ArchiveReference',
-  limit: `Limit${'x'.repeat(250)}`,
-  spaced: 'Studio North production files for editorial review, supplier handover and final delivery',
-  longSpaced: 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals',
+  // Valid names up to the 255-byte product limit, with and without break opportunities.
+  unbroken: { name: 'StudioNorthProductionEditorialReviewSupplierHandoverFinalDelivery2026Q4ArchiveReference', ordinary: true },
+  spaced: { name: 'Studio North production files for editorial review, supplier handover and final delivery', ordinary: true },
+  longSpaced: { name: 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals', ordinary: false },
+  lowercaseLimit: { name: `Limit${'x'.repeat(250)}`, ordinary: false },
+  wideLimit: { name: 'WWMM'.repeat(63) + 'WMW', ordinary: false },
 };
+const longViewports = [
+  ...[320, 390, 481, 500, 620, 621, 800, 1280].map(width => ({ width, height: 760 })),
+  { width: 320, height: 240 }, { width: 320, height: 320 }, { width: 481, height: 320 },
+];
 
-for (const [label, library] of Object.entries(longLibraries)) {
-  for (const width of [320, 390, 480, 481, 500, 620, 800, 1280]) {
+for (const [label, { name: library, ordinary }] of Object.entries(longLibraries)) {
+  for (const { width, height } of longViewports) {
     for (const touch of width <= 620 ? [true, false] : [false]) {
-      test.describe(`full upload destination keeps rows still: ${label} library at ${width}px ${touch ? 'touch' : 'mouse'}`, () => {
-      test.use({ viewport: { width, height: 760 }, hasTouch: touch });
-      test('upload result', async ({ page, browserName }) => {
-        test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
-        {
-          await login(page, 0, library);
+      test.describe(`long upload result keeps rows still and controls reachable: ${label} library at ${width}x${height} ${touch ? 'touch' : 'mouse'}`, () => {
+        test.use({ viewport: { width, height }, hasTouch: touch });
+        test('upload result', async ({ page, browserName }) => {
+          test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+          await login(page, 24, library);
           const live = page.locator('#file-action-status');
           const rowCheck = '.file-row .entry-selection';
+          const logouts: string[] = [];
+          page.on('request', request => { if (new URL(request.url()).pathname === '/auth/logout') logouts.push(request.url()); });
           const probe = () => page.evaluate((selector) => ({
             header: document.querySelector('.workspace-header')!.getBoundingClientRect().height,
             check: document.querySelector(selector)!.getBoundingClientRect().top + scrollY,
             overflow: document.documentElement.scrollWidth - innerWidth,
           }), rowCheck);
+          // Every visible control must be the element a real pointer would reach at its center.
+          const unreachable = () => page.evaluate(() => {
+            const headerBottom = document.querySelector('.workspace-header')!.getBoundingClientRect().bottom;
+            const blocked: string[] = [];
+            for (const control of document.querySelectorAll<HTMLElement>('button, a[href], input, select, summary')) {
+              const rect = control.getBoundingClientRect();
+              if (!rect.width || !rect.height || getComputedStyle(control).visibility === 'hidden') continue;
+              const inHeader = !!control.closest('.workspace-header');
+              if (!inHeader && rect.top < headerBottom) continue;
+              if (rect.bottom > innerHeight || rect.top < 0 || rect.right > innerWidth || rect.left < 0) continue;
+              const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              if (!hit || !(control.contains(hit) || hit.closest('label')?.contains(control))) blocked.push(control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 30) ?? control.tagName);
+            }
+            return blocked;
+          });
           const idle = await probe();
+          expect(await unreachable()).toEqual([]);
           await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
           await expect(live).toHaveText(`Uploaded to ${library}`);
-          const fit = () => live.evaluate(node => {
-            const message = node.querySelector('span')!.getBoundingClientRect();
-            return { scroll: node.scrollHeight - node.clientHeight, left: message.left, right: message.right, viewport: innerWidth,
-              coarse: matchMedia('(pointer: coarse)').matches };
-          });
-          await expect.poll(async () => (await fit()).scroll).toBeLessThanOrEqual(0);
-          const shown = await fit();
+          const message = live.locator('span.status-message');
+          const clamped = () => message.evaluate(node => node.scrollHeight > node.clientHeight + 1);
+          const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+          await expect.poll(async () => (await disclosure.count()) === 1).toBe(await clamped());
+          const isClamped = await clamped();
+          if (ordinary) expect(isClamped, 'an ordinary long name must show in full').toBe(false);
+          // No scroll container may hold the text.
+          expect(await live.evaluate(node => ({ tab: node.getAttribute('tabindex'), scrolls: node.scrollHeight > node.clientHeight + 1, overflowY: getComputedStyle(node).overflowY }))).toEqual({ tab: null, scrolls: false, overflowY: 'visible' });
+          const shown = await message.evaluate(node => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, viewport: innerWidth }; });
           expect(shown.left).toBeGreaterThanOrEqual(0);
           expect(shown.right).toBeLessThanOrEqual(shown.viewport);
-          expect(shown.coarse).toBe(touch);
           const landed = await probe();
-          expect(landed.check).toBe(idle.check);
-          expect(landed.header).toBe(idle.header);
+          expect(landed).toEqual({ ...idle, overflow: landed.overflow });
           expect(landed.overflow).toBeLessThanOrEqual(0);
-          // A result that hangs below the header must not cover the first row.
-          const gap = await page.evaluate((selector) => document.querySelector(selector)!.getBoundingClientRect().top - document.querySelector('#file-action-status')!.getBoundingClientRect().bottom, rowCheck);
-          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(await unreachable(), 'header and visible controls at rest').toEqual([]);
+
+          if (isClamped) {
+            await disclosure.click();
+            const dialog = page.getByRole('dialog', { name: 'Full message' });
+            await expect(dialog).toHaveText(new RegExp(`Full message\\s*Uploaded to ${library}`));
+            const box = (await dialog.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(0);
+            expect(box.x + box.width).toBeLessThanOrEqual(width);
+            expect(box.y).toBeGreaterThanOrEqual(0);
+            expect(box.y + box.height).toBeLessThanOrEqual(height);
+            // The dialog scrolls as a whole when the window is short; the text itself stays reachable.
+            await page.keyboard.press('Escape');
+            await expect(dialog).toBeHidden();
+            await expect(disclosure).toBeFocused();
+          }
+
+          await page.evaluate(() => scrollTo(0, 300));
+          expect(await unreachable(), 'controls after scrolling').toEqual([]);
+          await page.evaluate(() => scrollTo(0, 0));
+
           const dismiss = page.getByRole('button', { name: /^Dismiss (notification|results)$/ });
           const box = (await dismiss.boundingBox())!;
           expect(box.height).toBeGreaterThanOrEqual(touch ? 44 : 28);
           if (touch) expect(box.width).toBeGreaterThanOrEqual(44);
-          await dismiss.focus();
-          await page.keyboard.press('Enter');
+          // A real pointer dismisses the result and never lands on Log out.
+          if (touch) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
           await expect(live).toHaveText('');
-          const cleared = await probe();
-          expect(cleared.check).toBe(idle.check);
-          expect(cleared.header).toBe(idle.header);
-        }
-      });
+          expect(logouts).toEqual([]);
+          await expect(page.getByRole('button', { name: 'Log out', exact: true })).toBeVisible();
+          expect(await probe()).toEqual({ ...idle, overflow: (await probe()).overflow });
+        });
       });
     }
   }

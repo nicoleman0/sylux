@@ -45,6 +45,7 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
+  import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
   import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
   import { modifiedTime } from './lib/modified-time';
@@ -881,8 +882,21 @@
   let actionNoticeSequence = 0;
   let previousDismissFocus: HTMLElement | null = null;
   let workspaceHeader = $state<HTMLElement>();
-  let actionStatusHeight = $state(0);
-  let actionMessageHeight = $state(0);
+  let statusMessage = $state<HTMLElement | null>(null);
+  let statusClamped = $state(false);
+  let noticeDetailOpen = $state(false);
+  let noticeDetailTrigger: HTMLElement | null = null;
+  // The status shows at most the reserved lines; a longer result opens in full on request.
+  $effect(() => {
+    const message = statusMessage;
+    if (!message) { statusClamped = false; return; }
+    const measure = () => { statusClamped = message.scrollHeight > message.clientHeight + 1; };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(message);
+    return () => observer.disconnect();
+  });
+  $effect(() => { if (!actionNotice) noticeDetailOpen = false; });
   const downloadRequested = 'Download requested. Check your browser for progress.';
 
   function showActionNotice(message: string, region?: ActionNoticeRegion): void {
@@ -3546,14 +3560,16 @@
           </div>
           <div class="workspace-status" class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
             role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Long status text needs keyboard scrolling.) -->
             <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
-              class:sr-only={!actionNotice} bind:clientHeight={actionStatusHeight}
-              tabindex={actionNotice && actionMessageHeight > actionStatusHeight ? 0 : undefined}>
+              class:sr-only={!actionNotice}>
               {#if actionNotice}
-                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span bind:offsetHeight={actionMessageHeight}>{actionNotice.message}</span>{/key}
+                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span class="status-message" bind:this={statusMessage}>{actionNotice.message}</span>{/key}
               {/if}
             </p>
+            {#if actionNotice && statusClamped}
+              <Button variant="ghost" size="icon" aria-label="Show full message" title="Show full message"
+                onclick={(event) => { noticeDetailTrigger = event.currentTarget; noticeDetailOpen = true; }}><Maximize2Icon /></Button>
+            {/if}
             {#if actionNotice}
               {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
               <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
@@ -3973,6 +3989,12 @@
         {/if}
       </Sidebar.Inset>
     </Sidebar.Provider>
+    <Dialog.Root open={noticeDetailOpen && !!actionNotice} onOpenChange={(open) => noticeDetailOpen = open}>
+      <Dialog.Content class="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(noticeDetailTrigger); noticeDetailTrigger = null; }}>
+        <Dialog.Header><Dialog.Title>Full message</Dialog.Title></Dialog.Header>
+        <Dialog.Description class="full-message">{actionNotice?.message}</Dialog.Description>
+      </Dialog.Content>
+    </Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={(open) => { if (!folderBusy) createOpen = open; }}>
       <Dialog.Content showCloseButton={!folderBusy} onOpenAutoFocus={(event) => { event.preventDefault(); folderInput?.focus(); }} onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(createTrigger); createTrigger = null; }}>
         <Dialog.Header><Dialog.Title>Create folder</Dialog.Title><Dialog.Description>Add a folder to {currentFolder.name}.</Dialog.Description></Dialog.Header>
@@ -4217,26 +4239,29 @@
   .workspace-location { flex: 1; }
   .workspace-header:has(.routine-feedback) .workspace-location { flex: none; }
   .workspace-status:not(.routine-feedback) { position: absolute; }
-  @media (width > 480px) {
+  @media (width > 620px) {
     .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }
     /* Match the old in-location gap so the text keeps the width it had. */
-    .workspace-status.routine-feedback { margin-inline-start: -8px; align-self: flex-start; margin-block-start: 10px; }
+    .workspace-status.routine-feedback { margin-inline-start: -8px; }
   }
   .header-actions { flex-shrink: 0; }
-  .routine-feedback { flex: 1; gap: 4px; align-items: flex-start; }
-  /* Long results hang below the header instead of scrolling or moving rows. */
-  .routine-feedback p { position: relative; z-index: 1; gap: 6px; align-items: flex-start; flex: 1; padding-block: 9px 0; background: var(--background); max-block-size: min(50dvh, 12lh); overflow-y: auto; line-height: 1.25; }
+  .routine-feedback { flex: 1; gap: 4px; }
+  /* Fixed room for three lines (four on narrow screens); anything longer is clamped and offered in full on request. */
+  .routine-feedback p { gap: 6px; align-items: flex-start; flex: 1; min-width: 0; line-height: 1.25; }
   .routine-feedback p :global(svg) { margin-block-start: 2px; }
+  .status-message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--status-lines, 3); line-clamp: var(--status-lines, 3); overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+  :global(.full-message) { overflow-wrap: anywhere; }
   .routine-feedback :global(button) { flex-shrink: 0; }
   @media (pointer: coarse) {
     .routine-feedback :global(button) { min-inline-size: var(--control-height-touch); }
   }
-  @media (width <= 480px) {
+  @media (width <= 620px) {
     .workspace-header {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       /* Reserve room for routine notices so selection and archive do not move the rows. */
-      grid-template-rows: 56px max(3lh, var(--control-height-touch));
+      --status-lines: 4;
+      grid-template-rows: 56px max(4lh, var(--control-height-touch));
       height: auto;
       gap: 0 12px;
       line-height: 1.25;
@@ -4248,7 +4273,6 @@
     }
     .workspace-header .workspace-location { min-width: 0; }
     .header-actions { grid-area: 1 / 2; }
-    .routine-feedback p { padding-block: 2px 0; }
   }
   .file-drop-region { border-radius: var(--radius-lg); }
   .file-drop-region[data-drop-active="true"] { outline: 2px solid var(--primary); outline-offset: -2px; }
