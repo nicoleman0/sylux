@@ -36,7 +36,7 @@ Tokens provide light defaults and `.dark` overrides. Choose a role by meaning, n
 | Workspace | `--background`, `--foreground` | Main surface and readable text |
 | Secondary surface | `--muted`, `--muted-foreground` | Hover areas and supporting text |
 | Primary action | `--primary`, `--primary-hover`, `--primary-foreground` | Main action and its label |
-| Row action | `--row-action` | Hover and menu-open background of three-dot triggers in file and account rows (`.row-action-trigger`). Dark mode sits above the row hover surface so the trigger stays visible on rows and the page |
+| Row action | `--row-action` | Hover and menu-open background of three-dot triggers in file and account rows (`.row-action-trigger`). One shade for hover and open, so the trigger looks the same on every screen |
 | Selection | `--accent`, `--accent-foreground` | Selected rows, current destination and drop targets |
 | Secondary action | `--secondary`, `--secondary-foreground` | Lower-emphasis filled controls |
 | Destructive action | `--destructive`, `--destructive-foreground` | Destructive actions and errors |
