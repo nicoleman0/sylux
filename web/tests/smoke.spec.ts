@@ -1644,12 +1644,12 @@ test('sidebar collapses to named icons and preserves navigation', async ({ page 
     return x + width / 2;
   });
   const topLevelIconSpread = async () => {
-    const centers = await Promise.all(['Libraries', 'Shared with me', 'Shared with all', 'Trash', 'Settings'].map(iconCenter));
+    const centers = await Promise.all(['Libraries', 'Shared with me', 'Public', 'Trash', 'Settings'].map(iconCenter));
     return Math.max(...centers) - Math.min(...centers);
   };
   const shortcutIndent = async () => (await iconCenter('Files')) - (await iconCenter('Libraries'));
   const storageSpacing = async () => {
-    const boxes = await Promise.all(['Libraries', 'Files', 'Shared with me', 'Shared with all', 'Trash'].map(name => button(name).boundingBox()));
+    const boxes = await Promise.all(['Libraries', 'Files', 'Shared with me', 'Public', 'Trash'].map(name => button(name).boundingBox()));
     const gaps = boxes.slice(1).map((box, index) => box!.y - boxes[index]!.y - boxes[index]!.height);
     return { min: Math.min(...gaps), spread: Math.max(...gaps) - Math.min(...gaps) };
   };

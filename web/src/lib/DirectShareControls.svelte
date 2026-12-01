@@ -386,7 +386,7 @@
         <h2 id="publication-confirmation" class="font-medium [overflow-wrap:anywhere]">{publicationId ? `Withdraw publication of ${folder.name}?` : `Publish ${folder.name}?`}</h2>
         <p class="text-muted-foreground">
           {#if publicationId}
-            This library will disappear from Shared with all. Any separate direct shares stay in place.
+            This library will disappear from Public. Any separate direct shares stay in place.
           {:else}
             Everyone signed in now or in the future can browse, search, preview PDFs and download individual files in this library, including files added later. WebDAV cannot upload files, create folders or move new content into this published library.
           {/if}
@@ -400,7 +400,7 @@
       </section>
     {:else if loaded && publication}
       <section class="grid gap-2" aria-labelledby="library-publication-heading">
-        <h2 id="library-publication-heading" class="font-medium">Shared with all</h2>
+        <h2 id="library-publication-heading" class="font-medium">Public</h2>
         <p class="text-muted-foreground">{publicationId ? 'Published. Everyone signed in has read-only access.' : 'Unpublished. Publish to give everyone signed in read-only access.'}</p>
         <Button id="review-publication" variant="outline" class="justify-self-start" disabled={!!busy} onclick={reviewPublication}>
           {publicationId ? 'Withdraw publication…' : 'Publish library…'}

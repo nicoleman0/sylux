@@ -3,7 +3,7 @@ import type { SharingDestination } from './browsing-context';
 import type { FileEntry, Folder, Listing, SearchListing } from './listing';
 
 export function sharingTitle(destination: SharingDestination): string {
-  return destination === 'published' ? 'Shared with all' : 'Shared with me';
+  return destination === 'published' ? 'Public' : 'Shared with me';
 }
 
 export type GrantPermission = 'read' | 'write';

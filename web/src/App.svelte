@@ -3453,7 +3453,7 @@
             </Sidebar.MenuItem>
           {/each}
           <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Shared with me" aria-label="Shared with me" isActive={sharedView === 'shared'} aria-current={sharedView === 'shared' ? 'page' : undefined} onclick={() => { close(); void navigate('shared'); }}><FolderOpenIcon /><span>Shared with me</span></Sidebar.MenuButton></Sidebar.MenuItem>
-          <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Shared with all" aria-label="Shared with all" isActive={sharedView === 'published'} aria-current={sharedView === 'published' ? 'page' : undefined} onclick={() => { close(); void navigate('published'); }}><UsersRoundIcon /><span>Shared with all</span></Sidebar.MenuButton></Sidebar.MenuItem>
+          <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Public" aria-label="Public" isActive={sharedView === 'published'} aria-current={sharedView === 'published' ? 'page' : undefined} onclick={() => { close(); void navigate('published'); }}><UsersRoundIcon /><span>Public</span></Sidebar.MenuButton></Sidebar.MenuItem>
           <Sidebar.MenuItem><Sidebar.MenuButton tooltipContent="Trash" aria-label="Trash" aria-busy={routeName === 'trash'} isActive={showTrash} aria-current={showTrash ? 'page' : undefined} onclick={() => { close(); void openTrash(); }}><TrashIcon /><span>Trash</span></Sidebar.MenuButton></Sidebar.MenuItem>
 
           </Sidebar.Menu></nav>
@@ -3991,7 +3991,7 @@
           <p>Anyone with a public link to this location will be able to {treeSharingPrompt.item.kind === 'folder' ? 'browse this folder and download its files' : 'download this file'}.</p>
         {/if}
         {#if treeSharingPrompt?.audience?.removes_access_for_all}
-          <p>Access through Shared with all will end. Separate direct shares may still apply.</p>
+          <p>Access through Public will end. Separate direct shares may still apply.</p>
         {/if}
         {#if treeSharingPrompt?.audience?.new_recipients.length && !treeSharingPrompt.audience.exposes_to_all}
           <div class="grid gap-1"><p>New access</p><ul class="list-disc pl-5 [overflow-wrap:anywhere]">

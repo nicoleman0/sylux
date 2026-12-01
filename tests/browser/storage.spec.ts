@@ -1072,7 +1072,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await uploadFile('published.bin', 'signed-in publication');
     await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
     await tab.setViewportSize({ width: 1440, height: 900 });
-    await button(tab, 'Shared with all').press('Enter');
+    await button(tab, 'Public').press('Enter');
     await tab.getByRole('link', { name: new RegExp(library) }).press('Enter');
     await expect(tab.getByRole('link', { name: 'published.bin', exact: true })).toBeVisible();
     await expect(button(tab, 'Choose files')).toHaveCount(0);
@@ -1195,7 +1195,7 @@ test('owners publish and withdraw a library and readers follow its live contents
   await expect(share.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(publish).toBeFocused();
-  const publicationControls = share.getByRole('region', { name: 'Shared with all', exact: true });
+  const publicationControls = share.getByRole('region', { name: 'Public', exact: true });
   await expect(publicationControls.getByRole('button', { name: 'Publish library…', exact: true })).toBeEnabled();
   await expect(publicationControls.getByRole('button', { name: 'Withdraw publication…', exact: true })).toHaveCount(0);
   await publish.press('Enter');
@@ -1215,8 +1215,8 @@ test('owners publish and withdraw a library and readers follow its live contents
     await tab.getByLabel('Account name').fill(member);
     await tab.getByLabel('Password', { exact: true }).fill(memberPassword);
     await button(tab, 'Sign in').click();
-    await button(tab, 'Shared with all').press('Enter');
-    const shared = tab.getByRole('list', { name: 'Libraries shared with all' });
+    await button(tab, 'Public').press('Enter');
+    const shared = tab.getByRole('list', { name: 'Public libraries' });
     await shared.getByRole('link', { name: new RegExp(library) }).press('Enter');
     await expect(tab.getByRole('heading', { name: library })).toBeVisible();
     const folderBookmark = tab.url();

@@ -73,7 +73,7 @@
             Anyone with a link can download the file until the link expires or you revoke it.
           {/if}
         {:else if method === 'publication'}
-          Publication gives signed-in members access through Shared with all.
+          Publishing lists this library under Public for signed-in members. It does not create a link for people without an account.
         {:else if folder?.parent_id === null}
           Write access lets recipients add, replace, rename, move and send items to your Trash.
         {:else}
