@@ -179,7 +179,11 @@
               <Button.Root variant="ghost" size="sm" aria-label="Clear selection" onclick={() => sampleSelected = false}>
                 <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
               </Button.Root>
+              <Button.Root class="selection-download" variant="outline" size="sm" onclick={() => sampleNotice = 'Download selected.'}>Download</Button.Root>
               <Button.Root variant="outline" size="sm" onclick={() => sampleNotice = 'Move selected.'}>Move</Button.Root>
+              <Button.Root variant="outline" size="sm" aria-label="Move to Trash" onclick={() => sampleNotice = 'Move to Trash selected.'}>
+                <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact selection-trash-label">Move to Trash</span>
+              </Button.Root>
             </div>
           {:else}<p class="list-summary">1 item</p>{/if}
         </div>

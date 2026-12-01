@@ -3340,7 +3340,7 @@
         <Button variant="ghost" size="sm" aria-label="Clear selection" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>
           <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
         </Button>
-        <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
+        <Button class="selection-download" variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
           {#if archiveBusy}
             <span class="selection-label-wide">Preparing…</span><span class="selection-label-compact">Wait…</span>
           {:else}Download{/if}

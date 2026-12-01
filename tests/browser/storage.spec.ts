@@ -799,8 +799,8 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await expect(tab).toHaveURL(folderBookmark);
 
     await button(page, `Options for ${pdfName}`).click();
-    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(button(page, `Preview ${pdfName}`)).toHaveCount(0);
     await tab.goto(fileBookmark);
     await expect(tab.getByRole('alert')).toHaveText('This share is unavailable.');
@@ -1274,8 +1274,8 @@ test('owners publish and withdraw a library and readers follow its live contents
 
     await page.goto(destinationUrl);
     await button(page, `Options for ${pdfName}`).click();
-    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-    await button(page, 'Move to trash').press('Enter');
+    await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+    await button(page, 'Move to Trash').press('Enter');
     await expect(button(page, `Preview ${pdfName}`)).toHaveCount(0);
     await button(page, 'Trash').click();
     const restore = button(page, `Restore ${pdfName}`);
@@ -1600,8 +1600,8 @@ test('public folder link browses live content in a signed-out TLS context', {
     await tab.getByRole('link', { name: `${nested} Open folder` }).press('Enter');
 
     const downloadUrl = (await entry(addition).getAttribute('href'))!;
-    await options(addition, 'Delete');
-    await button(page, 'Move to trash').press('Enter');
+    await options(addition, 'Move to Trash');
+    await button(page, 'Move to Trash').press('Enter');
     await expect(button(page, `Preview ${addition}`)).toHaveCount(0);
     expect(await freshStatus(downloadUrl)).toEqual(missing);
     await button(page, 'Trash').click();
