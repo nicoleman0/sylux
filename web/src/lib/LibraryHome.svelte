@@ -9,7 +9,7 @@
   import { HttpError } from '$lib/api';
   import type { Folder } from '$lib/listing';
 
-  let { items, publicFolderIds, pending, retaining, retrying, error, onopen, onretry, onreload, oncreate, onrename, onshare, onpubliclink }: {
+  let { items, publicFolderIds, pending, retaining, retrying, error, onopen, onretry, onreload, oncreate, onrename, onshare }: {
     items: Folder[];
     publicFolderIds: ReadonlySet<string>;
     pending: boolean;
@@ -22,7 +22,6 @@
     oncreate: (name: string) => Promise<Folder | null>;
     onrename: (folder: Folder, name: string) => Promise<Folder>;
     onshare: (folder: Folder, trigger: HTMLElement) => void;
-    onpubliclink: (folder: Folder, trigger: HTMLElement) => void;
   } = $props();
 
   let open = $state(false);
@@ -105,15 +104,13 @@
       {#each items as folder (folder.id)}
         <li class="grid sm:flex sm:items-center sm:gap-x-2 sm:pr-2">
           <a class="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+            aria-label={folder.name} aria-describedby={publicFolderIds.has(folder.id) ? `library-link-status-${folder.id}` : undefined}
             href={`#files/${encodeURIComponent(folder.id)}`} onclick={(event) => openFromLink(event, folder)}>
             <FolderIcon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span class="min-w-0 [overflow-wrap:anywhere]">{folder.name}</span>
+            <span class="min-w-0 [overflow-wrap:anywhere]">{folder.name}{#if publicFolderIds.has(folder.id)}<span id={`library-link-status-${folder.id}`} class="block text-xs text-muted-foreground">Public link active</span>{/if}</span>
           </a>
           <div class="flex flex-wrap items-center px-2 pb-1 sm:p-0">
             <Button variant="ghost" size="sm" class="min-h-11 sm:min-h-0" aria-label={`Rename ${folder.name}`} onclick={(event) => openEditor(event.currentTarget, folder)}>Rename</Button>
-            <Button variant="ghost" size="sm" class="min-h-11 sm:min-h-0"
-              aria-label={publicFolderIds.has(folder.id) ? `Public link active for ${folder.name}. Manage public links` : `Public link for ${folder.name}`}
-              onclick={(event) => onpubliclink(folder, event.currentTarget)}>{publicFolderIds.has(folder.id) ? 'Public link active' : 'Public link'}</Button>
             <Button variant="ghost" size="sm" class="min-h-11 sm:min-h-0" aria-label={`Share ${folder.name}`} onclick={(event) => onshare(folder, event.currentTarget)}>Share</Button>
           </div>
         </li>

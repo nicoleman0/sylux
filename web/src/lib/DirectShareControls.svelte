@@ -4,15 +4,14 @@
   import { Combobox } from 'bits-ui';
   import X from '@lucide/svelte/icons/x';
   import { Button } from '$lib/components/ui/button/index.js';
-  import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
   import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
   import type { Folder } from './listing';
 
-  let { client, folder, busy = $bindable(''), onclose }: {
-    client: ApiClient; folder: Folder; busy?: string; onclose: () => void;
+  let { client, folder, active, publication, busy = $bindable(''), confirmingPublication = $bindable(false) }: {
+    client: ApiClient; folder: Folder; active: boolean; publication: boolean; busy?: string; confirmingPublication?: boolean;
   } = $props();
   const sharing = $derived(new DirectSharingApi(client));
   let grants = $state<DirectGrant[]>([]);
@@ -38,11 +37,16 @@
   const showMatches = $derived(pickerOpen && !busy && matches.length > 0);
   let lookupAttempt = $state(0);
   let accountInput = $state<HTMLInputElement | null>(null);
-  let error = $state('');
-  let notice = $state('');
+  let panel = $state<HTMLDivElement | null>(null);
+  type Feedback = { error?: string; notice?: string };
+  let namedFeedback = $state<Feedback>({});
+  let publicationFeedback = $state<Feedback>({});
+  let loadFailed = $state(false);
   let loaded = $state(false);
+  const feedback = $derived(publication ? publicationFeedback : namedFeedback);
+  const error = $derived(loadFailed ? 'Could not load access. Try again.' : feedback.error);
+  const needsRefresh = $derived(!loaded && !!(loadFailed || namedFeedback.error || publicationFeedback.error));
   let publicationId = $state<string | null>(null);
-  let confirmingPublication = $state(false);
   const controller = new AbortController();
 
   onMount(() => {
@@ -51,10 +55,14 @@
   });
 
   $effect(() => {
+    if (!active || publication) pickerOpen = false;
+  });
+
+  $effect(() => {
     const query = handle.trim();
     const folderId = folder.id;
     const api = sharing;
-    if (!query || !loaded || busy || confirmingPublication) {
+    if (!active || publication || !query || !loaded || busy) {
       lookup = null;
       return;
     }
@@ -139,6 +147,7 @@
   }
 
   function observeAccess(response: Awaited<ReturnType<DirectSharingApi['grants']>>): number {
+    if (!Array.isArray(response.items)) throw new Error('Invalid direct access list');
     grants = response.items;
     publicationId = response.publication_id;
     for (const [id, requested] of mismatches) {
@@ -167,17 +176,25 @@
   }
 
   async function load(): Promise<void> {
-    busy = 'load'; error = ''; notice = '';
+    busy = 'load';
+    loadFailed = false;
+    namedFeedback = {};
+    publicationFeedback = {};
     try {
       const response = await sharing.grants(folder.id, controller.signal);
       if (!controller.signal.aborted) {
         const confirmed = observeAccess(response);
-        if (confirmed) notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
+        if (confirmed) namedFeedback.notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
       }
     } catch {
-      if (!controller.signal.aborted) { loaded = false; error = 'Could not load access. Try again.'; }
+      if (!controller.signal.aborted) { loaded = false; loadFailed = true; }
     } finally { busy = ''; }
+  }
+
+  function holdFocus(trigger: Element | null): void {
+    // Keep focus inside the panel when the result removes the active control.
+    if (trigger && document.activeElement === trigger) panel?.focus({ preventScroll: true });
   }
 
   async function add(): Promise<void> {
@@ -191,7 +208,7 @@
       account, requested: outcomes.get(account)?.requested ?? initialAccess,
     }));
     const trigger = document.activeElement;
-    busy = 'add'; error = ''; notice = '';
+    busy = 'add'; namedFeedback = {};
     pickerOpen = false;
     selectionAnnouncement = '';
     let shared = 0;
@@ -213,14 +230,15 @@
       }
       permission = 'read';
       publicLinkWrites = false;
-      if (shared) notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
+      if (shared) namedFeedback.notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
       if (targets.some(({ account }) => outcomes.get(account)?.kind === 'uncertain')) {
         loaded = false;
-        error = 'Could not confirm some shares. Refresh access before trying again.';
+        namedFeedback.error = 'Could not confirm some shares. Refresh access before trying again.';
       }
     } finally { busy = ''; }
+    holdFocus(trigger);
     await tick();
-    if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
+    if (!controller.signal.aborted && document.activeElement === panel) {
       if (loaded) accountInput?.focus();
       else document.getElementById('direct-share-refresh')?.focus();
     }
@@ -232,18 +250,18 @@
       ? { permission: 'write', allow_public_link_writes: !grant.allow_public_link_writes }
       : { permission: grant.permission === 'write' ? 'read' : 'write', allow_public_link_writes: false };
     const trigger = document.activeElement;
-    busy = `${control}-${grant.id}`; error = ''; notice = '';
+    busy = `${control}-${grant.id}`; namedFeedback = {};
     const confirmation = control === 'permission'
       ? `${grant.handle} now has ${requested.permission === 'write' ? 'write' : 'read-only'} access.`
       : `Contributions to folders with public links ${requested.allow_public_link_writes ? 'allowed' : 'blocked'} for ${grant.handle}.`;
 
     function report(observed: DirectGrant | undefined): void {
       if (observed && reconcileAccessChange(observed, requested)) {
-        notice = confirmation;
+        namedFeedback.notice = confirmation;
       } else if (observed) {
-        error = 'Access differs from your request. Review the current access.';
+        namedFeedback.error = 'Access differs from your request. Review the current access.';
       } else {
-        error = 'The grant is no longer available. Review the current access.';
+        namedFeedback.error = 'The grant is no longer available. Review the current access.';
       }
     }
 
@@ -262,28 +280,29 @@
       } catch {
         if (controller.signal.aborted) return;
         pendingAccessChange = { id: grant.id, requested };
-        loaded = false; error = 'Could not confirm the change. Refresh access before trying again.';
+        loaded = false; namedFeedback.error = 'Could not confirm the change. Refresh access before trying again.';
       }
     } finally { busy = ''; }
+    holdFocus(trigger);
     await tick();
-    if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
+    if (!controller.signal.aborted && document.activeElement === panel) {
       const row = document.getElementById(`direct-share-permission-${grant.id}`);
       if (!loaded) document.getElementById('direct-share-refresh')?.focus();
-      else if (!trigger?.isConnected) (row ?? accountInput)?.focus();
+      else if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      else (row ?? accountInput)?.focus();
     }
   }
 
   async function revoke(grant: DirectGrant): Promise<void> {
     if (busy || !loaded) return;
     const trigger = document.activeElement;
-    const restoreFocus = trigger?.getAttribute('aria-label') === `Revoke access for ${grant.handle}`;
-    busy = grant.id; error = ''; notice = '';
+    busy = grant.id; namedFeedback = {};
     try {
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
       grants = grants.filter(item => item.id !== grant.id);
       mismatches.delete(grant.id);
-      notice = `Revoked access for ${grant.handle}.`;
+      namedFeedback.notice = `Revoked access for ${grant.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (!(failure instanceof HttpError) || failure.status === 404 || failure.status >= 500) {
@@ -291,7 +310,7 @@
           const response = await sharing.grants(folder.id, controller.signal);
           if (controller.signal.aborted) return;
           observeAccess(response);
-          notice = grants.some(item => item.handle === grant.handle)
+          namedFeedback.notice = grants.some(item => item.handle === grant.handle)
             ? `${grant.handle} still has direct access to this folder.`
             : `${grant.handle} has no direct access to this folder.`;
         } catch {
@@ -301,21 +320,20 @@
       } else {
         loaded = false;
       }
-      if (!loaded) error = 'Could not confirm revocation. Refresh access before trying again.';
+      if (!loaded) namedFeedback.error = 'Could not confirm revocation. Refresh access before trying again.';
     } finally { busy = ''; }
-    if (restoreFocus) {
+    if (!loaded || !grants.some(item => item.id === grant.id)) {
+      holdFocus(trigger);
       await tick();
-      if (!controller.signal.aborted && (document.activeElement === document.body || document.activeElement === trigger)) {
-        const retry = loaded ? grants.find(item => item.id === grant.id) : undefined;
-        if (retry && trigger instanceof HTMLElement) trigger.focus();
-        else document.getElementById(loaded ? 'direct-share-handle' : 'direct-share-refresh')?.focus();
+      if (!controller.signal.aborted && document.activeElement === panel) {
+        (loaded ? accountInput : document.getElementById('direct-share-refresh'))?.focus();
       }
     }
   }
 
   async function reviewPublication(): Promise<void> {
     if (busy || !loaded) return;
-    error = ''; notice = '';
+    publicationFeedback = {};
     confirmingPublication = true;
     await tick();
     document.getElementById('cancel-publication')?.focus();
@@ -329,7 +347,7 @@
   async function focusAccessAction(): Promise<void> {
     await tick();
     if (!controller.signal.aborted) {
-      const target = !loaded ? 'direct-share-refresh' : folder.parent_id === null ? 'review-publication' : 'direct-share-handle';
+      const target = !loaded ? 'direct-share-refresh' : publication ? 'review-publication' : 'direct-share-handle';
       document.getElementById(target)?.focus();
     }
   }
@@ -342,16 +360,16 @@
       if (wasPublished) {
         await sharing.withdraw(wasPublished, controller.signal);
         publicationId = null;
-        notice = 'Publication withdrawn.';
+        publicationFeedback.notice = 'Publication withdrawn.';
       } else {
         const result = await sharing.publish(folder.id, controller.signal);
         publicationId = result.id;
-        notice = 'Library published.';
+        publicationFeedback.notice = 'Library published.';
       }
     } catch {
       if (!controller.signal.aborted) {
         loaded = false;
-        error = 'Could not confirm the change. Refresh access before trying again.';
+        publicationFeedback.error = 'Could not confirm the change. Refresh access before trying again.';
       }
     } finally {
       confirmingPublication = false;
@@ -361,53 +379,34 @@
   }
 </script>
 
-<Dialog.Root open onOpenChange={(open) => { if (!open && !busy) onclose(); }}>
-  <Dialog.Content class="max-h-[85dvh] overflow-y-auto" aria-busy={!!busy} showCloseButton={!busy && !confirmingPublication}
-    escapeKeydownBehavior={busy ? 'ignore' : 'close'} interactOutsideBehavior={busy || confirmingPublication ? 'ignore' : 'close'}
-    onEscapeKeydown={(event) => {
-      if (confirmingPublication && !busy) {
-        event.preventDefault();
-        void cancelPublication();
-      }
-    }}
-    onCloseAutoFocus={(event) => event.preventDefault()}>
-    <Dialog.Header>
-      <Dialog.Title class="[overflow-wrap:anywhere]">
-        {confirmingPublication ? publicationId ? `Withdraw publication of ${folder.name}?` : `Publish ${folder.name}?` : `Share ${folder.name}`}
-      </Dialog.Title>
-      <Dialog.Description>
-        {#if confirmingPublication}
+<div hidden={!active}>
+  <div class="grid gap-4 outline-none" aria-busy={!!busy} tabindex="-1" bind:this={panel}>
+    {#if confirmingPublication}
+      <section class="grid gap-3" aria-labelledby="publication-confirmation">
+        <h2 id="publication-confirmation" class="font-medium [overflow-wrap:anywhere]">{publicationId ? `Withdraw publication of ${folder.name}?` : `Publish ${folder.name}?`}</h2>
+        <p class="text-muted-foreground">
           {#if publicationId}
             This library will disappear from Shared with all. Any separate direct shares stay in place.
           {:else}
             Everyone signed in now or in the future can browse, search, preview PDFs and download individual files in this library, including files added later. WebDAV cannot upload files, create folders or move new content into this published library.
           {/if}
-        {:else}
-          {#if folder.parent_id === null}
-            Write access lets recipients add, replace, rename, move and send items to your Trash.
-          {:else}
-            Accounts you add can browse, search and download files in this folder.
-          {/if}
-        {/if}
-      </Dialog.Description>
-    </Dialog.Header>
-    {#if confirmingPublication}
-      <Dialog.Footer>
-        <Button id="cancel-publication" variant="outline" disabled={!!busy} onclick={cancelPublication}>Cancel</Button>
-        <Button aria-disabled={!!busy} aria-busy={busy === 'publication'} onclick={changePublication}>
-          {publicationId ? (busy ? 'Withdrawing…' : 'Withdraw publication') : (busy ? 'Publishing…' : 'Publish library')}
-        </Button>
-      </Dialog.Footer>
-    {:else if loaded}
-      {#if folder.parent_id === null}
-        <section class="grid gap-2 border-b pb-4" aria-labelledby="library-publication-heading">
-          <h2 id="library-publication-heading" class="font-medium">Shared with all</h2>
-          {#if publicationId}<p class="text-muted-foreground">Read-only access for everyone signed in.</p>{/if}
-          <Button id="review-publication" variant="outline" class="justify-self-start" disabled={!!busy} onclick={reviewPublication}>
-            {publicationId ? 'Withdraw publication…' : 'Publish library…'}
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <Button id="cancel-publication" variant="outline" disabled={!!busy} onclick={cancelPublication}>Cancel</Button>
+          <Button aria-disabled={!!busy} aria-busy={busy === 'publication'} onclick={changePublication}>
+            {publicationId ? (busy ? 'Withdrawing…' : 'Withdraw publication') : (busy ? 'Publishing…' : 'Publish library')}
           </Button>
-        </section>
-      {/if}
+        </div>
+      </section>
+    {:else if loaded && publication}
+      <section class="grid gap-2" aria-labelledby="library-publication-heading">
+        <h2 id="library-publication-heading" class="font-medium">Shared with all</h2>
+        <p class="text-muted-foreground">{publicationId ? 'Published. Everyone signed in has read-only access.' : 'Unpublished. Publish to give everyone signed in read-only access.'}</p>
+        <Button id="review-publication" variant="outline" class="justify-self-start" disabled={!!busy} onclick={reviewPublication}>
+          {publicationId ? 'Withdraw publication…' : 'Publish library…'}
+        </Button>
+      </section>
+    {:else if loaded}
       <div class="grid gap-2">
         <Label for="direct-share-handle">Account name</Label>
         <Combobox.Root type="multiple" value={selected} onValueChange={selectAccount}
@@ -519,14 +518,16 @@
             </li>
           {/each}
         </ul>
+      {:else}
+        <p class="text-muted-foreground">No accounts have direct access.</p>
       {/if}
     {:else if busy === 'load'}
       <p role="status">Loading access…</p>
     {/if}
     {#if !confirmingPublication}
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if notice}<p role="status" class="[overflow-wrap:anywhere]">{notice}</p>{/if}
-      {#if !loaded && selected.length}
+      {#if feedback.notice}<p role="status" class="[overflow-wrap:anywhere]">{feedback.notice}</p>{/if}
+      {#if !publication && !loaded && selected.length}
         {@const attempted = selected.flatMap(account => {
           const outcome = outcomes.get(account);
           return outcome ? [{ account, outcome }] : [];
@@ -559,17 +560,17 @@
           </div>
         {/if}
       {/if}
-      <Dialog.Footer>
-        {#if !loaded && error}<Button id="direct-share-refresh" variant="outline" disabled={!!busy} onclick={async () => {
+      {#if needsRefresh}
+        {#if !error}<p class="text-muted-foreground">Refresh access to see current sharing settings.</p>{/if}
+        <Button id="direct-share-refresh" variant="outline" class="justify-self-start" disabled={!!busy} onclick={async () => {
           const reconciling = selected.some(account => outcomes.get(account)?.kind === 'uncertain');
           await load();
-          if (reconciling && loaded) {
+          if (!publication && reconciling && loaded) {
             await tick();
             accountInput?.focus();
           } else await focusAccessAction();
-        }}>Refresh access</Button>{/if}
-        <Button variant="outline" disabled={!!busy} onclick={onclose}>Close</Button>
-      </Dialog.Footer>
+        }}>Refresh access</Button>
+      {/if}
     {/if}
-  </Dialog.Content>
-</Dialog.Root>
+  </div>
+</div>

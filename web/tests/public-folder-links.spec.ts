@@ -9,6 +9,12 @@ for (const [width, colorScheme] of [[1280, 'light'], [360, 'dark']] as const) {
     await mockPrivateLibraries(page);
     const links: PublicLink[] = [];
     let next = 0;
+    const accessWrites: string[] = [];
+    page.on('request', request => {
+      if (request.method() !== 'GET' && /direct-grants|share-links|publication/.test(new URL(request.url()).pathname)) {
+        accessWrites.push(request.method());
+      }
+    });
     await page.route('**/share-links', route => {
       if (route.request().method() === 'GET') return route.fulfill({ json: links });
       const { entry_id } = route.request().postDataJSON();
@@ -28,16 +34,19 @@ for (const [width, colorScheme] of [[1280, 'light'], [360, 'dark']] as const) {
       links.splice(index, 1);
       return route.fulfill({ status: 204 });
     });
-    await page.route('**/entries/field-work/direct-grants', route => route.fulfill({ json: { items: [] } }));
+    await page.route(/\/entries\/(?:field-work|field-projects)\/direct-grants(?:\?|$)/, route =>
+      route.fulfill({ json: { items: new URL(route.request().url()).searchParams.has('q') ? ['reader'] : [] } }));
     await page.goto('/#libraries');
     await signInLibraryOwner(page);
 
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const sharing = (name: string) => page.getByRole('dialog', { name: `Share ${name}` });
-    const active = (name: string) => button(`Public link active for ${name}. Manage public links`);
-    const done = (dialog: Locator) => dialog.getByRole('button', { name: 'Done', exact: true });
+    const share = (name: string) => button(`Share ${name}`);
+    const active = page.getByText('Public link active', { exact: true });
+    const done = (dialog: Locator) => dialog.getByRole('button', { name: 'Close', exact: true });
     const create = async (name: string) => {
       const dialog = sharing(name);
+      await dialog.getByRole('button', { name: 'Anyone with the link', exact: true }).press('Enter');
       await expect(dialog).toContainText('They can see files added, restored or replaced, including through WebDAV sync, until the link expires or you revoke it.');
       const submit = dialog.getByRole('button', { name: 'Create link', exact: true });
       await expect(submit).toHaveAttribute('aria-disabled', 'false');
@@ -47,52 +56,67 @@ for (const [width, colorScheme] of [[1280, 'light'], [360, 'dark']] as const) {
     };
     const revoke = async (name: string) => {
       const dialog = sharing(name);
+      await dialog.getByRole('button', { name: 'Anyone with the link', exact: true }).press('Enter');
       await dialog.getByRole('button', { name: `Revoke link 1 for ${name}`, exact: true }).press('Enter');
       await expect(dialog.getByRole('status')).toHaveText('Link revoked.');
       await expect(done(dialog)).toBeFocused();
       await done(dialog).press('Enter');
     };
 
-    const rootTrigger = button('Public link for Field work');
+    const rootTrigger = share('Field work');
     await rootTrigger.press('Enter');
     await create('Field work');
-    await expect(active('Field work')).toBeFocused();
-    await expect(active('Field work')).toHaveText('Public link active');
+    await expect(rootTrigger).toBeFocused();
+    await expect(active).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await active('Field work').press('Enter');
+    await rootTrigger.press('Enter');
     await create('Field work');
-    await active('Field work').press('Enter');
-    await revoke('Field work');
-    await expect(active('Field work')).toBeFocused();
-    await active('Field work').press('Enter');
+    await rootTrigger.press('Enter');
     await revoke('Field work');
     await expect(rootTrigger).toBeFocused();
-    await expect(active('Field work')).toHaveCount(0);
+    await rootTrigger.press('Enter');
+    await revoke('Field work');
+    await expect(rootTrigger).toBeFocused();
+    await expect(active).toHaveCount(0);
 
-    const share = button('Share Field work');
-    await share.press('Enter');
+    await rootTrigger.press('Enter');
     const directDialog = sharing('Field work');
-    await expect(directDialog.getByRole('region', { name: 'Shared with all' })).toBeVisible();
-    const close = directDialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true });
-    await expect(close).toBeEnabled();
-    await close.press('Enter');
-    await expect(sharing('Field work')).toHaveCount(0);
-    await expect(share).toBeFocused();
+    await expect(directDialog.getByRole('button', { name: 'Named accounts' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(directDialog.getByRole('combobox', { name: 'Account name' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(directDialog).toHaveCount(0);
+    await expect(rootTrigger).toBeFocused();
 
     await page.getByRole('link', { name: 'Field work', exact: true }).press('Enter');
     const options = button('Options for Projects');
     await options.press('Enter');
-    await page.getByRole('menuitem', { name: 'Public link', exact: true }).press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Public link', exact: true })).toHaveCount(0);
+    await page.getByRole('menuitem', { name: 'Share', exact: true }).press('Enter');
+    const folderDialog = sharing('Projects');
+    await expect(folderDialog.getByRole('button', { name: 'Signed-in members' })).toHaveCount(0);
+    const beforeDismiss = [...accessWrites];
+    await folderDialog.getByRole('combobox', { name: 'Account name' }).fill('reader');
+    await folderDialog.getByRole('option', { name: 'reader', exact: true }).click();
+    await button('Anyone with the link').press('Enter');
+    await expect(folderDialog.getByText('No active links.')).toBeVisible();
+    await button('Named accounts').press('Enter');
+    await expect(folderDialog.getByRole('list', { name: 'Selected accounts' })).toHaveText('reader');
+    await page.keyboard.press('Escape');
+    await expect(options).toBeFocused();
+    expect(accessWrites).toEqual(beforeDismiss);
+    await options.press('Enter');
+    await page.getByRole('menuitem', { name: 'Share', exact: true }).press('Enter');
+    await expect(folderDialog.getByRole('list', { name: 'Selected accounts' })).toHaveCount(0);
     await create('Projects');
     await expect(options).toBeFocused();
     const row = page.getByRole('row', { name: 'Projects', exact: true });
     await expect(row).toContainText('Public link active');
     await button('Open Projects').press('Enter');
-    await expect(active('Projects')).toHaveText('Public link active');
+    await expect(active).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await active('Projects').press('Enter');
+    await share('Projects').press('Enter');
     await revoke('Projects');
-    await expect(active('Projects')).toHaveCount(0);
+    await expect(share('Projects')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeFocused();
     if (width === 360) await button('Toggle Sidebar').press('Enter');
     await page.getByRole('link', { name: 'Sylux', exact: true }).press('Enter');
@@ -118,18 +142,19 @@ test('an unavailable link list keeps the last known status until refresh succeed
 
   await page.goto('/#libraries');
   await signInLibraryOwner(page);
-  const active = page.getByRole('button', { name: 'Public link active for Field work. Manage public links' });
+  const share = page.getByRole('button', { name: 'Share Field work', exact: true });
+  const active = page.getByText('Public link active', { exact: true });
   const warning = page.getByText('Could not check public links. Open Shared links in Account to check.', { exact: true });
   await expect(active).toBeVisible();
 
   links = null;
   await page.getByRole('link', { name: 'Field work', exact: true }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Field work', exact: true })).toBeFocused();
-  await active.focus();
+  await share.focus();
   releaseFailure();
   await expect(warning).toBeVisible();
   await expect(warning).toHaveAttribute('aria-live', 'polite');
-  await expect(active).toBeFocused();
+  await expect(share).toBeFocused();
 
   links = [];
   const refresh = page.getByRole('button', { name: 'Refresh folder', exact: true });
