@@ -1035,6 +1035,7 @@
 
   function clearCompletedFeedback(uploadCompletionAtBoundary = uploadCompletionRevision): void {
     feedbackRevision++;
+    archiveFeedbackMinHeight = 0;
     if (!removalSubmitting) removalPreview = null;
     if (!pendingCopy) copyRecoveryMessage = '';
     notice = ''; actionNotice = ''; removalError = ''; removalSelection = [];
@@ -1747,7 +1748,7 @@
     sharedView = null; sharedLocation = { folder: '', file: undefined };
     webdavAvailable = false; webdavOpen = false; webdavTrigger = null;
     clearSearch();
-    archiveBusy = false; archiveTargets = [];
+    archiveBusy = false; archiveTargets = []; archiveFeedbackMinHeight = 0;
     actionNotice = ''; compactUnresolvedUpload = false;
     workspaceRefreshing = false; workspaceRefreshRequest++; folderRetryBusy = false; moveCloseRefreshBusy = false; entriesFolderId = '';
     bulkAction = null; bulkTargets = []; bulkReport = null; bulkBusy = false; bulkNeedsRefresh = false; bulkError = '';
@@ -3215,6 +3216,8 @@
 
   let archiveBusy = $state(false);
   let archiveTargets = $state<string[]>([]);
+  let archiveFeedback: HTMLDivElement | undefined = $state();
+  let archiveFeedbackMinHeight = $state(0);
   function archiveFailure(error: unknown): string {
     if (error instanceof HttpError && error.code === 'archive_entry_limit') return `Too many items to download together. The limit is ${(error.details?.limit ?? 10000).toLocaleString()} files and folders, including folder contents. Download smaller groups.`;
     if (error instanceof HttpError && error.code === 'archive_name_conflict') return 'Two selected items have the same name. Download them separately.';
@@ -3225,7 +3228,11 @@
     if (archiveBusy || !targets.length) return;
     if (targets.length === 1 && targets[0].kind === 'file') return download(targets[0]);
     const generation = sessionGeneration;
-    archiveBusy = true; archiveTargets = targets.map((entry) => entry.id); clearCompletedFeedback();
+    // Keep the old notice's space so the browser cannot clamp scroll during its replacement.
+    const previousHeight = filesView && notice ? archiveFeedback?.getBoundingClientRect().height ?? 0 : 0;
+    clearCompletedFeedback();
+    archiveFeedbackMinHeight = previousHeight;
+    archiveBusy = true; archiveTargets = targets.map((entry) => entry.id);
     const feedback = feedbackRevision;
     try {
       const ticket = await listing.archive(targets.map((entry) => entry.id));
@@ -3737,12 +3744,14 @@
             {#if dropError}<p role="alert">{dropError}</p>{/if}
             {#if pageIndex > 0 || hasMore}<div class="flex flex-wrap gap-2" inert={folderRetryActive}>{#if pageIndex > 0}<Button variant="outline" size="sm" onclick={loadPrevious} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Previous page</Button>{/if}{#if hasMore}<Button variant="outline" size="sm" onclick={loadMore} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Next page</Button>{/if}</div>{/if}
             {/if}
-            {#if notice}<Alert.Root role="status" class="workspace-notice"><Alert.Description>{notice}</Alert.Description></Alert.Root>{/if}
             {@render publicLinksStatus()}
           </section>
         {/if}
-            <div id="archive-progress" aria-live="polite">
-              {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
+            <div class="flow-root" bind:this={archiveFeedback} style:min-block-size={filesView && (archiveBusy || notice) && archiveFeedbackMinHeight ? `${archiveFeedbackMinHeight}px` : undefined}>
+              <div id="archive-progress" aria-live="polite">
+                {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
+              </div>
+              {#if filesView && notice}<Alert.Root role="status" inert={retainingRoute && !retryingRoute} class="workspace-notice"><Alert.Description>{notice}</Alert.Description></Alert.Root>{/if}
             </div>
         </div>
         {#if !accountView && !settingsView && !showTrash && !sharedView}
