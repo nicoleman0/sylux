@@ -346,7 +346,7 @@
     <a class={['flex min-w-0 flex-1 items-center gap-3 rounded-sm [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', downloads ? 'min-h-11' : 'min-h-9']}
       href={downloads ? sharing.content(entry.id, selected) : entry.kind === 'folder' ? link(entry.id, undefined, selected) : link(undefined, entry.id, selected)}
       download={downloads ? entry.name : undefined}
-      aria-label={downloads ? `Download ${entry.name}` : undefined}
+      aria-label={downloads ? `Download ${entry.name}${detail ? ` in ${detail}` : ''}` : undefined}
       onclick={(event) => {
         if (downloads) return;
         if (entry.kind === 'folder') follow(event, entry.id, undefined, selected);

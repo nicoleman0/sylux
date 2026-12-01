@@ -13,6 +13,8 @@ const files = [
   { id: 'invalid', name: 'Invalid.txt', body: Buffer.from([0xff]) },
   { id: 'oversize', name: 'Long notes.txt', body: Buffer.alloc(0), size: PREVIEW_LIMIT + 1 },
 ].map(file => ({ ...file, parent_id: folder.id, kind: 'file', size: file.size ?? file.body.length, etag: '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' }));
+const archiveFolder = { ...folder, id: 'archive-folder', parent_id: folder.id, name: 'Archive' };
+const archivedPlan = { ...files[1], id: 'archived-plan', parent_id: archiveFolder.id };
 const scope = '/shared/grants/venue-grant';
 
 for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const) {
@@ -22,7 +24,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     await page.route('**/*', route => {
-      const { pathname } = new URL(route.request().url());
+      const { pathname, searchParams } = new URL(route.request().url());
       const identity = { account_id: 'recipient', handle: 'recipient', role: 'user', csrf_token: 'csrf' };
       if (pathname === '/instance') return route.fulfill({ json: { name: 'Sylux' } });
       if (pathname === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'csrf' } });
@@ -31,8 +33,13 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       if (pathname === '/shared') return route.fulfill({ json: { items: [{ entry: folder, owner: 'venue-owner', grant_id: 'venue-grant', permission: 'read' }] } });
       if (pathname === `${scope}/folders/venue/path`) return route.fulfill({ json: { items: [folder], permission: 'read', permission_version: 1 } });
       if (pathname === `${scope}/folders/venue/children`) return route.fulfill({ json: { items: files, next_cursor: null } });
-      if (pathname === `${scope}/search`) return route.fulfill({ json: { items: [{ entry: files[0], location: [folder] }], next_cursor: null } });
-      const file = files.find(file => pathname === `${scope}/entries/${file.id}` || pathname === `${scope}/entries/${file.id}/content`);
+      if (pathname === `${scope}/search`) {
+        const items = searchParams.get('q') === 'floor plan'
+          ? [{ entry: files[1], location: [folder] }, { entry: archivedPlan, location: [folder, archiveFolder] }]
+          : [{ entry: files[0], location: [folder] }];
+        return route.fulfill({ json: { items, next_cursor: null } });
+      }
+      const file = [...files, archivedPlan].find(file => pathname === `${scope}/entries/${file.id}` || pathname === `${scope}/entries/${file.id}/content`);
       if (!file) return route.continue();
       if (!pathname.endsWith('/content')) return route.fulfill({ json: { entry: file, location: [folder] } });
       expect(route.request().method()).toBe('GET');
@@ -85,7 +92,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     await expect(filename).toBeFocused();
 
     const archiveDownload = page.waitForEvent('download');
-    await page.getByRole('link', { name: 'Download Floor plan.zip' }).press('Enter');
+    await page.getByRole('link', { name: 'Download Floor plan.zip', exact: true }).press('Enter');
     expect((await archiveDownload).suggestedFilename()).toBe('Floor plan.zip');
     await expect(filename).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -105,11 +112,28 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     await pdf.getByRole('button', { name: 'Close preview' }).press('Enter');
 
     await expect(filename).toBeVisible();
-    await page.getByRole('searchbox', { name: 'Search shared files' }).fill('checklist');
+    const searchbox = page.getByRole('searchbox', { name: 'Search shared files' });
     const search = page.getByRole('button', { name: 'Search', exact: true });
+    const results = page.getByRole('list', { name: 'Shared search results' });
+    await searchbox.fill('floor plan');
     await expect(search).toBeEnabled();
     await search.press('Enter');
-    const result = page.getByRole('list', { name: 'Shared search results' }).getByRole('link', { name: /^Venue checklist.txt/ });
+    await expect(results.getByRole('link', { name: 'Download Floor plan.zip in Venue', exact: true })).toBeVisible();
+    const archivedHit = results.getByRole('link', { name: 'Download Floor plan.zip in Venue / Archive', exact: true });
+    await expect(archivedHit).toBeVisible();
+    const searchDownload = page.waitForEvent('download');
+    await archivedHit.press('Enter');
+    const archivedDownload = await searchDownload;
+    expect(archivedDownload.suggestedFilename()).toBe('Floor plan.zip');
+    expect(new URL(archivedDownload.url()).pathname).toBe(`${scope}/entries/archived-plan/content`);
+    expect(await archivedDownload.failure()).toBeNull();
+    await expect(archivedHit).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await searchbox.fill('checklist');
+    await expect(search).toBeEnabled();
+    await search.press('Enter');
+    const result = results.getByRole('link', { name: /^Venue checklist.txt/ });
     await expect(result).toBeVisible();
     revoked = true;
     const nextRead = page.waitForResponse(response => new URL(response.url()).pathname === `${scope}/entries/checklist/content`);
