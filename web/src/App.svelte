@@ -250,6 +250,8 @@
   const initialRoutePending = $derived(restorationPending && !presentedRoute);
   let routeFocus: ReturnType<typeof watchFocus> | null = null;
   let routeController: AbortController | null = null;
+  let skipLink = $state<HTMLAnchorElement | null>(null);
+  let skipFocusRequest: number | null = null;
   let retainingRoute = $state(false);
   // A failed view exposes only its Retry while the same route is being read again.
   let retryingRoute = $state(false);
@@ -519,7 +521,11 @@
           const restoreScroll = !pendingMove && (!active?.closest('.account-content, .files-content, .libraries-content, .trash-content, .settings-content') || watched.mayFocus());
           if (restoreScroll) window.scrollTo(0, scroll);
           const heading = document.getElementById(accountView ? 'account-title' : settingsView ? 'settings-title' : showTrash ? 'trash-heading' : librariesView ? 'libraries-title' : sharedView ? 'shared-title' : 'folder-title');
-          if (!(retry && active === trigger) &&
+          const skipOwnsFocus = skipFocusRequest === request && active === skipLink;
+          cancelSkipFocus();
+          if (skipOwnsFocus) {
+            heading?.focus();
+          } else if (!(retry && active === trigger) &&
               ((pendingMove && active === heading) || watched.mayFocus() || active === document.body || leavingSheet)) {
             const retry = document.getElementById(restorationFailed && !restorationUnavailable ? 'folder-page-retry' : destination === 'trash' && trashError ? 'trash-page-retry' : '');
             const items = pendingMove && active === heading ? listItems() : [];
@@ -542,10 +548,19 @@
 
   // Focus the route heading in place; the default hash jump would re-route to Libraries.
   function skipToContent(event: MouseEvent) {
+    if (restorationPending) {
+      event.preventDefault();
+      if (document.activeElement === skipLink) skipFocusRequest = navigationRequest;
+      return;
+    }
     const heading = document.querySelector<HTMLElement>('div#main-content h1[tabindex="-1"]');
     if (!heading) return;
     event.preventDefault();
     heading.focus();
+  }
+
+  function cancelSkipFocus(): void {
+    skipFocusRequest = null;
   }
 
   async function home(event: MouseEvent): Promise<void> {
@@ -3454,7 +3469,7 @@
 {/snippet}
 
 <div class="app-shell">
-  <a class="skip-link" href="#main-content" onclick={skipToContent}>Skip to content</a>
+  <a class="skip-link" href="#main-content" bind:this={skipLink} onclick={skipToContent} onblur={cancelSkipFocus}>Skip to content</a>
   {#if !user || loggingOut}
   <header class="app-header">
     <a class="brand" href="#libraries" onclick={home}><BrandLogo url={appearance.logoUrl} /><span>{instanceName}</span></a>

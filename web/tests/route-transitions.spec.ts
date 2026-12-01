@@ -786,3 +786,86 @@ test('skip link focuses the route heading without changing route history', async
     expect(await page.evaluate(() => { const r = history.state?.sylux; return r && { destination: r.destination, folder: r.folder, query: r.query }; })).toEqual(item.state);
   }
 });
+
+test('Back and Forward restore destination focus from an unactivated skip link', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/#files/projects');
+  await login(page);
+  const filesHeading = page.getByRole('heading', { name: 'Projects', level: 1, exact: true });
+  const trashHeading = page.getByRole('heading', { name: 'Trash', level: 1, exact: true });
+  const skip = page.getByRole('link', { name: 'Skip to content', exact: true });
+  await expect(filesHeading).toBeVisible();
+  await sidebar(page, 'Trash');
+  await expect(trashHeading).toBeFocused();
+
+  await skip.focus();
+  await page.evaluate(() => history.back());
+  await expect(page).toHaveURL(/#files\/projects$/);
+  await expect(filesHeading).toBeFocused();
+
+  await skip.focus();
+  await page.evaluate(() => history.forward());
+  await expect(page).toHaveURL(/#trash$/);
+  await expect(trashHeading).toBeFocused();
+});
+
+for (const action of ['stay', 'move away', 'leave and return', 'supersede'] as const) {
+  test(`pending skip link owns focus only for its activation and route: ${action}`, async ({ page }) => {
+    await fixture(page);
+    await page.goto('/#files/projects');
+    await login(page);
+    const files = page.locator('.files-content');
+    await expect(files.getByText('project.txt', { exact: true })).toBeVisible();
+
+    const deferredTrash = await hold(page, '**/trash?*');
+    await sidebar(page, 'Trash');
+    const trashRequest = await deferredTrash();
+    const skip = page.getByRole('link', { name: 'Skip to content', exact: true });
+    const home = page.getByRole('link', { name: 'Sylux', exact: true });
+    const routeHistory = () => page.evaluate(() => ({ url: location.href, length: history.length }));
+    await expect(files).toHaveAttribute('inert', '');
+    const before = await routeHistory();
+    for (let i = 0; i < 20 && !await skip.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Shift+Tab');
+    }
+    await expect(skip).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(skip).toBeFocused();
+    expect(await routeHistory()).toEqual(before);
+
+    if (action === 'move away' || action === 'leave and return') {
+      await page.keyboard.press('Tab');
+      await expect(home).toBeFocused();
+    }
+    if (action === 'leave and return') {
+      await page.keyboard.press('Shift+Tab');
+      await expect(skip).toBeFocused();
+    }
+    if (action === 'supersede') {
+      const deferredFiles = await hold(page, '**/folders/projects/children?*');
+      await page.evaluate(() => history.back());
+      const filesRequest = await deferredFiles();
+      await trashRequest.fallback();
+      await expect(files).toHaveAttribute('inert', '');
+      await expect(skip).toBeFocused();
+      await filesRequest.fallback();
+      await expect(files).not.toHaveAttribute('inert');
+      await expect(page).toHaveURL(/#files\/projects$/);
+      await expect(files.getByRole('heading', { name: 'Projects', level: 1, exact: true })).toBeFocused();
+      return;
+    }
+
+    await trashRequest.fallback();
+    const heading = page.getByRole('heading', { name: 'Trash', level: 1, exact: true });
+    await expect(heading).toBeVisible();
+    expect(await routeHistory()).toEqual(before);
+    if (action === 'stay') {
+      await expect(heading).toBeFocused();
+      await expect(heading).toHaveCSS('outline-style', 'solid');
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('button', { name: 'Refresh trash', exact: true })).toBeFocused();
+    } else {
+      await expect(action === 'move away' ? home : skip).toBeFocused();
+    }
+  });
+}
