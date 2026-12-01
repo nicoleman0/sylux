@@ -67,8 +67,8 @@ async function folderDownload(page: Page) {
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  for (const width of [1280, 390]) {
-    test(`folder and selection downloads at ${width} in ${theme}`, async ({ page }) => {
+  for (const width of [1280, 390, 320]) {
+    test(`folder and selection downloads at ${width} in ${theme}`, async ({ page, browserName }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
       const backend = await workspace(page);
@@ -83,10 +83,13 @@ for (const theme of ['light', 'dark'] as const) {
       expect(backend.selections).toEqual([['folder']]);
       await page.screenshot({ path: test.info().outputPath(`archive-pending-${width}-${theme}.png`), fullPage: true });
       backend.finish();
-      await expect(page.locator('.workspace-header').getByRole('status')).toHaveText('Download requested. Check your browser for progress.');
+      const status = page.locator('.workspace-header').getByRole('status');
+      await expect(status).toHaveText('Download requested. Check your browser for progress.');
+      await expect(status).toBeInViewport({ ratio: 1 });
+      expect(await status.evaluate(node => node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true);
       await expect.poll(backend.archiveGets).toBe(1);
       const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
-      if (evidence) await page.screenshot({ path: `${evidence}/archive-success-${width}-${theme}.png`, animations: 'disabled' });
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-archive-success-${width}-${theme}.png`, animations: 'disabled' });
       await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
       await expect(page.getByText('Download requested. Check your browser for progress.', { exact: true })).toHaveCount(0);
       await page.getByRole('checkbox', { name: 'Select Documents', exact: true }).check();
@@ -126,8 +129,8 @@ for (const [status, code, message] of [
   });
 }
 
-test.describe('repeated selection download at maximum scroll', () => {
-  test.use({ viewport: { width: 390, height: 320 }, hasTouch: true, isMobile: true });
+for (const width of [390, 320]) test.describe(`repeated selection download at maximum scroll, ${width}px`, () => {
+  test.use({ viewport: { width, height: 320 }, hasTouch: true });
 
   for (const outcome of ['success', 'failure'] as const) {
     test(`keeps touch targets still through archive ${outcome}`, async ({ page }) => {
@@ -145,17 +148,28 @@ test.describe('repeated selection download at maximum scroll', () => {
       await expect.poll(backend.archiveGets).toBe(1);
 
       // Measure from a short viewport so scrollHeight excludes empty viewport space.
-      const height = await download.evaluate(button =>
-        Math.ceil(document.documentElement.scrollHeight - (button.getBoundingClientRect().bottom + scrollY) + 120));
-      await page.setViewportSize({ width: 390, height });
+      const headerHeight = await page.locator('.workspace-header').evaluate(node => node.getBoundingClientRect().height);
+      const height = await download.evaluate((button, headerHeight) => {
+        const belowButton = document.documentElement.scrollHeight - (button.getBoundingClientRect().bottom + scrollY);
+        return Math.ceil(belowButton + headerHeight + button.getBoundingClientRect().height + 16);
+      }, headerHeight);
+      await page.setViewportSize({ width, height });
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       const scroll = await page.evaluate(() => ({ y: scrollY, max: document.documentElement.scrollHeight - innerHeight }));
       expect(scroll.y).toBeGreaterThan(0);
-      expect(scroll.y).toBe(scroll.max);
+      expect(scroll.y).toBeCloseTo(scroll.max, 0);
       await expect(download).toBeInViewport({ ratio: 1 });
       await expect(third).toBeInViewport({ ratio: 1 });
       const trigger = (await download.boundingBox())!;
       const target = (await third.boundingBox())!;
+      expect(await download.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })).toBe(true);
+      const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
+      const dismissBounds = (await dismiss.boundingBox())!;
+      expect(dismissBounds.width).toBeGreaterThanOrEqual(44);
+      expect(dismissBounds.height).toBeGreaterThanOrEqual(44);
       const tap = ({ x, y, width, height }: typeof target) => page.touchscreen.tap(x + width / 2, y + height / 2);
       const expectedIds = [['folder', 'file'], ['folder', 'file']];
 

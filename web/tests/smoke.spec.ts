@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Request } from '@playwright/test';
 import { MockTransport } from '../src/lib/mock-transport';
 
-async function installBackend(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
-  const root = { id: 'root-1', parent_id: null, name: 'Files', kind: 'folder', generation: 1, etag: 'root-1:1' };
+async function installBackend(page: import('@playwright/test').Page, extraRows = 0, libraryName = 'Files'): Promise<void> {
+  const root = { id: 'root-1', parent_id: null, name: libraryName, kind: 'folder', generation: 1, etag: 'root-1:1' };
   const entries: Array<Record<string, unknown>> = [
     { id: 'file-1', parent_id: 'root-1', name: 'Welcome.txt', kind: 'file', size: 13, generation: 1, etag: '"g1"' },
   ];
@@ -111,13 +111,13 @@ async function signOut(page: import('@playwright/test').Page, behindDialog = fal
   else await action.click();
 }
 
-async function login(page: import('@playwright/test').Page, extraRows = 0): Promise<void> {
-  await installBackend(page, extraRows);
+async function login(page: import('@playwright/test').Page, extraRows = 0, libraryName = 'Files'): Promise<void> {
+  await installBackend(page, extraRows, libraryName);
   await page.goto('/#files/root-1');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password').fill('mock-password');
   await page.getByRole('button', { name: /sign in/i }).last().click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Files' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: libraryName })).toBeVisible();
   await expect(page.locator('.file-row').filter({ hasText: 'Welcome.txt' })).toBeVisible();
 }
 
@@ -161,14 +161,311 @@ test('login, folder create/rename, and upload work with mocked API', async ({ pa
   await expect(page.getByRole('heading', { name: 'Sign in to Sylux' })).toBeVisible();
 });
 
-for (const [width, height] of [[1280, 850], [390, 760]]) {
+async function expectStatusToFit(status: import('@playwright/test').Locator): Promise<void> {
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => status.evaluate(node => {
+    const text = node.querySelector('span')!;
+    const message = text.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    return node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight &&
+      message.width > 0 && message.height > 0 && message.right <= box.right &&
+      message.top >= box.top && message.bottom <= box.bottom;
+  })).toBe(true);
+}
+
+const longLibraries = {
+  // Valid names up to the 255-byte product limit, with and without break opportunities.
+  unbroken: { name: 'StudioNorthProductionEditorialReviewSupplierHandoverFinalDelivery2026Q4ArchiveReference', ordinary: true },
+  spaced: { name: 'Studio North production files for editorial review, supplier handover and final delivery', ordinary: true },
+  longSpaced: { name: 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals', ordinary: false },
+  lowercaseLimit: { name: `Limit${'x'.repeat(250)}`, ordinary: false },
+  wideLimit: { name: 'WWMM'.repeat(63) + 'WMW', ordinary: false },
+};
+const longViewports = [
+  ...[320, 390, 481, 500, 620, 621, 800, 1280].map(width => ({ width, height: 760 })),
+  { width: 320, height: 240 }, { width: 320, height: 320 }, { width: 481, height: 320 },
+];
+
+for (const [label, { name: library, ordinary }] of Object.entries(longLibraries)) {
+  for (const { width, height } of longViewports) {
+    for (const touch of width <= 620 ? [true, false] : [false]) {
+      test.describe(`long upload result keeps rows still and controls reachable: ${label} library at ${width}x${height} ${touch ? 'touch' : 'mouse'}`, () => {
+        test.use({ viewport: { width, height }, hasTouch: touch });
+        test('upload result', async ({ page, browserName }) => {
+          test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+          await login(page, 24, library);
+          const live = page.locator('#file-action-status');
+          const rowCheck = '.file-row .entry-selection';
+          const logouts: string[] = [];
+          page.on('request', request => { if (new URL(request.url()).pathname === '/auth/logout') logouts.push(request.url()); });
+          const probe = () => page.evaluate((selector) => ({
+            header: document.querySelector('.workspace-header')!.getBoundingClientRect().height,
+            check: document.querySelector(selector)!.getBoundingClientRect().top + scrollY,
+            overflow: document.documentElement.scrollWidth - innerWidth,
+          }), rowCheck);
+          // Every visible control must be the element a real pointer would reach at its center.
+          const unreachable = () => page.evaluate(() => {
+            const headerBottom = document.querySelector('.workspace-header')!.getBoundingClientRect().bottom;
+            const blocked: string[] = [];
+            for (const control of document.querySelectorAll<HTMLElement>('button, a[href], input, select, summary')) {
+              const rect = control.getBoundingClientRect();
+              if (!rect.width || !rect.height || getComputedStyle(control).visibility === 'hidden') continue;
+              const inHeader = !!control.closest('.workspace-header');
+              if (!inHeader && rect.top < headerBottom) continue;
+              if (rect.bottom > innerHeight || rect.top < 0 || rect.right > innerWidth || rect.left < 0) continue;
+              const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              if (!hit || !(control.contains(hit) || hit.closest('label')?.contains(control))) blocked.push(control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 30) ?? control.tagName);
+            }
+            return blocked;
+          });
+          const idle = await probe();
+          expect(await unreachable()).toEqual([]);
+          await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+          await expect(live).toHaveText(`Uploaded to ${library}`);
+          const message = live.locator('span.status-message');
+          const clamped = () => message.evaluate(node => node.scrollHeight > node.clientHeight + 1);
+          const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+          await expect.poll(async () => (await disclosure.count()) === 1).toBe(await clamped());
+          const isClamped = await clamped();
+          if (ordinary) expect(isClamped, 'an ordinary long name must show in full').toBe(false);
+          // No scroll container may hold the text.
+          expect(await live.evaluate(node => ({ tab: node.getAttribute('tabindex'), scrolls: node.scrollHeight > node.clientHeight + 1, overflowY: getComputedStyle(node).overflowY }))).toEqual({ tab: null, scrolls: false, overflowY: 'visible' });
+          const shown = await message.evaluate(node => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, viewport: innerWidth }; });
+          expect(shown.left).toBeGreaterThanOrEqual(0);
+          expect(shown.right).toBeLessThanOrEqual(shown.viewport);
+          const landed = await probe();
+          expect(landed).toEqual({ ...idle, overflow: landed.overflow });
+          expect(landed.overflow).toBeLessThanOrEqual(0);
+          expect(await unreachable(), 'header and visible controls at rest').toEqual([]);
+
+          if (isClamped) {
+            await disclosure.click();
+            const dialog = page.getByRole('dialog', { name: 'Full message' });
+            await expect(dialog).toHaveText(new RegExp(`Full message\\s*Uploaded to ${library}`));
+            const box = (await dialog.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(0);
+            expect(box.x + box.width).toBeLessThanOrEqual(width);
+            expect(box.y).toBeGreaterThanOrEqual(0);
+            expect(box.y + box.height).toBeLessThanOrEqual(height);
+            // The dialog scrolls as a whole when the window is short; the text itself stays reachable.
+            await page.keyboard.press('Escape');
+            await expect(dialog).toBeHidden();
+            await expect(disclosure).toBeFocused();
+          }
+
+          await page.evaluate(() => scrollTo(0, 300));
+          expect(await unreachable(), 'controls after scrolling').toEqual([]);
+          await page.evaluate(() => scrollTo(0, 0));
+
+          const dismiss = page.getByRole('button', { name: /^Dismiss (notification|results)$/ });
+          const box = (await dismiss.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(touch ? 44 : 28);
+          if (touch) expect(box.width).toBeGreaterThanOrEqual(44);
+          // A real pointer dismisses the result and never lands on Log out.
+          if (touch) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await expect(live).toHaveText('');
+          expect(logouts).toEqual([]);
+          await expect(page.getByRole('button', { name: 'Log out', exact: true })).toBeVisible();
+          expect(await probe()).toEqual({ ...idle, overflow: (await probe()).overflow });
+        });
+      });
+    }
+  }
+}
+
+for (const [width, height] of [[320, 240], [500, 240], [620, 240], [621, 240], [320, 568]]) {
+  test(`keyboard focus is never left under the sticky header at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await login(page, 24);
+    const rows = page.locator('.file-row');
+    const options = rows.nth(0).locator('.options-cell button');
+    const nextCheck = rows.nth(1).locator('input[type="checkbox"]');
+    const headerBottom = () => page.locator('.workspace-header').evaluate(node => node.getBoundingClientRect().bottom);
+    await options.evaluate(button => scrollBy(0, button.getBoundingClientRect().top - 70));
+    // A control that is already visible must not make the page jump.
+    const before = await page.evaluate(() => scrollY);
+    await nextCheck.focus();
+    await page.keyboard.press('Shift');
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await page.keyboard.press('Shift+Tab');
+    await expect(options).toBeFocused();
+    const box = (await options.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(await headerBottom() - 0.5);
+    expect(await options.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+  });
+}
+
+test.describe('full message dialog keeps Close reachable', () => {
+  const wide = 'WWMM'.repeat(63) + 'WMW';
+  for (const [label, css] of [['normal text', ''], ['200% text', 'html { font-size: 200%; }']]) {
+    test(`reading to the end at 320x240 with ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 240 });
+      await login(page, 0, wide);
+      if (css) await page.addStyleTag({ content: css });
+      await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      await disclosure.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Full message' });
+      const text = dialog.locator('#full-message-text');
+      await expect(text).toBeFocused();
+      await page.keyboard.press('End');
+      await expect.poll(() => text.evaluate(node => node.scrollTop + node.clientHeight >= node.scrollHeight - 1)).toBe(true);
+      const close = dialog.getByRole('button', { name: 'Close' });
+      const closeBox = (await close.boundingBox())!;
+      expect(closeBox.y).toBeGreaterThanOrEqual(0);
+      expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(240);
+      expect(await close.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })).toBe(true);
+      await page.keyboard.press('Tab');
+      await expect(close).toBeFocused();
+      expect(await close.evaluate(button => button.matches(':focus-visible'))).toBe(true);
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(disclosure).toBeFocused();
+      // The pointer path: Close stays tappable after reading to the end.
+      await disclosure.click();
+      await text.focus();
+      await page.keyboard.press('End');
+      await close.click();
+      await expect(dialog).toBeHidden();
+    });
+  }
+});
+
+test.describe('long result follows the width it has', () => {
+  const library = 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals';
+  test('widening an existing result removes the truncation and keeps focus on the notice', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 760 });
+    await login(page, 0, library);
+    await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+    const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+    await expect(disclosure).toBeVisible();
+    const message = page.locator('#file-action-status span.status-message');
+    const fits = () => message.evaluate(node => node.scrollHeight <= node.clientHeight + 1);
+    expect(await fits()).toBe(false);
+    for (const width of [352, 364, 376, 420]) {
+      await page.setViewportSize({ width, height: 760 });
+      await expect.poll(fits, { message: `inline at ${width}px` }).toBe(true);
+      await expect(disclosure).toHaveCount(0);
+    }
+    await page.setViewportSize({ width: 320, height: 760 });
+    await expect(disclosure).toBeVisible();
+    await disclosure.focus();
+    await page.setViewportSize({ width: 1024, height: 760 });
+    await expect(disclosure).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Dismiss results', exact: true })).toBeFocused();
+  });
+});
+
+for (const [width, height] of [[320, 440], [1280, 440]]) {
+  test(`focus reveal leaves Skip and sidebar navigation alone at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await login(page, 24);
+    await page.evaluate(() => scrollTo(0, 360));
+    const start = await page.evaluate(() => scrollY);
+    expect(start).toBe(360);
+    const skip = page.locator('a.skip-link');
+    const entry = width === 320 ? page.locator('[data-slot="sidebar-trigger"]') : page.locator('a.brand, [data-sidebar="header"] a').first();
+    await entry.focus();
+    await page.keyboard.press('Shift+Tab');
+    if (width === 320) await expect(skip).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+    await skip.focus();
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+    await page.keyboard.press('Shift+Tab');
+    await expect(skip).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(start);
+  });
+}
+
+test.describe('disclosure decision is steady around its threshold', () => {
+  const library = 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals';
+  const upload = (page: import('@playwright/test').Page) =>
+    page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+  const watch = (page: import('@playwright/test').Page) => page.evaluate(() => {
+    const counts = { changes: 0 };
+    new MutationObserver(records => {
+      for (const record of records) for (const node of [...record.addedNodes, ...record.removedNodes]) {
+        if (node instanceof HTMLElement && (node.matches('[data-notice-detail]') || node.querySelector('[data-notice-detail]'))) counts.changes++;
+      }
+    }).observe(document.querySelector('.workspace-status')!, { childList: true, subtree: true });
+    (window as unknown as { disclosureChanges: typeof counts }).disclosureChanges = counts;
+  });
+  const changes = (page: import('@playwright/test').Page) => page.evaluate(() => (window as unknown as { disclosureChanges: { changes: number } }).disclosureChanges.changes);
+  const clamped = (page: import('@playwright/test').Page) => page.locator('#file-action-status span.status-message').evaluate(node => node.scrollHeight > node.clientHeight + 1);
+
+  for (const touch of [false, true]) for (const width of [334, 335, 336, 337]) {
+    test.describe(`${touch ? 'touch' : 'mouse'}`, () => {
+    test.use({ hasTouch: touch });
+    test(`a fresh upload at ${width}px mounts the disclosure once or not at all`, async ({ page, browserName }) => {
+      test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+      await page.setViewportSize({ width, height: 760 });
+      await login(page, 0, library);
+      await upload(page);
+      await expect(page.locator('#file-action-status')).toHaveText(`Uploaded to ${library}`);
+      // The measuring twin must not add a second text match or accessible result.
+      await expect(page.getByText(`Uploaded to ${library}`, { exact: true })).toHaveCount(1);
+      expect(await page.locator('.status-probe').evaluate(node => node.textContent!.trim())).toBe('');
+      await expect(page.getByRole('status').filter({ hasText: 'Uploaded to' })).toHaveCount(1);
+      await page.waitForTimeout(250);
+      await watch(page);
+      await page.waitForTimeout(1500);
+      expect(await changes(page), 'the disclosure must not mount and unmount while idle').toBe(0);
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      if (await disclosure.count()) {
+        // Not a false disclosure: the text is still clipped with the button out of the way.
+        await page.evaluate(() => { document.querySelector<HTMLElement>('[data-notice-detail]')!.style.display = 'none'; });
+        expect(await clamped(page), 'a shown disclosure must hide real truncation').toBe(true);
+        await page.evaluate(() => { document.querySelector<HTMLElement>('[data-notice-detail]')!.style.display = ''; });
+      } else {
+        expect(await clamped(page), 'no disclosure means the text fits').toBe(false);
+      }
+    });
+    test(`resizing to ${width}px keeps focus and mounts steady`, async ({ page, browserName }) => {
+      test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+      await page.setViewportSize({ width: 320, height: 760 });
+      await login(page, 0, library);
+      await upload(page);
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      await expect(disclosure).toBeVisible();
+      await disclosure.focus();
+      await page.setViewportSize({ width, height: 760 });
+      await page.waitForTimeout(250);
+      await watch(page);
+      await page.waitForTimeout(1500);
+      expect(await changes(page)).toBe(0);
+      if (await disclosure.count()) {
+        await expect(disclosure).toBeFocused();
+        expect(await clamped(page)).toBe(true);
+      } else {
+        await expect(page.getByRole('button', { name: 'Dismiss results', exact: true })).toBeFocused();
+        expect(await clamped(page)).toBe(false);
+      }
+    });
+    });
+  }
+});
+
+for (const [width, height] of [[1280, 850], [390, 760], [320, 760]]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page }) => {
+    test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page, browserName }) => {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme });
-      await login(page, 24);
+      const library = width === 320 ? 'Studio files for production planning and supplier handover' : 'Files';
+      const uploaded = `Uploaded to ${library}`;
+      await login(page, 24, library);
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark).*/);
       const live = page.locator('#file-action-status');
+      const workspaceTop = () => page.locator('#main-content').evaluate(node => node.getBoundingClientRect().top + scrollY);
+      const initialWorkspaceTop = await workspaceTop();
       const announcements = await live.evaluateHandle(node => {
         const messages: string[] = [];
         new MutationObserver(() => {
@@ -179,7 +476,11 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       });
 
       await page.locator('#upload-file').setInputFiles({ name: 'Project notes.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
-      await expect(live).toHaveText('Uploaded to Files');
+      await expect(live).toHaveText(uploaded);
+      await expectStatusToFit(live);
+      expect(await workspaceTop()).toBe(initialWorkspaceTop);
+      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-upload-${width}-${theme}.png`, animations: 'disabled' });
       const options = page.getByRole('button', { name: 'Options for Project notes.txt', exact: true });
       await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
       await expect(live).toBeInViewport();
@@ -195,7 +496,7 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
           Array.from(header.querySelectorAll('button')).every(hitButton);
       });
       await expect.poll(headerIsReachable).toBe(true);
-      await page.setViewportSize({ width: width === 390 ? 1280 : 390, height });
+      await page.setViewportSize({ width: width === 1280 ? 390 : 1280, height });
       await options.evaluate(button => button.scrollIntoView({ block: 'center' }));
       await expect.poll(headerIsReachable).toBe(true);
       await page.setViewportSize({ width, height });
@@ -211,19 +512,18 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(page.getByRole('button', { name: 'Preview Project notes revised.txt', exact: true })).toBeInViewport();
       await expect(live).toHaveText('Name updated.');
       await expect(live).toBeInViewport();
-      await expect(page.getByRole('status').filter({ hasText: /Uploaded to Files|Name updated\./ })).toHaveCount(1);
-      await expect(page.getByText('Uploaded to Files', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('status').filter({ hasText: /Uploaded to|Name updated\./ })).toHaveCount(1);
+      await expect(page.getByText(uploaded, { exact: true })).toHaveCount(0);
       await expect.poll(headerIsReachable).toBe(true);
-      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.']);
-      const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+      expect(await announcements.jsonValue()).toEqual([uploaded, 'Name updated.']);
       const renamedOptions = page.getByRole('button', { name: 'Options for Project notes revised.txt', exact: true });
       await expect(renamedOptions).toBeFocused();
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       await expect.poll(headerIsReachable).toBe(true);
-      if (evidence) await page.screenshot({ path: `${evidence}/scrolled-${width}-${theme}.png`, animations: 'disabled' });
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-scrolled-${width}-${theme}.png`, animations: 'disabled' });
       const beforeDismiss = await page.evaluate(() => ({ y: scrollY, max: document.documentElement.scrollHeight - innerHeight }));
       expect(beforeDismiss.y).toBeGreaterThan(0);
-      expect(beforeDismiss.y).toBe(beforeDismiss.max);
+      expect(beforeDismiss.y).toBeCloseTo(beforeDismiss.max, 0);
       const row = await renamedOptions.boundingBox();
       const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
       if (theme === 'dark') {
@@ -234,7 +534,7 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(renamedOptions).toBeFocused();
       expect(await page.evaluate(() => scrollY)).toBe(beforeDismiss.y);
       expect(await renamedOptions.boundingBox()).toEqual(row);
-      if (evidence) await page.screenshot({ path: `${evidence}/dismissed-${width}-${theme}.png`, animations: 'disabled' });
+      if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-dismissed-${width}-${theme}.png`, animations: 'disabled' });
 
       await renamedOptions.press('Enter');
       await page.getByRole('menuitem', { name: 'Rename', exact: true }).press('Enter');
@@ -243,14 +543,14 @@ for (const [width, height] of [[1280, 850], [390, 760]]) {
       await expect(live).toHaveText('Name updated.');
       if (evidence) {
         await page.evaluate(() => scrollTo(0, 0));
-        await page.screenshot({ path: `${evidence}/settled-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
+        await page.screenshot({ path: `${evidence}/${browserName}-settled-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
       }
 
       await page.getByRole('button', { name: 'Refresh folder', exact: true }).press('Enter');
       await expect(live).toHaveText('');
       await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toBeEnabled();
       await expect(live).toHaveText('');
-      expect(await announcements.jsonValue()).toEqual(['Uploaded to Files', 'Name updated.', 'Name updated.']);
+      expect(await announcements.jsonValue()).toEqual([uploaded, 'Name updated.', 'Name updated.']);
     });
   }
 }
@@ -276,8 +576,8 @@ test('dismissing routine status finds visible focus when the previous target is 
   await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeInViewport();
 });
 
-for (const width of [1280, 390]) {
-  test(`first download and rename keep row hit targets fixed at ${width}px`, async ({ page }) => {
+for (const width of [1280, 390, 320]) {
+  test(`first download and rename keep row hit targets fixed at ${width}px`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height: 760 });
     await login(page, 32);
     await page.route('**/entries/fixture-28/content', route => route.fulfill({
@@ -303,10 +603,11 @@ for (const width of [1280, 390]) {
     const download = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: 'Download', exact: true }).click();
     expect((await download).suggestedFilename()).toBe('Archive 28.txt');
-    await expect(status).toContainText('Download requested.');
+    await expect(status).toHaveText('Download requested. Check your browser for progress.');
+    await expectStatusToFit(status);
     await expect.poll(geometry).toEqual(beforeDownload);
     const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
-    if (evidence) await page.screenshot({ path: `${evidence}/file-download-${width}.png`, animations: 'disabled' });
+    if (evidence) await page.screenshot({ path: `${evidence}/${browserName}-file-download-${width}.png`, animations: 'disabled' });
 
     const dismiss = page.getByRole('button', { name: 'Dismiss notification', exact: true });
     await dismiss.click();

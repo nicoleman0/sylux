@@ -39,12 +39,13 @@
   import RefreshButton from './lib/RefreshButton.svelte';
   import OidcApprovals from './lib/OidcApprovals.svelte';
   import * as Alert from '$lib/components/ui/alert/index.js';
-  import { Button } from '$lib/components/ui/button/index.js';
+  import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
+  import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
   import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
   import { modifiedTime } from './lib/modified-time';
@@ -881,8 +882,45 @@
   let actionNoticeSequence = 0;
   let previousDismissFocus: HTMLElement | null = null;
   let workspaceHeader = $state<HTMLElement>();
-  let actionStatusHeight = $state(0);
-  let actionMessageHeight = $state(0);
+  let probeMessage = $state<HTMLElement | null>(null);
+  let statusClamped = $state(false);
+  let noticeDetailOpen = $state(false);
+  let noticeDetailTrigger: HTMLElement | null = null;
+  // The status shows at most the reserved lines; a longer result opens in full on request.
+  // The decision is read from a permanent hidden row that lays the text out beside Dismiss only,
+  // so it cannot depend on whether the disclosure button is currently shown.
+  $effect(() => {
+    const message = probeMessage;
+    if (!message) { statusClamped = false; return; }
+    void actionNotice?.message;
+    const measure = () => {
+      const next = message.scrollHeight > message.clientHeight + 1;
+      if (!next && statusClamped && document.activeElement?.matches('[data-notice-detail]')) {
+        document.querySelector<HTMLElement>('[data-notice-dismiss]')?.focus({ preventScroll: true });
+      }
+      statusClamped = next;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(message);
+    return () => observer.disconnect();
+  });
+  // Keyboard focus on file workspace content that the sticky header covers scrolls into view.
+  // Skip, the sidebar, dialogs and the header itself are never moved, and pointer focus is left alone.
+  $effect(() => {
+    const reveal = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !workspaceHeader || !target.matches(':focus-visible')) return;
+      if (!target.closest('#main-content') || target.closest('[role="dialog"]')) return;
+      const covered = workspaceHeader.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      const beside = box.right <= covered.left || box.left >= covered.right;
+      if (!beside && box.top < covered.bottom && box.bottom > 0 && box.bottom > box.top) window.scrollBy(0, box.top - covered.bottom - 8);
+    };
+    document.addEventListener('focusin', reveal);
+    return () => document.removeEventListener('focusin', reveal);
+  });
+  $effect(() => { if (!actionNotice) noticeDetailOpen = false; });
   const downloadRequested = 'Download requested. Check your browser for progress.';
 
   function showActionNotice(message: string, region?: ActionNoticeRegion): void {
@@ -3542,26 +3580,33 @@
         <header class="app-header workspace-header" bind:this={workspaceHeader}>
           <div class="workspace-location">
             <Sidebar.Trigger class="shrink-0" /><span class="header-divider shrink-0"></span>
-            {#if !actionNotice}
-              <span data-slot="workspace-location-label" class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
-            {/if}
-            <div class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
-              role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Long status text needs keyboard scrolling.) -->
-              <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
-                class:sr-only={!actionNotice} bind:clientHeight={actionStatusHeight}
-                tabindex={actionNotice && actionMessageHeight > actionStatusHeight ? 0 : undefined}>
-                {#if actionNotice}
-                  <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span bind:offsetHeight={actionMessageHeight}>{actionNotice.message}</span>{/key}
-                {/if}
-              </p>
+            <span data-slot="workspace-location-label" class="truncate" title={activeLibrary?.name}>{settingsView ? 'Settings' : accountView ? 'Account' : showTrash ? 'Trash' : librariesView ? 'Libraries' : sharedView ? sharingTitle(sharedView) : (activeLibrary?.name ?? 'Files')}</span>
+          </div>
+          <div class="workspace-status" class:action-feedback={!!actionNotice} class:routine-feedback={!!actionNotice}
+            role={actionNotice?.region ? 'region' : undefined} aria-label={actionNotice?.region}>
+            <p id="file-action-status" role={actionNotice ? 'status' : undefined} aria-live="polite" aria-atomic="true"
+              class:sr-only={!actionNotice}>
               {#if actionNotice}
-                {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
-                <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
-                  onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
-                  onclick={dismissActionNotice}><XIcon /></Button>
+                <CheckIcon aria-hidden="true" />{#key actionNotice.sequence}<span class="status-message">{actionNotice.message}</span>{/key}
               {/if}
-            </div>
+            </p>
+            {#if actionNotice}
+              <!-- Hidden twin of the row without the disclosure button; it only measures the text (shown via CSS content). -->
+              <div class="action-feedback routine-feedback status-probe" aria-hidden="true" inert>
+                <p><CheckIcon /><span class="status-message" data-text={actionNotice.message} bind:this={probeMessage}></span></p>
+                <span data-slot="button" class={buttonVariants({ variant: 'ghost', size: 'icon' })}><XIcon /></span>
+              </div>
+            {/if}
+            {#if actionNotice && statusClamped}
+              <Button variant="ghost" size="icon" aria-label="Show full message" title="Show full message" data-notice-detail
+                onclick={(event) => { noticeDetailTrigger = event.currentTarget; noticeDetailOpen = true; }}><Maximize2Icon /></Button>
+            {/if}
+            {#if actionNotice}
+              {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
+              <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel} data-notice-dismiss
+                onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
+                onclick={dismissActionNotice}><XIcon /></Button>
+            {/if}
           </div>
           <div class="header-actions">
             <HeaderIconButton label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} pressed={darkMode} onclick={toggleTheme}>{#if darkMode}<SunIcon />{:else}<MoonIcon />{/if}</HeaderIconButton>
@@ -3975,6 +4020,14 @@
         {/if}
       </Sidebar.Inset>
     </Sidebar.Provider>
+    <Dialog.Root open={noticeDetailOpen && !!actionNotice} onOpenChange={(open) => noticeDetailOpen = open}>
+      <Dialog.Content class="full-message-dialog" onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById('full-message-text')?.focus({ preventScroll: true }); }}
+        onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(noticeDetailTrigger?.isConnected ? noticeDetailTrigger : document.querySelector<HTMLElement>('[data-notice-dismiss]')); noticeDetailTrigger = null; }}>
+        <Dialog.Header><Dialog.Title>Full message</Dialog.Title></Dialog.Header>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (The message scrolls on its own so Close stays in view.) -->
+        <Dialog.Description id="full-message-text" class="full-message" tabindex={0}>{actionNotice?.message}</Dialog.Description>
+      </Dialog.Content>
+    </Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={(open) => { if (!folderBusy) createOpen = open; }}>
       <Dialog.Content showCloseButton={!folderBusy} onOpenAutoFocus={(event) => { event.preventDefault(); folderInput?.focus(); }} onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(createTrigger); createTrigger = null; }}>
         <Dialog.Header><Dialog.Title>Create folder</Dialog.Title><Dialog.Description>Add a folder to {currentFolder.name}.</Dialog.Description></Dialog.Header>
@@ -4217,11 +4270,49 @@
   .action-feedback-heading h2 { margin: 0; }
   .workspace-feedback { margin-block: 12px; }
   .workspace-location { flex: 1; }
+  .workspace-header:has(.routine-feedback) .workspace-location { flex: none; }
+  .workspace-status:not(.routine-feedback) { position: absolute; }
+  .workspace-status { position: relative; }
+  /* Generated text, so the twin adds no DOM text node for queries or assistive tech to find. */
+  .status-probe .status-message::before { content: attr(data-text); }
+  .status-probe { position: absolute; inset-inline: 0; top: 0; visibility: hidden; pointer-events: none; }
+  @media (width > 620px) {
+    .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }
+    /* Match the old in-location gap so the text keeps the width it had. */
+    .workspace-status.routine-feedback { margin-inline-start: -8px; }
+  }
   .header-actions { flex-shrink: 0; }
   .routine-feedback { flex: 1; gap: 4px; }
-  .routine-feedback p { gap: 6px; align-items: flex-start; max-block-size: 3lh; overflow-y: auto; line-height: 1.25; }
+  /* Fixed room for three lines (four on narrow screens); anything longer is clamped and offered in full on request. */
+  .routine-feedback p { gap: 6px; align-items: flex-start; flex: 1; min-width: 0; line-height: 1.25; }
   .routine-feedback p :global(svg) { margin-block-start: 2px; }
-  .routine-feedback :global(button) { flex-shrink: 0; }
+  .status-message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--status-lines, 3); line-clamp: var(--status-lines, 3); overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+  :global(.full-message-dialog) { display: grid; grid-template-rows: auto minmax(0, 1fr); max-height: calc(100dvh - 2rem); overflow: hidden; }
+  :global(.full-message) { overflow-wrap: anywhere; overflow-y: auto; min-height: 0; }
+  :global(.full-message:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .routine-feedback :global([data-slot="button"]) { flex-shrink: 0; }
+  @media (pointer: coarse) {
+    .routine-feedback :global([data-slot="button"]) { min-inline-size: var(--control-height-touch); }
+  }
+  @media (width <= 620px) {
+    .workspace-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      /* Reserve room for routine notices so selection and archive do not move the rows. */
+      --status-lines: 4;
+      grid-template-rows: 56px max(4lh, var(--control-height-touch));
+      height: auto;
+      gap: 0 12px;
+      line-height: 1.25;
+    }
+    .workspace-header .workspace-status {
+      position: relative;
+      grid-area: 2 / 1 / 3 / -1;
+      margin: 0;
+    }
+    .workspace-header .workspace-location { min-width: 0; }
+    .header-actions { grid-area: 1 / 2; }
+  }
   .file-drop-region { border-radius: var(--radius-lg); }
   .file-drop-region[data-drop-active="true"] { outline: 2px solid var(--primary); outline-offset: -2px; }
   :global(.drop-active) { border-radius: var(--radius-lg); background: var(--accent); outline: 2px solid var(--primary); outline-offset: -2px; }
