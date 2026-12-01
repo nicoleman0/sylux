@@ -273,13 +273,13 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 .entry-selection input:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .file-row.selected-row { background: var(--accent); }
 .compact-folder-sort { display: none; }
+.compact-sort-layout > .sort-header { display: none; }
+.compact-sort-layout > .compact-folder-sort { display: block; }
+.compact-folder-sort [data-slot="button"] { min-height: var(--control-height-touch); }
 @media (max-width: 620px) {
   .file-row.selectable-row, .list-head.selectable-head { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; }
   .file-row.modified-row, .list-head.modified-head { grid-template-columns: 44px minmax(0, 1fr) 44px; }
-  .folder-sort-head > .sort-header { display: none; }
-  .folder-options-heading { @apply sr-only; }
-  .compact-folder-sort { display: block; }
-  .compact-folder-sort [data-slot="button"] { min-height: var(--control-height-touch); }
+  .folder-sort-head > .sort-header, .folder-options-heading { @apply sr-only; }
   .modified-row > .file-modified { @apply sr-only; }
   .modified-head > .file-modified { @apply sr-only; }
   .modified-head > .file-modified .sort-heading { display: none; }

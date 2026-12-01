@@ -465,6 +465,93 @@ test('compact sort keeps the active order and focus through a failed request and
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('Files sort focus follows phone rotation in both directions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installSortingBackend(page);
+  const compact = compactFolderSort(page);
+  await chooseCompactFolderSort(page, 'Size, smallest first');
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(folderSortHeader(page, 'Size').getByRole('button')).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(compact).toBeFocused();
+  await expect(compact).toHaveAccessibleName('Sort: Size, smallest first');
+});
+
+test('rotating with the Files sort menu open closes it and focuses the matching column', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installSortingBackend(page);
+  const compact = compactFolderSort(page);
+  await compact.press('Enter');
+  const option = page.getByRole('menuitemradio', { name: 'Modified, newest first' });
+  await option.focus();
+  await expect(option).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(folderSortHeader(page, 'Modified').getByRole('button')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(folderSortHeader(page, 'Modified').getByRole('button')).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(compact).toBeFocused();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(compact).toHaveAccessibleName('Sort: Name, A to Z');
+});
+
+test('Files sort focus follows a pending sort through rotation and settlement', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests = await installSortingBackend(page);
+  const pending = hold();
+  await page.route('**/folders/root/children?**', async route => {
+    await pending.gate;
+    await route.fallback();
+  }, { times: 1 });
+  const compact = compactFolderSort(page);
+  await compact.press('Enter');
+  await page.getByRole('menuitemradio', { name: 'Size, smallest first' }).press('Enter');
+  await expect(compact).toBeFocused();
+  await expect(compact).toHaveAttribute('aria-busy', 'true');
+  await page.setViewportSize({ width: 844, height: 390 });
+  const size = folderSortHeader(page, 'Size');
+  await expect(size.getByRole('button')).toBeFocused();
+  await expect(size.getByRole('button')).toHaveAttribute('aria-busy', 'true');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(compact).toBeFocused();
+  await expect(compact).toHaveAttribute('aria-busy', 'true');
+  pending.release();
+  await expect(compact).toHaveAccessibleName('Sort: Size, smallest first');
+  await expect(compact).toBeFocused();
+  expect(requests.filter(url => url.searchParams.get('sort') === 'size_asc')).toHaveLength(1);
+});
+
+test('resizing Files leaves other focused controls and newer destinations alone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installSortingBackend(page);
+  const compact = compactFolderSort(page);
+  const search = page.getByRole('searchbox', { name: 'Search files and folders' });
+  await compact.focus();
+  await search.focus();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(folderSortHeader(page, 'Name')).toBeVisible();
+  await expect(search).toBeFocused();
+  const pending = hold();
+  const entered = Promise.withResolvers<void>();
+  await page.route('**/folders/child/children?**', async route => {
+    entered.resolve();
+    await pending.gate;
+    await route.fallback();
+  }, { times: 1 });
+  const size = folderSortHeader(page, 'Size').getByRole('button');
+  await size.focus();
+  // Programmatic navigation leaves the previous sort as the active element.
+  await page.getByRole('button', { name: 'Open Projects' }).evaluate(button => (button as HTMLButtonElement).click());
+  await entered.promise;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.folder-sort-head')).toHaveClass(/compact-sort-layout/);
+  expect(await page.evaluate(() => document.activeElement?.matches('.compact-folder-sort button'))).toBe(false);
+  pending.release();
+  await expect(compact).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeFocused();
+});
+
 test('desktop size heading aligns right while narrow sorting remains visible', async ({ page }) => {
   await installSortingBackend(page);
   const size = folderSortHeader(page, 'Size');

@@ -764,12 +764,48 @@
     size_asc: 'Size, smallest first',
     size_desc: 'Size, largest first',
   } satisfies Record<FolderSort, string>;
+  let compactFolderSortLayout = $state(false);
+  let compactFolderSortOpen = $state(false);
   let compactFolderSortButton = $state<HTMLButtonElement | null>(null);
+  let compactFolderSortMenu = $state<HTMLDivElement | null>(null);
   let folderSort = $state<FolderSort>('name_asc');
   let folderSortAttempt = $state<{ request: number; sort: FolderSort; failed: boolean } | null>(null);
   const currentSortAttempt = $derived(folderSortAttempt?.request === listingRequest ? folderSortAttempt : null);
   const pendingFolderSort = $derived(currentSortAttempt?.failed ? undefined : currentSortAttempt?.sort);
   const folderSortBlocked = $derived(loading || bulkBusy || bulkNeedsRefresh || restorationFailed);
+  onMount(() => {
+    const layout = window.matchMedia('(max-width: 620px)');
+    compactFolderSortLayout = layout.matches;
+    const change = (event: MediaQueryListEvent) => void updateFolderSortLayout(event.matches);
+    layout.addEventListener('change', change);
+    return () => layout.removeEventListener('change', change);
+  });
+
+  function focusFolderSort(compact: boolean, sort: FolderSort): void {
+    const [column] = sort.split('_');
+    const button = compact ? compactFolderSortButton :
+      document.querySelector<HTMLElement>(`.folder-sort-head [aria-label="${column[0].toUpperCase() + column.slice(1)}"] button`);
+    button?.focus({ preventScroll: true });
+  }
+
+  async function updateFolderSortLayout(compact: boolean): Promise<void> {
+    const active = document.activeElement;
+    const inMenu = !!active && !!compactFolderSortMenu?.contains(active);
+    const sortHadFocus = compact ? active?.matches('.folder-sort-head .sort-heading') :
+      (!!active && active === compactFolderSortButton) || inMenu;
+    const option = inMenu ? active?.closest<HTMLElement>('[data-folder-sort-option]')?.dataset.folderSortOption as FolderSort | undefined : undefined;
+    const sort = option ?? pendingFolderSort ?? folderSort;
+    const navigation = navigationRequest;
+    // Keep the outgoing control focusable until the new layout is ready.
+    compactFolderSortLayout = compact;
+    if (!compact) compactFolderSortOpen = false;
+    if (!sortHadFocus) return;
+
+    await tick();
+    if (compactFolderSortLayout !== compact || navigation !== navigationRequest || restorationPending || !filesView || searchQuery) return;
+    if (document.activeElement === active || document.activeElement === document.body) focusFolderSort(compact, sort);
+  }
+
   let searchSort = $state<ResultSort>('name_asc');
   let trashSort = $state<ResultSort>('name_asc');
   let accountSort = $state<AccountSort>('name_asc');
@@ -1274,10 +1310,7 @@
       if (focusedRow) {
         await tick();
         if (isCurrent() && !focusedRow.isConnected && document.activeElement === document.body) {
-          const [column] = sort.split('_');
-          const desktopButton = document.querySelector<HTMLElement>(`.folder-sort-head [aria-label="${column[0].toUpperCase() + column.slice(1)}"] button`);
-          const sortButton = compactFolderSortButton?.getClientRects().length ? compactFolderSortButton : desktopButton;
-          sortButton?.focus({ preventScroll: true });
+          focusFolderSort(compactFolderSortLayout, sort);
         }
       }
     } catch {
@@ -3779,14 +3812,14 @@
             <section class="file-drop-region" role="table" aria-label="Files in current folder" ondragover={(event) => dragOver(event, currentFolder)} ondragleave={(event) => dragLeave(event, currentFolder)} ondrop={(event) => dropEntry(event, currentFolder)} data-drop-target="current-folder" data-drop-active={dropTarget === currentFolder.id}>
             {#if !listingError && entriesFolderId && entriesFolderId === currentFolder.id && (entries.length || !loading)}
               <div role="rowgroup" class="file-list">
-                <div role="row" class="list-head selectable-head modified-head folder-sort-head">
+                <div role="row" class="list-head selectable-head modified-head folder-sort-head" class:compact-sort-layout={compactFolderSortLayout}>
                   {@render selectionHeader(loading)}
                   <SortHeader label="Name" column="name" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('name')} />
                   <SortHeader label="Modified" column="modified" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('modified')} />
                   <SortHeader label="Size" column="size" sort={folderSort} pendingSort={pendingFolderSort} disabled={routeDisablesControls || folderSortBlocked} onclick={() => sortFolderBy('size')} />
                   <span role="columnheader" class="folder-options-heading"><span class="sr-only">Options</span></span>
                   <div class="compact-folder-sort" role="columnheader">
-                    <DropdownMenu.Root>
+                    <DropdownMenu.Root bind:open={compactFolderSortOpen}>
                       <DropdownMenu.Trigger disabled={routeDisablesControls || folderSortBlocked} bind:ref={compactFolderSortButton}>
                         {#snippet child({ props })}
                           <Button {...props} variant="ghost" aria-busy={!!pendingFolderSort}>
@@ -3796,10 +3829,11 @@
                         {/snippet}
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Portal>
-                        <DropdownMenu.Content preventScroll={false} sideOffset={4} align="start" class="folder-action-menu bg-popover text-popover-foreground z-50 rounded-md border p-1 shadow-md outline-none">
+                        <DropdownMenu.Content bind:ref={compactFolderSortMenu} preventScroll={false} sideOffset={4} align="start"
+                          onCloseAutoFocus={(event) => { if (!compactFolderSortLayout) event.preventDefault(); }} class="folder-action-menu bg-popover text-popover-foreground z-50 rounded-md border p-1 shadow-md outline-none">
                           <DropdownMenu.RadioGroup bind:value={() => folderSort, (sort) => void setFolderSort(sort as FolderSort)}>
                             {#each Object.entries(folderSortLabels) as [sort, label] (sort)}
-                              <DropdownMenu.RadioItem value={sort} class="menu-item gap-2">
+                              <DropdownMenu.RadioItem value={sort} data-folder-sort-option={sort} class="menu-item gap-2">
                                 {#snippet children({ checked })}
                                   <CheckIcon class={checked ? 'size-4' : 'size-4 invisible'} aria-hidden="true" />
                                   {label}
