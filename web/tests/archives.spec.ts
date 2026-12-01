@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 
-async function workspace(page: Page) {
+async function workspace(page: Page, extraFile = false) {
   const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: 'root:1' };
   const entries = [
     { id: 'folder', parent_id: 'root', name: 'Documents', kind: 'folder', etag: 'folder:1' },
     { id: 'file', parent_id: 'root', name: 'Notes.txt', kind: 'file', size: 12, etag: 'file:1' },
   ];
+  if (extraFile) entries.push({ id: 'third', parent_id: 'root', name: 'Third.txt', kind: 'file', size: 5, etag: 'third:1' });
   const downloads: string[] = [];
   page.on('download', download => downloads.push(new URL(download.url()).pathname));
   let release: (() => void) | undefined;
@@ -117,6 +118,63 @@ for (const [status, code, message] of [
     await expect.poll(() => backend.selections.length).toBe(2);
   });
 }
+
+test.describe('repeated selection download at maximum scroll', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  for (const outcome of ['success', 'failure'] as const) {
+    test(`keeps touch targets still through archive ${outcome}`, async ({ page }) => {
+      const backend = await workspace(page, true);
+      const first = page.getByRole('checkbox', { name: 'Select Documents', exact: true });
+      const second = page.getByRole('checkbox', { name: 'Select Notes.txt', exact: true });
+      const third = page.getByRole('checkbox', { name: 'Select Third.txt', exact: true });
+      await first.check();
+      await second.check();
+      const toolbar = page.getByRole('group', { name: 'Selected items' });
+      const download = toolbar.getByRole('button', { name: 'Download', exact: true });
+      const success = 'Download requested. Check your browser for progress.';
+      await download.tap();
+      await expect(page.getByRole('status')).toHaveText(success);
+      await expect.poll(backend.archiveGets).toBe(1);
+
+      // Fit the toolbar and third row at maximum scroll with the old notice still present.
+      const height = await download.evaluate(button =>
+        Math.ceil(document.documentElement.scrollHeight - (button.getBoundingClientRect().bottom + scrollY) + 120));
+      await page.setViewportSize({ width: 390, height });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      const scroll = await page.evaluate(() => ({ y: scrollY, max: document.documentElement.scrollHeight - innerHeight }));
+      expect(scroll.y).toBeGreaterThan(0);
+      expect(scroll.y).toBe(scroll.max);
+      await expect(download).toBeInViewport({ ratio: 1 });
+      await expect(third).toBeInViewport({ ratio: 1 });
+      const trigger = (await download.boundingBox())!;
+      const target = (await third.boundingBox())!;
+      const tap = ({ x, y, width, height }: typeof target) => page.touchscreen.tap(x + width / 2, y + height / 2);
+      const expectedIds = [['folder', 'file'], ['folder', 'file']];
+
+      if (outcome === 'failure') backend.fail(500, 'internal');
+      backend.pause();
+      try {
+        await tap(trigger);
+        await expect.poll(() => backend.selections).toEqual(expectedIds);
+        await expect(toolbar.getByRole('button', { name: 'Wait…', exact: true })).toHaveAttribute('aria-busy', 'true');
+        await expect(page.getByText(success, { exact: true })).toHaveCount(0);
+        await expect(page.getByText('Preparing download…', { exact: true })).toHaveCount(1);
+        expect(await third.boundingBox()).toEqual(target);
+        await tap(target);
+        for (const checkbox of [first, second, third]) await expect(checkbox).toBeChecked();
+        expect(backend.selections).toEqual(expectedIds);
+      } finally {
+        backend.finish();
+      }
+      await expect(page.getByRole('status')).toHaveText(outcome === 'success' ? success : 'Download could not be started.');
+      await expect(page.getByText('Preparing download…', { exact: true })).toHaveCount(0);
+      expect(await third.boundingBox()).toEqual(target);
+      expect(await page.evaluate(() => scrollY)).toBe(scroll.y);
+      await expect.poll(backend.archiveGets).toBe(outcome === 'success' ? 2 : 1);
+    });
+  }
+});
 
 test('refresh clears feedback while an active archive request continues', async ({ page }) => {
   const backend = await workspace(page);

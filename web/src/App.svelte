@@ -1043,6 +1043,7 @@
 
   function clearCompletedFeedback(uploadCompletionAtBoundary = uploadCompletionRevision): void {
     feedbackRevision++;
+    archiveFeedbackSpace = null;
     if (!removalSubmitting) removalPreview = null;
     if (!pendingCopy) copyRecoveryMessage = '';
     notice = ''; actionNotice = ''; removalError = ''; removalSelection = [];
@@ -1755,7 +1756,7 @@
     sharedView = null; sharedLocation = { folder: '', file: undefined };
     webdavAvailable = false; webdavOpen = false; webdavTrigger = null;
     clearSearch();
-    archiveBusy = false; archiveTargets = [];
+    archiveBusy = false; archiveTargets = []; archiveFeedbackSpace = null;
     actionNotice = ''; compactUnresolvedUpload = false;
     workspaceRefreshing = false; workspaceRefreshRequest++; folderRetryBusy = false; moveCloseRefreshBusy = false; entriesFolderId = '';
     bulkAction = null; bulkTargets = []; bulkReport = null; bulkBusy = false; bulkNeedsRefresh = false; bulkError = '';
@@ -3210,6 +3211,7 @@
   }
 
   async function download(entry: Entry): Promise<void> {
+    if (!archiveBusy) archiveFeedbackSpace = null;
     try {
       const anchor = document.createElement('a');
       anchor.href = listing.downloadUrl(entry.id);
@@ -3223,6 +3225,11 @@
 
   let archiveBusy = $state(false);
   let archiveTargets = $state<string[]>([]);
+  let workspaceFeedbackAbove: HTMLDivElement | undefined = $state();
+  let workspaceFeedbackBelow: HTMLDivElement | undefined = $state();
+  let archiveFeedbackSpace = $state<{ above: number; below: number; outcome?: string } | null>(null);
+  const showArchiveFeedbackSpace = $derived(filesView && archiveFeedbackSpace &&
+    (archiveBusy || (notice !== '' && notice === archiveFeedbackSpace.outcome)));
   function archiveFailure(error: unknown): string {
     if (error instanceof HttpError && error.code === 'archive_entry_limit') return `Too many items to download together. The limit is ${(error.details?.limit ?? 10000).toLocaleString()} files and folders, including folder contents. Download smaller groups.`;
     if (error instanceof HttpError && error.code === 'archive_name_conflict') return 'Two selected items have the same name. Download them separately.';
@@ -3233,7 +3240,12 @@
     if (archiveBusy || !targets.length) return;
     if (targets.length === 1 && targets[0].kind === 'file') return download(targets[0]);
     const generation = sessionGeneration;
-    archiveBusy = true; archiveTargets = targets.map((entry) => entry.id); clearCompletedFeedback();
+    // Clearing feedback can move the rows or shorten the page at maximum scroll.
+    const above = filesView ? workspaceFeedbackAbove?.getBoundingClientRect().height ?? 0 : 0;
+    const below = filesView && notice ? workspaceFeedbackBelow?.getBoundingClientRect().height ?? 0 : 0;
+    clearCompletedFeedback();
+    if (above || below) archiveFeedbackSpace = { above, below };
+    archiveBusy = true; archiveTargets = targets.map((entry) => entry.id);
     const feedback = feedbackRevision;
     try {
       const ticket = await listing.archive(targets.map((entry) => entry.id));
@@ -3243,10 +3255,14 @@
       anchor.rel = 'noopener';
       anchor.download = ticket.name;
       anchor.click();
-      if (feedback === feedbackRevision) notice = 'Download requested. Check your browser for progress.';
+      if (feedback === feedbackRevision) setArchiveOutcome('Download requested. Check your browser for progress.');
     } catch (error) {
-      if (generation === sessionGeneration && feedback === feedbackRevision) notice = archiveFailure(error);
+      if (generation === sessionGeneration && feedback === feedbackRevision) setArchiveOutcome(archiveFailure(error));
     } finally { if (generation === sessionGeneration) { archiveBusy = false; archiveTargets = []; } }
+  }
+  function setArchiveOutcome(message: string): void {
+    notice = message;
+    if (archiveFeedbackSpace) archiveFeedbackSpace.outcome = message;
   }
 
   async function openFolder(folder: Folder): Promise<boolean> {
@@ -3302,13 +3318,31 @@
   </div>
 {/snippet}
 
-{#snippet selectionToolbar()}
-              <div class="selection-toolbar" role="group" aria-label="Selected items">
-                <span aria-live="polite">{selectedEntries.length} selected</span>
-                {#if searchQuery}<span class="text-xs text-muted-foreground">Current loaded page only</span>{/if}
-                <Button variant="ghost" size="sm" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>Clear selection</Button>
-                <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} onclick={() => downloadArchive(selectedEntries)}>{archiveBusy ? 'Preparing…' : 'Download'}</Button><Button variant="outline" size="sm" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move selected</Button><Button variant="outline" size="sm" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>Move selected to trash</Button>
-              </div>
+{#snippet selectionToolbar(summary: string, showSummary: boolean, refreshing = false)}
+  <div class="selection-toolbar-slot">
+    {#if selectedEntries.length}
+      <div class="selection-toolbar" role="group" aria-label="Selected items">
+        <div class="selection-count">
+          <span aria-live="polite">{selectedEntries.length} selected</span>
+          {#if searchQuery}<span class="selection-scope">Loaded page only</span>{/if}
+        </div>
+        <Button variant="ghost" size="sm" aria-label="Clear selection" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>
+          <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
+        </Button>
+        <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
+          {#if archiveBusy}
+            <span class="selection-label-wide">Preparing…</span><span class="selection-label-compact">Wait…</span>
+          {:else}Download{/if}
+        </Button>
+        <Button variant="outline" size="sm" aria-label="Move selected" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move</Button>
+        <Button variant="outline" size="sm" aria-label="Move to Trash" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>
+          <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact">Trash</span>
+        </Button>
+      </div>
+    {:else if showSummary}
+      <p class="list-summary" role={refreshing ? 'status' : undefined}>{summary}</p>
+    {/if}
+  </div>
 {/snippet}
 
 <div class="app-shell">
@@ -3398,7 +3432,8 @@
                   onresume={openPreview} onsaved={textEditSaved} />
               {/if}
             {/key}
-            {#if archiveBusy}<p role="status" class="workspace-feedback">Preparing download…</p>{/if}
+        <div class={filesView ? 'flow-root' : 'contents'} bind:this={workspaceFeedbackAbove}
+          style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.above ? `${archiveFeedbackSpace.above}px` : undefined}>
             {#if actionNotice}
               {#key feedbackRevision}<div class="action-feedback workspace-feedback">
                 <p role="status"><CheckIcon aria-hidden="true" /><span>{actionNotice}</span></p>
@@ -3517,6 +3552,7 @@
             {#if uploadReportDismissible(report.results)}<Button variant="ghost" size="icon" aria-label="Dismiss checked results" title="Dismiss checked results" onclick={() => dismissUploadReport(report.id)}><XIcon /></Button>{/if}
           </section>
         {/each}
+        </div>
         <p id="route-status" class="sr-only" aria-live="polite" aria-atomic="true">
           {#if announcePendingRoute}
             {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Loading storage use…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening Libraries…' : 'Opening files…'}
@@ -3661,8 +3697,11 @@
                 {:else if searchError}<Alert.Root variant="destructive" role="alert"><Alert.Title>Search failed</Alert.Title><Alert.Description><p>{searchError}</p><Button id="search-page-retry" variant="outline" size="sm" class="mt-2" onclick={() => runSearch(searchRetryCursor, searchRetryPage)}>Try again</Button></Alert.Description></Alert.Root>
                 {:else if searchItems.length === 0}<p>No matching files or folders.</p>
                 {/if}
+                {@render selectionToolbar(
+                  `${searchItems.length} ${searchItems.length === 1 ? 'result' : 'results'}${searchHasMore || searchPageIndex > 0 ? ' on this page' : ''}`,
+                  !searchLoading && !searchError && !searchInputError
+                )}
                 <div role="table" aria-label="Search matches"><div role="rowgroup" class="file-list"><div role="row" class="list-head selectable-head modified-head search-head">{@render selectionHeader(searchLoading || !!searchInputError || !!searchError)}<SortHeader label="Name" column="name" sort={searchSort} busy={searchLoading && searchSort.startsWith('name_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'name'))} /><SortHeader label="Location" column="location" class="file-location" sort={searchSort} busy={searchLoading && searchSort.startsWith('location_')} disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'location'))} /><SortHeader label="Modified" column="modified" sort={searchSort} busy={searchLoading && searchSort.startsWith('modified_')} class="file-modified" disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'modified'))} /><SortHeader label="Size" column="size" sort={searchSort} busy={searchLoading && searchSort.startsWith('size_')} class="file-size" disabled={routeDisablesControls || resultSortBlocked} onclick={() => setResultSort('search', nextSort(searchSort, 'size'))} /><span role="columnheader"><span class="sr-only">Options</span></span></div></div>
-                {#if selectedEntries.length}<div role="row"><div role="cell" aria-colspan="6">{@render selectionToolbar()}</div></div>{/if}
                 <div role="rowgroup" class="file-list">
                 {#if !searchLoading && !searchInputError && !searchError}
                   {#each searchItems as hit (hit.entry.id)}
@@ -3676,7 +3715,6 @@
                   {/each}
                 {/if}</div></div>
                 {#if searchPageIndex > 0 || searchHasMore}<div class="flex flex-wrap gap-2 mt-3">{#if searchPageIndex > 0}<Button variant="outline" size="sm" onclick={searchPrevious} disabled={searchLoading || bulkBusy}>Previous page</Button>{/if}{#if searchHasMore}<Button variant="outline" size="sm" onclick={searchNext} disabled={searchLoading || bulkBusy}>Next page</Button>{/if}</div>{/if}
-                {#if !searchLoading && !searchError && !searchInputError}<p class="list-summary">{searchItems.length} {searchItems.length === 1 ? 'result' : 'results'}{searchHasMore || searchPageIndex > 0 ? ' on this page' : ''}</p>{/if}
               </section>
             {:else}
             <section class="upload-toolbar" aria-label="Upload files" inert={folderRetryActive}>
@@ -3693,6 +3731,11 @@
             </section>
             {#if !folderChooserSupported}<p id="folder-upload-help" class="text-xs text-muted-foreground mb-3">Folder selection is unavailable in this browser. Choose files or drop a folder instead.</p>{/if}
             {#if currentSortAttempt?.failed}<p class="mb-2 text-sm text-destructive" role="alert">Could not sort files. Choose a column to try again.</p>{/if}
+            {@render selectionToolbar(
+              loading && !initialRoutePending ? 'Loading…' : `${entries.length} ${entries.length === 1 ? 'item' : 'items'}${hasMore || pageIndex > 0 ? ' on this page' : ''}`,
+              !initialRoutePending && !listingError,
+              loading && workspaceRefreshing && entries.length > 0
+            )}
             <section class="file-drop-region" role="table" aria-label="Files in current folder" ondragover={(event) => dragOver(event, currentFolder)} ondragleave={(event) => dragLeave(event, currentFolder)} ondrop={(event) => dropEntry(event, currentFolder)} data-drop-target="current-folder" data-drop-active={dropTarget === currentFolder.id}>
             {#if !listingError && entriesFolderId && entriesFolderId === currentFolder.id && (entries.length || !loading)}
               <div role="rowgroup" class="file-list">
@@ -3705,7 +3748,6 @@
                 </div>
               </div>
             {/if}
-            {#if selectedEntries.length}<div role="row"><div role="cell" aria-colspan="5">{@render selectionToolbar()}</div></div>{/if}
             {#if listingError || currentFolderRetryBusy}<Alert.Root variant="destructive" role={currentFolderRetryBusy ? undefined : 'alert'}><Alert.Title>Could not open this folder</Alert.Title><Alert.Description>{#if listingError}<p>{listingError}</p>{/if}{#if restorationUnavailable}<Button variant="outline" class="mt-2" onclick={() => navigate('libraries')}>Open Libraries</Button>{:else}<RefreshButton id="folder-page-retry" label="Try again" busyLabel="Trying again…" busy={folderRetryActive} keepFocus class="mt-2" onclick={() => retryFolder(true)} />{/if}{#if currentFolderRetryBusy}<p role="status">Loading files…</p>{/if}</Alert.Description></Alert.Root>
             {:else if initialRoutePending}{@render routePlaceholder()}
             {:else if loading && !initialRoutePending && !(workspaceRefreshing && refreshSourceFolder === currentFolder.id && entriesFolderId === currentFolder.id && entries.length)}<div class="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-10 text-center" role="status"><strong class="font-medium">Loading files…</strong></div>
@@ -3721,14 +3763,17 @@
             {#if dropPending}<p role="status">Moving {dropPending.entry.name} to {dropPending.destination.name}…</p>{/if}
             {#if dropError}<p role="alert">{dropError}</p>{/if}
             {#if pageIndex > 0 || hasMore}<div class="flex flex-wrap gap-2" inert={folderRetryActive}>{#if pageIndex > 0}<Button variant="outline" size="sm" onclick={loadPrevious} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Previous page</Button>{/if}{#if hasMore}<Button variant="outline" size="sm" onclick={loadMore} disabled={loading || bulkBusy} class="aria-disabled:opacity-50" aria-disabled={!!pendingFolderSort || undefined}>Next page</Button>{/if}</div>{/if}
-            {#if !initialRoutePending && !listingError}
-              <p class="list-summary" role={loading && workspaceRefreshing && entries.length ? 'status' : undefined}>{loading && !initialRoutePending ? 'Loading…' : `${entries.length} ${entries.length === 1 ? 'item' : 'items'}${hasMore || pageIndex > 0 ? ' on this page' : ''}`}</p>
             {/if}
-            {/if}
-            {#if notice}<Alert.Root role="status" class="workspace-notice"><Alert.Description>{notice}</Alert.Description></Alert.Root>{/if}
             {@render publicLinksStatus()}
           </section>
         {/if}
+            <div class="flow-root" bind:this={workspaceFeedbackBelow}
+              style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.below ? `${archiveFeedbackSpace.below}px` : undefined}>
+              <div id="archive-progress" aria-live="polite">
+                {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
+              </div>
+              {#if filesView && notice}<Alert.Root role="status" inert={retainingRoute && !retryingRoute} class="workspace-notice"><Alert.Description>{notice}</Alert.Description></Alert.Root>{/if}
+            </div>
         </div>
         {#if !accountView && !settingsView && !showTrash && !sharedView}
           <footer class="shortcuts-footer">

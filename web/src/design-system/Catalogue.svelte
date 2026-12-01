@@ -171,7 +171,17 @@
     <section class="catalogue-section" aria-labelledby="rows-title">
       <div class="section-heading"><h2 id="rows-title">Rows</h2><p>Everyday file and account details.</p></div>
       <div class="sample-rows">
-        {#if sampleSelected}<div class="selection-toolbar" role="group" aria-label="Selected sample items"><span>1 selected</span><Button.Root variant="ghost" size="sm" onclick={() => sampleSelected = false}>Clear selection</Button.Root><Button.Root variant="outline" size="sm" onclick={() => sampleNotice = 'Move selected.'}>Move selected</Button.Root></div>{/if}
+        <div class="selection-toolbar-slot">
+          {#if sampleSelected}
+            <div class="selection-toolbar" role="group" aria-label="Selected sample items">
+              <div class="selection-count"><span>1 selected</span></div>
+              <Button.Root variant="ghost" size="sm" aria-label="Clear selection" onclick={() => sampleSelected = false}>
+                <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
+              </Button.Root>
+              <Button.Root variant="outline" size="sm" onclick={() => sampleNotice = 'Move selected.'}>Move</Button.Root>
+            </div>
+          {:else}<p class="list-summary">1 item</p>{/if}
+        </div>
         <div class="list-head selectable-head modified-head"><span aria-hidden="true"></span><span>Name</span><span class="file-modified">Modified</span><span class="file-size">Size</span><span class="sr-only">Options</span></div>
         <article class="file-row selectable-row modified-row" class:selected-row={sampleSelected}>
           <label class="entry-selection"><input type="checkbox" aria-label="Select Projects sample" bind:checked={sampleSelected} /></label>
