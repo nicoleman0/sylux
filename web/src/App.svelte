@@ -887,14 +887,46 @@
   let noticeDetailOpen = $state(false);
   let noticeDetailTrigger: HTMLElement | null = null;
   // The status shows at most the reserved lines; a longer result opens in full on request.
+  // Measured on a hidden copy at the width the text has without the disclosure button, so the
+  // answer does not depend on whether the button is currently shown.
   $effect(() => {
     const message = statusMessage;
     if (!message) { statusClamped = false; return; }
-    const measure = () => { statusClamped = message.scrollHeight > message.clientHeight + 1; };
+    const measure = () => {
+      const detail = message.closest('.workspace-status')?.querySelector<HTMLElement>('[data-notice-detail]') ?? null;
+      const gap = parseFloat(getComputedStyle(message.parentElement!).columnGap) || 0;
+      const room = message.getBoundingClientRect().width + (detail ? detail.getBoundingClientRect().width + gap : 0);
+      const probe = message.cloneNode(true) as HTMLElement;
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;line-height:1.25;width:${room}px`;
+      // Outside the live region, so the copy is never announced.
+      const host = message.closest('.workspace-status')!;
+      host.append(probe);
+      const next = probe.scrollHeight > probe.clientHeight + 1;
+      probe.remove();
+      if (!next && statusClamped && detail && document.activeElement === detail) {
+        message.closest('.workspace-status')?.querySelector<HTMLElement>('[data-notice-dismiss]')?.focus({ preventScroll: true });
+      }
+      statusClamped = next;
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(message);
+    observer.observe(message.parentElement!);
     return () => observer.disconnect();
+  });
+  // Keyboard focus under the sticky header scrolls into view; pointer focus and routing are left alone.
+  $effect(() => {
+    const reveal = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !workspaceHeader || !target.matches(':focus-visible')) return;
+      if (workspaceHeader.contains(target) || target.closest('[role="dialog"]')) return;
+      const covered = workspaceHeader.getBoundingClientRect().bottom;
+      const box = target.getBoundingClientRect();
+      if (box.top < covered && box.bottom > 0 && box.bottom > box.top) window.scrollBy(0, box.top - covered - 8);
+    };
+    document.addEventListener('focusin', reveal);
+    return () => document.removeEventListener('focusin', reveal);
   });
   $effect(() => { if (!actionNotice) noticeDetailOpen = false; });
   const downloadRequested = 'Download requested. Check your browser for progress.';
@@ -3567,12 +3599,12 @@
               {/if}
             </p>
             {#if actionNotice && statusClamped}
-              <Button variant="ghost" size="icon" aria-label="Show full message" title="Show full message"
+              <Button variant="ghost" size="icon" aria-label="Show full message" title="Show full message" data-notice-detail
                 onclick={(event) => { noticeDetailTrigger = event.currentTarget; noticeDetailOpen = true; }}><Maximize2Icon /></Button>
             {/if}
             {#if actionNotice}
               {@const dismissLabel = actionNotice.region ? 'Dismiss results' : 'Dismiss notification'}
-              <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel}
+              <Button variant="ghost" size="icon" aria-label={dismissLabel} title={dismissLabel} data-notice-dismiss
                 onfocus={(event) => { previousDismissFocus = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}
                 onclick={dismissActionNotice}><XIcon /></Button>
             {/if}
@@ -3990,9 +4022,11 @@
       </Sidebar.Inset>
     </Sidebar.Provider>
     <Dialog.Root open={noticeDetailOpen && !!actionNotice} onOpenChange={(open) => noticeDetailOpen = open}>
-      <Dialog.Content class="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(noticeDetailTrigger); noticeDetailTrigger = null; }}>
+      <Dialog.Content class="full-message-dialog" onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById('full-message-text')?.focus({ preventScroll: true }); }}
+        onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(noticeDetailTrigger?.isConnected ? noticeDetailTrigger : document.querySelector<HTMLElement>('[data-notice-dismiss]')); noticeDetailTrigger = null; }}>
         <Dialog.Header><Dialog.Title>Full message</Dialog.Title></Dialog.Header>
-        <Dialog.Description class="full-message">{actionNotice?.message}</Dialog.Description>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (The message scrolls on its own so Close stays in view.) -->
+        <Dialog.Description id="full-message-text" class="full-message" tabindex={0}>{actionNotice?.message}</Dialog.Description>
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={(open) => { if (!folderBusy) createOpen = open; }}>
@@ -4250,7 +4284,9 @@
   .routine-feedback p { gap: 6px; align-items: flex-start; flex: 1; min-width: 0; line-height: 1.25; }
   .routine-feedback p :global(svg) { margin-block-start: 2px; }
   .status-message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--status-lines, 3); line-clamp: var(--status-lines, 3); overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
-  :global(.full-message) { overflow-wrap: anywhere; }
+  :global(.full-message-dialog) { display: grid; grid-template-rows: auto minmax(0, 1fr); max-height: calc(100dvh - 2rem); overflow: hidden; }
+  :global(.full-message) { overflow-wrap: anywhere; overflow-y: auto; min-height: 0; }
+  :global(.full-message:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
   .routine-feedback :global(button) { flex-shrink: 0; }
   @media (pointer: coarse) {
     .routine-feedback :global(button) { min-inline-size: var(--control-height-touch); }

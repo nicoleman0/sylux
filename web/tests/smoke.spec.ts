@@ -274,6 +274,96 @@ for (const [label, { name: library, ordinary }] of Object.entries(longLibraries)
   }
 }
 
+for (const [width, height] of [[320, 240], [500, 240], [620, 240], [621, 240], [320, 568]]) {
+  test(`keyboard focus is never left under the sticky header at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await login(page, 24);
+    const rows = page.locator('.file-row');
+    const options = rows.nth(0).locator('.options-cell button');
+    const nextCheck = rows.nth(1).locator('input[type="checkbox"]');
+    const headerBottom = () => page.locator('.workspace-header').evaluate(node => node.getBoundingClientRect().bottom);
+    await options.evaluate(button => scrollBy(0, button.getBoundingClientRect().top - 70));
+    // A control that is already visible must not make the page jump.
+    const before = await page.evaluate(() => scrollY);
+    await nextCheck.focus();
+    await page.keyboard.press('Shift');
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await page.keyboard.press('Shift+Tab');
+    await expect(options).toBeFocused();
+    const box = (await options.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(await headerBottom() - 0.5);
+    expect(await options.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+  });
+}
+
+test.describe('full message dialog keeps Close reachable', () => {
+  const wide = 'WWMM'.repeat(63) + 'WMW';
+  for (const [label, css] of [['normal text', ''], ['200% text', 'html { font-size: 200%; }']]) {
+    test(`reading to the end at 320x240 with ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 240 });
+      await login(page, 0, wide);
+      if (css) await page.addStyleTag({ content: css });
+      await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+      const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+      await disclosure.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Full message' });
+      const text = dialog.locator('#full-message-text');
+      await expect(text).toBeFocused();
+      await page.keyboard.press('End');
+      await expect.poll(() => text.evaluate(node => node.scrollTop + node.clientHeight >= node.scrollHeight - 1)).toBe(true);
+      const close = dialog.getByRole('button', { name: 'Close' });
+      const closeBox = (await close.boundingBox())!;
+      expect(closeBox.y).toBeGreaterThanOrEqual(0);
+      expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(240);
+      expect(await close.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })).toBe(true);
+      await page.keyboard.press('Tab');
+      await expect(close).toBeFocused();
+      expect(await close.evaluate(button => button.matches(':focus-visible'))).toBe(true);
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(disclosure).toBeFocused();
+      // The pointer path: Close stays tappable after reading to the end.
+      await disclosure.click();
+      await text.focus();
+      await page.keyboard.press('End');
+      await close.click();
+      await expect(dialog).toBeHidden();
+    });
+  }
+});
+
+test.describe('long result follows the width it has', () => {
+  const library = 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals';
+  test('widening an existing result removes the truncation and keeps focus on the notice', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 760 });
+    await login(page, 0, library);
+    await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+    const disclosure = page.getByRole('button', { name: 'Show full message', exact: true });
+    await expect(disclosure).toBeVisible();
+    const message = page.locator('#file-action-status span.status-message');
+    const fits = () => message.evaluate(node => node.scrollHeight <= node.clientHeight + 1);
+    expect(await fits()).toBe(false);
+    for (const width of [352, 364, 376, 420]) {
+      await page.setViewportSize({ width, height: 760 });
+      await expect.poll(fits, { message: `inline at ${width}px` }).toBe(true);
+      await expect(disclosure).toHaveCount(0);
+    }
+    await page.setViewportSize({ width: 320, height: 760 });
+    await expect(disclosure).toBeVisible();
+    await disclosure.focus();
+    await page.setViewportSize({ width: 1024, height: 760 });
+    await expect(disclosure).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Dismiss results', exact: true })).toBeFocused();
+  });
+});
+
 for (const [width, height] of [[1280, 850], [390, 760], [320, 760]]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page, browserName }) => {
