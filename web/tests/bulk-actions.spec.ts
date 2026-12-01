@@ -456,8 +456,22 @@ for (const surface of ['Files', 'Search'] as const) {
             else await page.mouse.click(x, y);
           };
           await expect(rows).toHaveCount(4);
-          await expect(first).toBeInViewport({ ratio: 1 });
-          await expect(last).toBeInViewport({ ratio: 1 });
+          // The sticky workspace header can leave fewer rows on the first screen, so scroll like a
+          // user until the last row is visible, then require every target to be seen and hit.
+          const overflow = await last.evaluate(node => Math.ceil(node.getBoundingClientRect().bottom - innerHeight + 8));
+          if (overflow > 0) {
+            await page.mouse.move(200, 400);
+            await page.mouse.wheel(0, overflow);
+            await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+          }
+          for (const target of [header, first, last]) {
+            await expect(target).toBeInViewport({ ratio: 1 });
+            await expect.poll(() => target.evaluate(node => {
+              const box = node.getBoundingClientRect();
+              const chrome = document.querySelector('.workspace-header')!.getBoundingClientRect().bottom;
+              return box.top >= chrome && node === document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            })).toBe(true);
+          }
           const headerBox = (await header.boundingBox())!;
           const firstBox = (await first.boundingBox())!;
           const lastBox = (await last.boundingBox())!;
