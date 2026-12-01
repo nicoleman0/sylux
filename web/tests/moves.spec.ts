@@ -297,7 +297,7 @@ for (const boundary of ['dismiss', 'navigation']) {
       await page.keyboard.press('Enter');
     } else await page.getByRole('button', { name: 'Account', exact: true }).click();
     release(); await finished;
-    await expect(page.locator('.workspace-feedback')).toHaveCount(0);
+    await expect(page.locator('#file-action-status')).toBeEmpty();
   });
 }
 

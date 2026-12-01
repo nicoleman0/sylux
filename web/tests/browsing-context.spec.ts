@@ -10,7 +10,7 @@ test('saved folder URLs and browser history keep identically named folders in th
   await signInLibraryOwner(page);
   const libraryNav = page.getByRole('button', { name: 'Libraries', exact: true });
   const filesNav = page.getByRole('button', { name: 'Files', exact: true });
-  const location = page.locator('.workspace-location > span:last-child');
+  const location = page.locator('[data-slot="workspace-location-label"]');
   const search = page.getByRole('searchbox', { name: 'Search files and folders' });
   await page.route('**/entries/search?**', route => route.fulfill({ json: { items: [], next_cursor: null, has_more: false } }));
   const expectLibraryLocation = async (name: string) => {

@@ -76,6 +76,32 @@ async function replacementBackend(page: Page, outcome: 'confirmed' | 'lost-respo
   return { choose, sent: () => sent };
 }
 
+const recoveryText = 'Replacement complete. The previous file is in trash. Rename the current file before restoring the previous one.';
+
+async function assertFullRecoveryGuidance(page: Page, width: number, largeText = false) {
+  const panel = page.getByRole('group', { name: 'Replacement guidance' });
+  const status = panel.getByRole('status');
+  await expect(status).toHaveText(recoveryText);
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#file-action-status')).toBeEmpty();
+  const fullTextIsVisible = await status.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return element.clientHeight >= element.scrollHeight && element.clientWidth >= element.scrollWidth &&
+      Array.from(range.getClientRects()).every(rect =>
+        rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.left >= bounds.left && rect.right <= bounds.right);
+  });
+  expect(fullTextIsVisible).toBe(true);
+  await panel.getByRole('button', { name: 'Dismiss replacement guidance' }).click({ trial: true });
+  const evidence = process.env.SYLUX_ROUTINE_SCREENSHOTS;
+  if (evidence) {
+    const name = largeText ? `replacement-recovery-${width}-large-text` : `replacement-recovery-${width}`;
+    await page.screenshot({ path: `${evidence}/${name}.png`, animations: 'disabled' });
+  }
+}
+
 for (const width of [1280, 390]) {
   test(`replacement asks before sending bytes and explains recovery at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -92,13 +118,32 @@ for (const width of [1280, 390]) {
     expect(backend.sent()).toBe(0);
     await backend.choose();
     await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Replacement complete.' })).toContainText('Replacement complete. The previous file is in trash.');
+    await assertFullRecoveryGuidance(page, width);
     expect(backend.sent()).toBe(1);
     if (width < 768) await page.locator('[data-slot=sidebar-trigger]').click();
     await page.getByRole('button', { name: 'Trash', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Restore same.bin' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Replacement guidance' })).toHaveCount(0);
   });
 }
+
+test('replacement recovery wraps at 320px with double-size text', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const backend = await replacementBackend(page);
+  await backend.choose();
+  await page.getByRole('button', { name: 'Replace file', exact: true }).click();
+  const status = page.getByRole('group', { name: 'Replacement guidance' }).getByRole('status');
+  await expect(status).toHaveText(recoveryText);
+  await page.evaluate(() => document.documentElement.style.setProperty('--type-ui', '26px'));
+  await expect(status).toHaveCSS('font-size', '26px');
+  await assertFullRecoveryGuidance(page, 320, true);
+  const dismiss = page.getByRole('button', { name: 'Dismiss replacement guidance' });
+  await dismiss.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
+  expect(backend.sent()).toBe(1);
+});
 
 test('lost replacement response is resolved through upload status', async ({ page }) => {
   const backend = await replacementBackend(page, 'lost-response');
