@@ -51,7 +51,7 @@
       <DropdownMenu.Item class="menu-item" onSelect={() => select('rename')}>Rename</DropdownMenu.Item>
       <DropdownMenu.Item class="menu-item" disabled={moveDisabled} onSelect={() => select('move')}>Move</DropdownMenu.Item>
       {#if !sharedWrite}<DropdownMenu.Item class="menu-item" disabled={copyDisabled} onSelect={() => select('copy')}>Copy</DropdownMenu.Item>{/if}
-      <DropdownMenu.Item class="menu-item text-destructive" onSelect={() => select('delete')}>{sharedWrite ? 'Move to Trash' : 'Delete'}</DropdownMenu.Item>
+      <DropdownMenu.Item class="menu-item text-destructive" onSelect={() => select('delete')}>Move to Trash</DropdownMenu.Item>
     </DropdownMenu.Content>
   </DropdownMenu.Portal>
 </DropdownMenu.Root>

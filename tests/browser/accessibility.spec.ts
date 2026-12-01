@@ -174,7 +174,7 @@ test('file list is operable from the keyboard with visible focus', { annotation:
   await expect(dialog).toBeHidden();
   await expect(file).toBeFocused();
   await page.keyboard.press('Delete');
-  const confirm = page.getByRole('dialog', { name: /^Delete /});
+  const confirm = page.getByRole('dialog', { name: /^Move .* to Trash\?$/});
   await expect(confirm).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(confirm).toBeHidden();

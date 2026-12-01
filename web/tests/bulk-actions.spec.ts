@@ -86,8 +86,8 @@ async function moveSelected(page: Page) {
 }
 
 async function trashSelected(page: Page) {
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  await page.locator('.selection-toolbar').getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
 }
 
 test('bulk move confirms each current audience and retries without reusing consent', async ({ page }) => {
@@ -223,7 +223,7 @@ test('header selection submits only the loaded file on a later folder page', asy
   });
   try {
     await trashSelected(page);
-    await expect(page.getByRole('dialog').getByRole('button', { name: 'Moving to trash…', exact: true })).toBeDisabled();
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Moving to Trash…', exact: true })).toBeDisabled();
     await expect(page.getByRole('checkbox', { name: 'Select all loaded items', exact: true, includeHidden: true })).toBeDisabled();
   } finally {
     release();
@@ -266,7 +266,7 @@ test('bulk trash requires confirmation and keeps conflicting or forbidden items 
   backend.failures.set('destination', { status: 409, code: 'namespace_conflict' });
   backend.failures.set('beta', { status: 403, code: 'forbidden' });
   await select(page, 'alpha.bin', 'beta.bin', 'Destination');
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await page.locator('.selection-toolbar').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('3 selected items');
   await expect(dialog).toHaveAccessibleDescription(/Public links and direct shares rooted in the selected items or their contents are revoked permanently\./);
@@ -525,7 +525,7 @@ for (const surface of ['Files', 'Search'] as const) {
           const dialog = page.getByRole('dialog');
           await expect(dialog.getByRole('listitem')).toHaveText([targetName!]);
           expect(backend.mutations).toEqual([]);
-          await dialog.getByRole('button', { name: 'Move to trash', exact: true }).click();
+          await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
           await expect.poll(() => backend.mutations.map(({ id, action }) => ({ id, action }))).toEqual([{ id: targetId, action: 'trash' }]);
         });
       });

@@ -2259,7 +2259,7 @@
     for (const target of targets) {
       if (generation !== sessionGeneration) return;
       const result = bulkReport!.results.find((item) => item.entry.id === target.id)!;
-      result.status = 'pending'; result.message = action === 'move' ? 'Moving…' : 'Moving to trash…';
+      result.status = 'pending'; result.message = action === 'move' ? 'Moving…' : 'Moving to Trash…';
       try {
         if (action === 'move') {
           const folder = destination!;
@@ -3391,14 +3391,14 @@
         <Button variant="ghost" size="sm" aria-label="Clear selection" disabled={!selectedIds.length || bulkBusy} onclick={clearSelectionFromToolbar}>
           <span class="selection-label-wide">Clear selection</span><span class="selection-label-compact">Clear</span>
         </Button>
-        <Button variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
+        <Button class="selection-download" variant="outline" size="sm" disabled={archiveBusy || bulkBusy} aria-busy={archiveBusy} aria-describedby={archiveBusy ? 'archive-progress' : undefined} onclick={() => downloadArchive(selectedEntries)}>
           {#if archiveBusy}
             <span class="selection-label-wide">Preparing…</span><span class="selection-label-compact">Wait…</span>
           {:else}Download{/if}
         </Button>
         <Button variant="outline" size="sm" aria-label="Move selected" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move</Button>
         <Button variant="outline" size="sm" aria-label="Move to Trash" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>
-          <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact">Trash</span>
+          <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact selection-trash-label">Move to Trash</span>
         </Button>
       </div>
     {:else if showSummary}
@@ -4006,9 +4006,9 @@
     </Dialog.Root>
     <Dialog.Root open={bulkAction === 'trash'} onOpenChange={(open) => { if (!open) closeBulk(); }}>
       <Dialog.Content showCloseButton={!bulkBusy} onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(bulkTrigger); bulkTrigger = null; }}>
-        <Dialog.Header><Dialog.Title>Move {bulkTargets.length} selected items to trash?</Dialog.Title><Dialog.Description>Folders include their contents. You can restore these items later. Public links and direct shares rooted in the selected items or their contents are revoked permanently. Each selected item is handled separately; some items may stay in place.</Dialog.Description></Dialog.Header>
+        <Dialog.Header><Dialog.Title>Move {bulkTargets.length} selected items to Trash?</Dialog.Title><Dialog.Description>Folders include their contents. You can restore these items later. Public links and direct shares rooted in the selected items or their contents are revoked permanently. Each selected item is handled separately; some items may stay in place.</Dialog.Description></Dialog.Header>
         <ul class="bulk-confirm-items">{#each bulkTargets as entry (entry.id)}<li>{entry.name}</li>{/each}</ul>
-        <Dialog.Footer><Button variant="outline" disabled={bulkBusy} onclick={closeBulk}>Cancel</Button><Button disabled={bulkBusy} onclick={runBulk}>{bulkBusy ? 'Moving to trash…' : 'Move to trash'}</Button></Dialog.Footer>
+        <Dialog.Footer><Button variant="outline" disabled={bulkBusy} onclick={closeBulk}>Cancel</Button><Button disabled={bulkBusy} onclick={runBulk}>{bulkBusy ? 'Moving to Trash…' : 'Move to Trash'}</Button></Dialog.Footer>
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root open={!!replacementPrompt} onOpenChange={(open) => { if (!open) dismissReplacement(); }}>
@@ -4030,9 +4030,9 @@
     </Dialog.Root>
     <Dialog.Root open={!!trashTarget} onOpenChange={(open) => { if (!open && !trashBusy) trashTarget = null; }}>
       <Dialog.Content showCloseButton={!trashBusy} aria-busy={trashBusy} onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(trashTrigger); trashTrigger = null; }}>
-        <Dialog.Header><Dialog.Title>Delete {trashTarget?.name}?</Dialog.Title><Dialog.Description>{trashTarget?.kind === 'folder' ? 'Move this folder and its contents to trash. You can restore the folder later. Public links and direct shares rooted here or in its contents are permanently revoked.' : 'Move this file to trash. You can restore it later. Public links to this file are permanently revoked.'}</Dialog.Description></Dialog.Header>
+        <Dialog.Header><Dialog.Title>Move {trashTarget?.name} to Trash?</Dialog.Title><Dialog.Description>{trashTarget?.kind === 'folder' ? 'Move this folder and its contents to Trash. You can restore the folder to its original location later. Public links and direct shares rooted here or in its contents are permanently revoked.' : 'Move this file to Trash. You can restore it to its original location later. Public links to this file are permanently revoked.'}</Dialog.Description></Dialog.Header>
         {#if trashError}<p role="alert">{trashError}</p>{/if}
-        <Dialog.Footer><Button variant="outline" disabled={trashBusy} onclick={() => trashTarget = null}>Cancel</Button><Button disabled={trashBusy} aria-busy={trashBusy} onclick={deleteEntry}>{trashBusy ? 'Moving to trash…' : 'Move to trash'}</Button></Dialog.Footer>
+        <Dialog.Footer><Button variant="outline" disabled={trashBusy} onclick={() => trashTarget = null}>Cancel</Button><Button disabled={trashBusy} aria-busy={trashBusy} onclick={deleteEntry}>{trashBusy ? 'Moving to Trash…' : 'Move to Trash'}</Button></Dialog.Footer>
       </Dialog.Content>
     </Dialog.Root>
     <Dialog.Root bind:open={shortcutsOpen}>
