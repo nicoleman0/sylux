@@ -37,9 +37,13 @@ for (const theme of ['light', 'dark'] as const) {
     await testInfo.attach('visible-rows', { body: String(visible), contentType: 'text/plain' });
     await page.screenshot({ path: test.info().outputPath(`syl41-desktop-${theme}.png`) });
     const name = page.getByRole('button', { name: `Preview ${longNames[0]}`, exact: true });
+    const row = page.getByRole('row', { name: longNames[0], exact: true });
+    const restingBox = await row.boundingBox();
     await name.focus();
     await expect(name).toBeFocused();
-    expect(await name.locator('.filename').evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+    await expect(name).toHaveAttribute('title', longNames[0]);
+    await expect(name.locator('.filename-extension')).toHaveText('.pdf');
+    expect(await row.boundingBox()).toEqual(restingBox);
     const checkbox = page.getByRole('checkbox', { name: `Select ${longNames[0]}`, exact: true });
     await checkbox.focus();
     await page.keyboard.press('Space');
@@ -47,7 +51,14 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
     await expect(checkbox).not.toBeChecked();
     await expect(checkbox).toBeFocused();
-    expect(await name.locator('.filename').evaluate(el => getComputedStyle(el).whiteSpace)).toBe('normal');
+    expect(await row.boundingBox()).toEqual(restingBox);
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    const stem = name.locator('.filename-base');
+    const extension = name.locator('.filename-extension');
+    await expect.poll(() => stem.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await extension.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(name).toHaveAccessibleName(`Preview ${longNames[0]}`);
   });
 
   for (const [fixture, fileNames] of [['long', longNames], ['everyday', ['2026-11 Mortgage statement.pdf', 'Family holiday photos - Cornwall - selected originals.jpg']]] as const) {
