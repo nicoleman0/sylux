@@ -1035,7 +1035,7 @@
 
   function clearCompletedFeedback(uploadCompletionAtBoundary = uploadCompletionRevision): void {
     feedbackRevision++;
-    archiveFeedbackMinHeight = 0;
+    archiveFeedbackSpace = null;
     if (!removalSubmitting) removalPreview = null;
     if (!pendingCopy) copyRecoveryMessage = '';
     notice = ''; actionNotice = ''; removalError = ''; removalSelection = [];
@@ -1748,7 +1748,7 @@
     sharedView = null; sharedLocation = { folder: '', file: undefined };
     webdavAvailable = false; webdavOpen = false; webdavTrigger = null;
     clearSearch();
-    archiveBusy = false; archiveTargets = []; archiveFeedbackMinHeight = 0;
+    archiveBusy = false; archiveTargets = []; archiveFeedbackSpace = null;
     actionNotice = ''; compactUnresolvedUpload = false;
     workspaceRefreshing = false; workspaceRefreshRequest++; folderRetryBusy = false; moveCloseRefreshBusy = false; entriesFolderId = '';
     bulkAction = null; bulkTargets = []; bulkReport = null; bulkBusy = false; bulkNeedsRefresh = false; bulkError = '';
@@ -3203,6 +3203,7 @@
   }
 
   async function download(entry: Entry): Promise<void> {
+    if (!archiveBusy) archiveFeedbackSpace = null;
     try {
       const anchor = document.createElement('a');
       anchor.href = listing.downloadUrl(entry.id);
@@ -3216,8 +3217,11 @@
 
   let archiveBusy = $state(false);
   let archiveTargets = $state<string[]>([]);
-  let archiveFeedback: HTMLDivElement | undefined = $state();
-  let archiveFeedbackMinHeight = $state(0);
+  let workspaceFeedbackAbove: HTMLDivElement | undefined = $state();
+  let workspaceFeedbackBelow: HTMLDivElement | undefined = $state();
+  let archiveFeedbackSpace = $state<{ above: number; below: number; outcome?: string } | null>(null);
+  const showArchiveFeedbackSpace = $derived(filesView && archiveFeedbackSpace &&
+    (archiveBusy || (notice !== '' && notice === archiveFeedbackSpace.outcome)));
   function archiveFailure(error: unknown): string {
     if (error instanceof HttpError && error.code === 'archive_entry_limit') return `Too many items to download together. The limit is ${(error.details?.limit ?? 10000).toLocaleString()} files and folders, including folder contents. Download smaller groups.`;
     if (error instanceof HttpError && error.code === 'archive_name_conflict') return 'Two selected items have the same name. Download them separately.';
@@ -3228,10 +3232,11 @@
     if (archiveBusy || !targets.length) return;
     if (targets.length === 1 && targets[0].kind === 'file') return download(targets[0]);
     const generation = sessionGeneration;
-    // Keep the old notice's space so the browser cannot clamp scroll during its replacement.
-    const previousHeight = filesView && notice ? archiveFeedback?.getBoundingClientRect().height ?? 0 : 0;
+    // Clearing feedback can move the rows or shorten the page at maximum scroll.
+    const above = filesView ? workspaceFeedbackAbove?.getBoundingClientRect().height ?? 0 : 0;
+    const below = filesView && notice ? workspaceFeedbackBelow?.getBoundingClientRect().height ?? 0 : 0;
     clearCompletedFeedback();
-    archiveFeedbackMinHeight = previousHeight;
+    if (above || below) archiveFeedbackSpace = { above, below };
     archiveBusy = true; archiveTargets = targets.map((entry) => entry.id);
     const feedback = feedbackRevision;
     try {
@@ -3242,10 +3247,14 @@
       anchor.rel = 'noopener';
       anchor.download = ticket.name;
       anchor.click();
-      if (feedback === feedbackRevision) notice = 'Download requested. Check your browser for progress.';
+      if (feedback === feedbackRevision) setArchiveOutcome('Download requested. Check your browser for progress.');
     } catch (error) {
-      if (generation === sessionGeneration && feedback === feedbackRevision) notice = archiveFailure(error);
+      if (generation === sessionGeneration && feedback === feedbackRevision) setArchiveOutcome(archiveFailure(error));
     } finally { if (generation === sessionGeneration) { archiveBusy = false; archiveTargets = []; } }
+  }
+  function setArchiveOutcome(message: string): void {
+    notice = message;
+    if (archiveFeedbackSpace) archiveFeedbackSpace.outcome = message;
   }
 
   async function openFolder(folder: Folder): Promise<boolean> {
@@ -3415,6 +3424,8 @@
                   onresume={openPreview} onsaved={textEditSaved} />
               {/if}
             {/key}
+        <div class={filesView ? 'flow-root' : 'contents'} bind:this={workspaceFeedbackAbove}
+          style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.above ? `${archiveFeedbackSpace.above}px` : undefined}>
             {#if actionNotice}
               {#key feedbackRevision}<div class="action-feedback workspace-feedback">
                 <p role="status"><CheckIcon aria-hidden="true" /><span>{actionNotice}</span></p>
@@ -3533,6 +3544,7 @@
             {#if uploadReportDismissible(report.results)}<Button variant="ghost" size="icon" aria-label="Dismiss checked results" title="Dismiss checked results" onclick={() => dismissUploadReport(report.id)}><XIcon /></Button>{/if}
           </section>
         {/each}
+        </div>
         <p id="route-status" class="sr-only" aria-live="polite" aria-atomic="true">
           {#if announcePendingRoute}
             {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Loading storage use…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening Libraries…' : 'Opening files…'}
@@ -3747,7 +3759,8 @@
             {@render publicLinksStatus()}
           </section>
         {/if}
-            <div class="flow-root" bind:this={archiveFeedback} style:min-block-size={filesView && (archiveBusy || notice) && archiveFeedbackMinHeight ? `${archiveFeedbackMinHeight}px` : undefined}>
+            <div class="flow-root" bind:this={workspaceFeedbackBelow}
+              style:min-block-size={showArchiveFeedbackSpace && archiveFeedbackSpace?.below ? `${archiveFeedbackSpace.below}px` : undefined}>
               <div id="archive-progress" aria-live="polite">
                 {#if archiveBusy}<p class="workspace-feedback">Preparing download…</p>{/if}
               </div>

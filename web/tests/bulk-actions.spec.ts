@@ -619,6 +619,66 @@ for (const surface of ['Files', 'Search'] as const) {
   }
 }
 
+for (const action of ['Trash', 'Move'] as const) {
+  const touch = action === 'Trash';
+  test.describe(`archive preparation after ${action}`, () => {
+    test.use({ viewport: { width: touch ? 390 : 1440, height: 900 }, hasTouch: touch, isMobile: touch });
+
+    test('clears the completed report without moving checkbox targets', async ({ page }) => {
+      const backend = await installBulkBackend(page);
+      backend.entries.push({ id: 'extra', parent_id: 'root', name: 'extra.bin', kind: 'file', size: 1, etag: '"extra:1"' });
+      await select(page, 'gamma.bin');
+      if (action === 'Trash') await trashSelected(page);
+      else await moveSelected(page);
+      const report = page.getByRole('region', { name: `${action} results` });
+      await expect(report.getByRole('status')).toHaveText(touch ? 'Moved to trash' : 'Moved to Destination');
+      await expect(page.getByRole('checkbox', { name: 'Select gamma.bin', exact: true })).toHaveCount(0);
+      await select(page, 'alpha.bin', 'beta.bin');
+
+      const toolbar = page.getByRole('group', { name: 'Selected items' });
+      const download = toolbar.getByRole('button', { name: 'Download', exact: true });
+      const target = page.getByRole('checkbox', { name: 'Select extra.bin', exact: true });
+      await expect(target).toBeInViewport({ ratio: 1 });
+      const before = (await target.boundingBox())!;
+      const requests: string[][] = [];
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/archives', async route => {
+        requests.push(route.request().postDataJSON().entry_ids);
+        await held;
+        await route.fulfill({ status: 500, json: { code: 'internal' } });
+      });
+      try {
+        if (touch) await download.tap();
+        else await download.click();
+        await expect.poll(() => requests).toEqual([['alpha', 'beta']]);
+        await expect(report).toHaveCount(0);
+        await expect(page.getByText('Preparing download…', { exact: true })).toHaveCount(1);
+        await expect(toolbar.locator('button[aria-busy="true"]')).toBeDisabled();
+        expect(await target.boundingBox()).toEqual(before);
+        const x = before.x + before.width / 2;
+        const y = before.y + before.height / 2;
+        if (touch) await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
+        const checked = page.getByRole('table', { name: 'Files in current folder' }).locator('[data-entry-id]:has(input:checked)');
+        await expect.poll(() => checked.evaluateAll(rows => rows.map(row => row.getAttribute('data-entry-id')))).toEqual(['alpha', 'beta', 'extra']);
+        expect(requests).toEqual([['alpha', 'beta']]);
+      } finally {
+        release();
+      }
+      const outcome = page.getByRole('status').filter({ hasText: 'Download could not be started.' });
+      await expect(outcome).toHaveCount(1);
+      await expect(page.getByText('Preparing download…', { exact: true })).toHaveCount(0);
+      await expect(download).toBeEnabled();
+      expect(await target.boundingBox()).toEqual(before);
+      if (touch) await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
+      else await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
+      await expect(outcome).toHaveCount(0);
+      await expect(toolbar).toHaveCount(0);
+    });
+  });
+}
+
 test('empty Files and Search tables have no selection toolbar row or cell', async ({ page }) => {
   await installBulkBackend(page);
   await page.getByRole('button', { name: 'Open Destination', exact: true }).click();
