@@ -4219,10 +4219,13 @@
   .workspace-status:not(.routine-feedback) { position: absolute; }
   @media (width > 480px) {
     .workspace-header:has(.routine-feedback) [data-slot="workspace-location-label"] { display: none; }
+    /* Match the old in-location gap so the text keeps the width it had. */
+    .workspace-status.routine-feedback { margin-inline-start: -8px; align-self: flex-start; margin-block-start: 10px; }
   }
   .header-actions { flex-shrink: 0; }
-  .routine-feedback { flex: 1; gap: 8px; }
-  .routine-feedback p { gap: 6px; align-items: flex-start; max-block-size: 3lh; overflow-y: auto; line-height: 1.25; }
+  .routine-feedback { flex: 1; gap: 4px; align-items: flex-start; }
+  /* Long results hang below the header instead of scrolling or moving rows. */
+  .routine-feedback p { position: relative; z-index: 1; gap: 6px; align-items: flex-start; flex: 1; padding-block: 9px 0; background: var(--background); max-block-size: min(50dvh, 12lh); overflow-y: auto; line-height: 1.25; }
   .routine-feedback p :global(svg) { margin-block-start: 2px; }
   .routine-feedback :global(button) { flex-shrink: 0; }
   @media (pointer: coarse) {
@@ -4233,7 +4236,7 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       /* Reserve room for routine notices so selection and archive do not move the rows. */
-      grid-template-rows: 56px minmax(max(3lh, var(--control-height-touch)), auto);
+      grid-template-rows: 56px max(3lh, var(--control-height-touch));
       height: auto;
       gap: 0 12px;
       line-height: 1.25;
@@ -4241,10 +4244,11 @@
     .workspace-header .workspace-status {
       position: static;
       grid-area: 2 / 1 / 3 / -1;
+      margin: 0;
     }
     .workspace-header .workspace-location { min-width: 0; }
     .header-actions { grid-area: 1 / 2; }
-    .routine-feedback p { max-block-size: none; overflow: visible; }
+    .routine-feedback p { padding-block: 2px 0; }
   }
   .file-drop-region { border-radius: var(--radius-lg); }
   .file-drop-region[data-drop-active="true"] { outline: 2px solid var(--primary); outline-offset: -2px; }

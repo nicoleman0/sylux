@@ -173,6 +173,67 @@ async function expectStatusToFit(status: import('@playwright/test').Locator): Pr
   })).toBe(true);
 }
 
+const longLibraries = {
+  // 87 and 255 ASCII characters (the 255-byte product limit) with no break opportunity.
+  unbroken: 'StudioNorthProductionEditorialReviewSupplierHandoverFinalDelivery2026Q4ArchiveReference',
+  limit: `Limit${'x'.repeat(250)}`,
+  spaced: 'Studio North production files for editorial review, supplier handover and final delivery',
+  longSpaced: 'Studio North production files for editorial review, supplier handover and final delivery and region-wide quarterly inventory approvals',
+};
+
+for (const [label, library] of Object.entries(longLibraries)) {
+  for (const width of [320, 390, 480, 481, 500, 620, 800, 1280]) {
+    for (const touch of width <= 620 ? [true, false] : [false]) {
+      test.describe(`full upload destination keeps rows still: ${label} library at ${width}px ${touch ? 'touch' : 'mouse'}`, () => {
+      test.use({ viewport: { width, height: 760 }, hasTouch: touch });
+      test('upload result', async ({ page, browserName }) => {
+        test.skip(touch && browserName !== 'chromium', 'Only Chromium reports a coarse pointer for emulated touch.');
+        {
+          await login(page, 0, library);
+          const live = page.locator('#file-action-status');
+          const rowCheck = '.file-row .entry-selection';
+          const probe = () => page.evaluate((selector) => ({
+            header: document.querySelector('.workspace-header')!.getBoundingClientRect().height,
+            check: document.querySelector(selector)!.getBoundingClientRect().top + scrollY,
+            overflow: document.documentElement.scrollWidth - innerWidth,
+          }), rowCheck);
+          const idle = await probe();
+          await page.locator('#upload-file').setInputFiles({ name: 'Zulu.txt', mimeType: 'text/plain', buffer: Buffer.from('upload fixture') });
+          await expect(live).toHaveText(`Uploaded to ${library}`);
+          const fit = () => live.evaluate(node => {
+            const message = node.querySelector('span')!.getBoundingClientRect();
+            return { scroll: node.scrollHeight - node.clientHeight, left: message.left, right: message.right, viewport: innerWidth,
+              coarse: matchMedia('(pointer: coarse)').matches };
+          });
+          await expect.poll(async () => (await fit()).scroll).toBeLessThanOrEqual(0);
+          const shown = await fit();
+          expect(shown.left).toBeGreaterThanOrEqual(0);
+          expect(shown.right).toBeLessThanOrEqual(shown.viewport);
+          expect(shown.coarse).toBe(touch);
+          const landed = await probe();
+          expect(landed.check).toBe(idle.check);
+          expect(landed.header).toBe(idle.header);
+          expect(landed.overflow).toBeLessThanOrEqual(0);
+          // A result that hangs below the header must not cover the first row.
+          const gap = await page.evaluate((selector) => document.querySelector(selector)!.getBoundingClientRect().top - document.querySelector('#file-action-status')!.getBoundingClientRect().bottom, rowCheck);
+          expect(gap).toBeGreaterThanOrEqual(0);
+          const dismiss = page.getByRole('button', { name: /^Dismiss (notification|results)$/ });
+          const box = (await dismiss.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(touch ? 44 : 28);
+          if (touch) expect(box.width).toBeGreaterThanOrEqual(44);
+          await dismiss.focus();
+          await page.keyboard.press('Enter');
+          await expect(live).toHaveText('');
+          const cleared = await probe();
+          expect(cleared.check).toBe(idle.check);
+          expect(cleared.header).toBe(idle.header);
+        }
+      });
+      });
+    }
+  }
+}
+
 for (const [width, height] of [[1280, 850], [390, 760], [320, 760]]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`one routine file status after upload and rename at ${width}px in ${theme}`, async ({ page, browserName }) => {
