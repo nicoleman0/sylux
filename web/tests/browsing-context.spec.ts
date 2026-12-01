@@ -1,4 +1,4 @@
-import { chooseFolderSort, folderSortHeader } from './fixtures/folder-sort';
+import { chooseCompactFolderSort, chooseFolderSort, compactFolderSort, folderSortHeader } from './fixtures/folder-sort';
 import { expect, test, type Page } from '@playwright/test';
 import type { Entry, Folder } from '../src/lib/listing';
 import { parseLocation, savedContext } from '../src/lib/browsing-context';
@@ -155,7 +155,8 @@ for (const theme of ['light', 'dark']) {
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ colorScheme: theme as 'light' | 'dark' });
       await backend(page); await page.goto('/#files/root'); await signIn(page);
-      await chooseFolderSort(page, 'Size', 'descending');
+      if (width === 390) await chooseCompactFolderSort(page, 'Size, largest first');
+      else await chooseFolderSort(page, 'Size', 'descending');
       await page.getByLabel('Search files and folders').fill('Match');
       await expect(page.getByRole('region', { name: 'Search results' })).toBeVisible();
       await page.getByRole('button', { name: 'Next page', exact: true }).click();
@@ -175,7 +176,8 @@ for (const theme of ['light', 'dark']) {
       await page.screenshot({ path: test.info().outputPath(`sylux-context-${width}-${theme}.png`), fullPage: false });
       await page.goForward();
       await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-      await expect(folderSortHeader(page, 'Size')).toHaveAttribute('aria-sort', 'descending');
+      if (width === 390) await expect(compactFolderSort(page)).toHaveAccessibleName('Sort: Size, largest first');
+      else await expect(folderSortHeader(page, 'Size')).toHaveAttribute('aria-sort', 'descending');
     });
   }
 }
