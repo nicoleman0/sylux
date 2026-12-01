@@ -3347,7 +3347,7 @@
         </Button>
         <Button variant="outline" size="sm" aria-label="Move selected" disabled={fileMutationDisabled} onclick={(event) => beginBulk('move', event.currentTarget)}>Move</Button>
         <Button variant="outline" size="sm" aria-label="Move to Trash" disabled={fileMutationDisabled} onclick={(event) => beginBulk('trash', event.currentTarget)}>
-          <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact">Trash</span>
+          <span class="selection-label-wide">Move to Trash</span><span class="selection-label-compact selection-trash-label">Move to Trash</span>
         </Button>
       </div>
     {:else if showSummary}

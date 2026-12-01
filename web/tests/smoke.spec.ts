@@ -499,14 +499,14 @@ test('successful search refresh clears move uncertainty', async ({ page }) => {
   await page.getByRole('button', { name: 'Create folder' }).click();
   await page.getByLabel('Search files and folders').fill('Welcome');
   await page.getByRole('button', { name: 'Options for Welcome.txt' }).click();
-  await page.getByRole('menuitem', { name: 'Move' }).click();
+  await page.getByRole('menuitem', { name: 'Move', exact: true }).click();
   await page.getByLabel('Destination folders').getByRole('button', { name: 'Work' }).click();
   await page.getByRole('button', { name: 'Move here' }).click();
   await expect(page.getByRole('button', { name: 'Close and refresh files' })).toBeVisible();
   await page.getByRole('button', { name: 'Close and refresh files' }).click();
   await expect(page.getByRole('button', { name: 'Options for Welcome.txt' })).toBeVisible();
   await page.getByRole('button', { name: 'Options for Welcome.txt' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Move' })).toBeEnabled();
+  await expect(page.getByRole('menuitem', { name: 'Move', exact: true })).toBeEnabled();
 });
 
 test('narrow viewport keeps sign-in visible', async ({ page }) => {
@@ -560,9 +560,9 @@ test('delete confirmation and restore work at mobile width', async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
   await page.getByRole('button', { name: 'Options for Welcome.txt', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('Move this file to trash. You can restore it later.');
-  await page.getByRole('button', { name: 'Move to trash' }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('Move this file to Trash. You can restore it to its original location later.');
+  await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(page.locator('.file-row').filter({ hasText: 'Welcome.txt' })).toHaveCount(0);
   await page.locator('[data-slot=sidebar-trigger]').click();
   await page.getByRole('button', { name: 'Trash', exact: true }).click();
@@ -1382,12 +1382,12 @@ test('mobile delete failure, cancellation, confirmation and restore keep focus r
   await page.route('**/entries/file-1', (route) => route.fulfill({ status: 412, json: { code: 'stale_etag' } }));
   const trigger = page.getByRole('button', { name: 'Options for Welcome.txt', exact: true });
   await trigger.click();
-  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-  await page.getByRole('button', { name: 'Move to trash' }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+  await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('This item changed. Refresh the folder before trying again.');
   await page.keyboard.press('Escape'); await expect(trigger).toBeFocused();
   await page.unroute('**/entries/file-1');
-  await trigger.click(); await page.getByRole('menuitem', { name: 'Delete', exact: true }).click(); await page.getByRole('button', { name: 'Move to trash' }).click();
+  await trigger.click(); await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click(); await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeFocused();
   await page.locator('[data-slot=sidebar-trigger]').click();
   await page.getByRole('button', { name: 'Trash', exact: true }).click();

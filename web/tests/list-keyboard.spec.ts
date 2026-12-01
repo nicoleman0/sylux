@@ -150,7 +150,7 @@ test('F2 renames and Delete asks before trashing the focused item', async ({ pag
 
   await item(page, 'delta').focus();
   await page.keyboard.press('Delete');
-  const confirm = page.getByRole('dialog', { name: 'Delete delta.txt?' });
+  const confirm = page.getByRole('dialog', { name: 'Move delta.txt to Trash?' });
   await expect(confirm).toBeVisible();
   expect(backend.trashed).toEqual([]);
   await page.keyboard.press('Escape');
@@ -158,7 +158,7 @@ test('F2 renames and Delete asks before trashing the focused item', async ({ pag
   await expect(item(page, 'delta')).toBeFocused();
   expect(backend.trashed).toEqual([]);
   await page.keyboard.press('Delete');
-  await confirm.getByRole('button', { name: 'Move to trash' }).click();
+  await confirm.getByRole('button', { name: 'Move to Trash' }).click();
   await expect.poll(() => backend.trashed).toEqual(['delta']);
 });
 

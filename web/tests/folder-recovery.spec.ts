@@ -145,7 +145,7 @@ async function navigate(page: Page, destination: 'Files' | 'Trash' | 'Account') 
 
 async function confirmTrash(page: Page, name = 'Tree') {
   await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('folder and its contents');
   return dialog;
@@ -159,9 +159,9 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(store.mutations).toEqual([]);
     await confirmTrash(page); store.hold();
-    const button = page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true });
+    const button = page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true });
     await button.focus(); await page.keyboard.press('Enter');
-    await expect(page.getByRole('button', { name: 'Moving to trash…', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Moving to Trash…', exact: true })).toBeDisabled();
     await expect(page.getByRole('dialog')).toHaveAttribute('aria-busy', 'true');
     expect(store.mutations).toHaveLength(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -191,7 +191,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
 
 for (const [status, apply] of [[503, false], [503, true], [-1, true]] as const) test(`unknown trash inspects current state without retry, status=${status}, applied=${apply}`, async ({ page }) => {
   const store = await backend(page); store.fail(status, apply);
-  await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const result = page.getByRole('region', { name: 'Unconfirmed file action' });
   await expect(result).toContainText('Outcome unconfirmed');
   await navigate(page, 'Account'); await expect(result).toBeVisible();
@@ -253,8 +253,8 @@ test('1000-entry mock tree acknowledges one pending action before completion', a
   const store = await backend(page, true); expect(store.entries).toHaveLength(1000);
   await confirmTrash(page); store.hold();
   const start = performance.now();
-  await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Moving to trash…', exact: true })).toBeDisabled();
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Moving to Trash…', exact: true })).toBeDisabled();
   const pendingMs = performance.now() - start;
   expect(store.entries.filter(entry => entry.deleted)).toHaveLength(0);
   const completionStart = performance.now(); store.release();
@@ -292,7 +292,7 @@ test('unconfirmed long names wrap on narrow screens in both themes', async ({ pa
   await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
   store.fail(503);
   await confirmTrash(page, name);
-  await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const result = page.getByRole('region', { name: 'Unconfirmed file action' });
   await expect(result).toBeVisible();
   for (const theme of ['light', 'dark'] as const) {
@@ -316,7 +316,7 @@ for (const reverse of [false, true]) for (const lostReply of [false, true]) test
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('listitem')).toHaveCount(1);
   await expect(dialog).toContainText('Folders include their contents');
-  await dialog.getByRole('button', { name: 'Move to trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const result = page.getByRole('region', { name: 'Trash results', exact: true });
   if (lostReply) {
     await expect(result).toContainText('1 unconfirmed');
@@ -347,7 +347,7 @@ for (const [status, apply] of [[503, false], [503, true], [-1, false], [-1, true
 });
 
 test('inspection keeps a visible recovery route when the following root refresh fails', async ({ page }) => {
-  const store = await backend(page); store.fail(503, true); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  const store = await backend(page); store.fail(503, true); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   store.rootReadFail(true);
   const result = page.getByRole('region', { name: 'Unconfirmed file action' });
   await result.getByRole('button', { name: 'Check Files and Trash', exact: true }).click();
@@ -361,7 +361,7 @@ test('inspection keeps a visible recovery route when the following root refresh 
 });
 
 test('inspection does not move focus away from a newer interaction', async ({ page }) => {
-  const store = await backend(page); store.fail(503); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  const store = await backend(page); store.fail(503); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   store.holdRootRead();
   const result = page.getByRole('region', { name: 'Unconfirmed file action' });
   await result.getByRole('button', { name: 'Check Files and Trash', exact: true }).click();
@@ -409,7 +409,7 @@ test('prototype create and replacement commits replay stored results before name
 });
 
 test('a newer destination keeps its focus while inspection waits for a read', async ({ page }) => {
-  const store = await backend(page); store.fail(503); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to trash', exact: true }).click();
+  const store = await backend(page); store.fail(503); await confirmTrash(page); await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   store.holdRootRead();
   const result = page.getByRole('region', { name: 'Unconfirmed file action' });
   await result.getByRole('button', { name: 'Check Files and Trash', exact: true }).click();
