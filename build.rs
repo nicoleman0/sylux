@@ -1,4 +1,5 @@
-use std::{env, fs, path::Path};
+use flate2::{Compression, write::GzEncoder};
+use std::{env, fs, io::Write, path::Path};
 
 fn main() {
     let root = Path::new("web/dist");
@@ -6,9 +7,10 @@ fn main() {
     let mut files = Vec::new();
     collect(root, root, &mut files);
     files.sort();
-    let out = Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR")).join("web_assets.rs");
-    let mut generated = String::from("pub static WEB_ASSETS: &[(&str, &[u8], &str)] = &[\n");
-    for file in files {
+    let out = env::var_os("OUT_DIR").expect("OUT_DIR");
+    let out = Path::new(&out);
+    let mut generated = String::from("static WEB_ASSETS: &[Asset] = &[\n");
+    for (index, file) in files.into_iter().enumerate() {
         let relative = file
             .strip_prefix(root)
             .expect("asset under dist")
@@ -16,11 +18,11 @@ fn main() {
             .replace('\\', "/");
         let path = file.canonicalize().expect("canonical asset path");
         println!("cargo:rerun-if-changed={}", path.display());
-        let mime = match file
+        let extension = file
             .extension()
             .and_then(|extension| extension.to_str())
-            .unwrap_or("")
-        {
+            .unwrap_or("");
+        let mime = match extension {
             "html" => "text/html; charset=utf-8",
             "js" | "mjs" => "text/javascript; charset=utf-8",
             "css" => "text/css; charset=utf-8",
@@ -36,13 +38,28 @@ fn main() {
             "txt" => "text/plain; charset=utf-8",
             _ => "application/octet-stream",
         };
+        // Vite emits fingerprinted bundles under assets/. Stable URLs live outside it.
+        let gzip = if relative.starts_with("assets/") && matches!(extension, "js" | "mjs" | "css") {
+            let bytes = fs::read(&path).expect("read asset for gzip");
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&bytes).expect("compress asset");
+            let compressed = encoder.finish().expect("finish gzip asset");
+            if compressed.len() < bytes.len() {
+                let variant = out.join(format!("web-asset-{index}.gz"));
+                fs::write(&variant, compressed).expect("write gzip asset");
+                format!("Some(include_bytes!({variant:?}))")
+            } else {
+                "None".to_owned()
+            }
+        } else {
+            "None".to_owned()
+        };
         generated.push_str(&format!(
-            "    ({relative:?}, include_bytes!({:?}) as &[u8], {mime:?}),\n",
-            path
+            "    Asset {{ name: {relative:?}, identity: include_bytes!({path:?}), mime: {mime:?}, gzip: {gzip} }},\n",
         ));
     }
     generated.push_str("];\n");
-    fs::write(out, generated).expect("write generated asset table");
+    fs::write(out.join("web_assets.rs"), generated).expect("write generated asset table");
 }
 
 fn collect(root: &Path, dir: &Path, files: &mut Vec<std::path::PathBuf>) {
