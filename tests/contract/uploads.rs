@@ -1879,12 +1879,13 @@ async fn binary_upload_commits_fixed_metadata_and_downloads_exact_bytes() {
             "GET",
             &format!("/entries/{entry_id}/content"),
             Some(&owner_auth()),
-            &[],
+            &[("Accept-Encoding", "gzip, br".to_owned())],
             Vec::new(),
         )
         .await;
     assert_eq!(downloaded.status, 200, "{}", downloaded.text());
     assert_eq!(downloaded.body.as_ref(), bytes);
+    assert_eq!(downloaded.header("content-encoding"), None);
     assert_eq!(
         downloaded.header("content-type"),
         Some("application/octet-stream")
@@ -2396,12 +2397,16 @@ async fn authorized_head_ranges_conditionals_and_cross_account_denial_are_exact(
             "GET",
             &path,
             Some(&owner_auth()),
-            &[("Range", "bytes=2-6".to_owned())],
+            &[
+                ("Range", "bytes=2-6".to_owned()),
+                ("Accept-Encoding", "gzip, br".to_owned()),
+            ],
             Vec::new(),
         )
         .await;
     assert_eq!(range.status, 206);
     assert_eq!(range.body.as_ref(), &bytes[2..=6]);
+    assert_eq!(range.header("content-encoding"), None);
     assert_eq!(
         range.header("content-range"),
         Some(format!("bytes 2-6/{}", bytes.len()).as_str())
