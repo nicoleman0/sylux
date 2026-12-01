@@ -79,7 +79,7 @@ test('keyboard-only sign-in exposes named fields and a visible focus indicator',
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: /sign in/i })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeFocused();
 });
 
 test('folder, upload, rename, and logout controls have accessible names', { annotation: { type: 'harness_case', description: 'accessibility_control_names' } }, async () => {
@@ -209,7 +209,7 @@ test('created account can sign in through verified TLS', { annotation: { type: '
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeVisible();
-  await expect(page.getByText('No libraries yet.')).toBeVisible();
+  await expect(page.getByText('Create a library to store your files and folders.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New library', exact: true })).toBeEnabled();
 });
 
@@ -256,6 +256,7 @@ test('bundled Appearance previews and applies saved accents in both themes', {
     await page.reload();
     await expect(signInButton).toHaveCSS('background-color', expected);
     await submitSignIn();
+    await page.getByRole('button', { name: 'Libraries', exact: true }).click();
     await expect(newLibrary).toHaveCSS('background-color', expected);
     await openAppearance();
     await expect(accent).toHaveValue(color);

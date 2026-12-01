@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { mockPrivateLibraries, signInLibraryOwner } from './fixtures/private-libraries';
 
-test('library creation returns focus and a library opens from its keyboard-reachable link', async ({ page }) => {
+test('library creation focuses the new root and Back restores the keyboard-reachable chooser', async ({ page }) => {
   await mockPrivateLibraries(page);
   await page.goto('/#libraries');
   await signInLibraryOwner(page);
@@ -14,8 +14,10 @@ test('library creation returns focus and a library opens from its keyboard-reach
   await dialog.getByLabel('Library name').fill('Reading');
   await dialog.getByLabel('Library name').press('Enter');
   await expect(dialog).toBeHidden();
-  await expect(create).toBeFocused();
-  await expect(page.getByRole('status').filter({ hasText: 'Created Reading.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Reading', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Upload files' })).toBeInViewport();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
   const link = page.getByRole('link', { name: 'Reading', exact: true });
   await link.focus();
   await expect(link).toHaveCSS('outline-style', 'solid');

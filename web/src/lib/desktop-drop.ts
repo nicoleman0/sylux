@@ -56,7 +56,7 @@ export function snapshotDesktopDrop(data: DataTransfer): (canceled?: () => boole
     for (const item of items) {
       const entry = item.webkitGetAsEntry?.() as DropEntry | null;
       const source = entry ?? item.getAsFile();
-      if (!source) throw new Error('A dropped item could not be read. Try Choose files instead.');
+      if (!source) throw new Error('A dropped item could not be read. Try Upload files instead.');
       sources.push(source);
     }
   } else sources.push(...Array.from(data.files));
@@ -83,7 +83,7 @@ export function snapshotDesktopDrop(data: DataTransfer): (canceled?: () => boole
           if (!entries.length) break;
           for (const entry of entries) await visit(entry, path);
         }
-      } else throw new Error(`Could not read ${path.join('/')}. Try Choose files instead.`);
+      } else throw new Error(`Could not read ${path.join('/')}. Try Upload files instead.`);
     }
     try {
       for (const source of sources) await visit(source, []);

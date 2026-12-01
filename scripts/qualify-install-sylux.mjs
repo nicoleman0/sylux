@@ -73,11 +73,11 @@ async function signIn(page) {
   await page.getByLabel('Account name').fill(handle);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: publishedBeta9 ? 'Files' : 'Libraries', level: 1, exact: true })).toBeVisible();
+  if (publishedBeta9) await expect(page.getByRole('heading', { name: 'Files', level: 1, exact: true })).toBeVisible();
 }
 
 async function createFirstLibrary(page) {
-  await expect(page.getByText('No libraries yet.', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^(No libraries yet\.|Create a library to store your files and folders\.)$/)).toBeVisible();
   await page.getByRole('button', { name: 'New library', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'New library', exact: true });
   await dialog.getByLabel('Library name').fill(libraryName);
@@ -86,8 +86,11 @@ async function createFirstLibrary(page) {
 }
 
 async function openLibrary(page) {
-  await page.getByRole('link', { name: libraryName, exact: true }).click();
-  await expect(page.getByRole('heading', { name: libraryName, level: 1, exact: true })).toBeVisible();
+  const heading = page.getByRole('heading', { name: libraryName, level: 1, exact: true });
+  const library = page.getByRole('link', { name: libraryName, exact: true });
+  await expect(heading.or(library)).toBeVisible();
+  if (await library.isVisible()) await library.click();
+  await expect(heading).toBeVisible();
 }
 
 async function verifyDownload(page) {

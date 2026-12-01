@@ -304,8 +304,12 @@ for (const ending of ['sign-out', 'expired'] as const) {
     await expect(page.locator('.file-row, .trash-row')).toHaveCount(0);
     if (ending === 'expired') await expect(page.getByText('Your session ended. Sign in again to continue.')).toBeVisible();
     await login(page, 'other');
-    await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
-    await sidebar(page, 'Files');
+    if (ending === 'expired') {
+      await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
+      await sidebar(page, 'Files');
+    } else {
+      await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
+    }
     await expect(page.getByText('other-notes.txt', { exact: true })).toBeVisible();
     await request.fulfill({ json: list([{ ...entry('private', 'private-trash.txt'), library_name: 'Files', original_path: [] }]) });
     await expect(page.getByText('private-trash.txt', { exact: true })).toHaveCount(0);

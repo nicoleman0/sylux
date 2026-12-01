@@ -321,8 +321,8 @@ test('late restoration from an old login cannot render or focus in another accou
   await canceled; release();
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(page.getByRole('heading', { name: 'Old account folder', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeFocused();
-  await expect(page.getByLabel('Search files and folders')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused();
+  await expect(page.getByLabel('Search files and folders')).toBeVisible();
 });
 
 test('clearing a restored search fetches its underlying saved browsing page', async ({ page }) => {
@@ -369,7 +369,7 @@ test('transient ancestry failure retains requested URL, blocks mutations and ret
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await pending;
   await expect(page.getByRole('button', { name: 'New folder', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Choose files', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeDisabled();
   await expect(page.getByLabel('Search files and folders')).toBeDisabled();
   await expect(page.getByRole('button', { name: /^Sort by/ })).toHaveCount(0);
   release();
