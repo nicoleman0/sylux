@@ -36,6 +36,7 @@
   --secondary-foreground: #5142a6;
   --muted: #f6f6fa;
   --muted-foreground: #5f6274;
+  --row-action: #f6f6fa;
   --accent: #e3def7;
   --accent-foreground: #5142a6;
   --destructive: #a12d35;
@@ -66,6 +67,7 @@
   --secondary-foreground: #b9abfa;
   --muted: #1e202b;
   --muted-foreground: #acafc3;
+  --row-action: #2c2e38;
   --accent: #3b3157;
   --accent-foreground: #b9abfa;
   --destructive: #f7adb6;

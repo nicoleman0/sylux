@@ -26,7 +26,7 @@
 
 <DropdownMenu.Root bind:open onOpenChange={(value) => { if (value) openingDialog = false; }}>
   <DropdownMenu.Trigger {disabled} bind:ref={trigger}>
-    {#snippet child({ props })}<Button {...props} variant="ghost" size="icon" class="size-11" aria-label={`Actions for ${account.handle}`} title={`Actions for ${account.handle}`}><EllipsisIcon /></Button>{/snippet}
+    {#snippet child({ props })}<Button {...props} variant="ghost" size="icon" class="row-action-trigger size-11" aria-label={`Actions for ${account.handle}`} title={`Actions for ${account.handle}`}><EllipsisIcon /></Button>{/snippet}
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>
     <DropdownMenu.Content preventScroll={false} sideOffset={4} align="end" class="bg-popover text-popover-foreground z-50 min-w-48 max-w-72 rounded-md border p-1 shadow-md outline-none" onCloseAutoFocus={(event) => { if (openingDialog) event.preventDefault(); }}>

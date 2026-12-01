@@ -37,7 +37,7 @@
 <DropdownMenu.Root bind:open onOpenChange={(value) => { if (value) openingDialog = false; }}>
   <DropdownMenu.Trigger {disabled} bind:ref={trigger}>
     {#snippet child({ props })}
-      <Button {...props} variant="ghost" size="icon" class="size-11" aria-busy={downloading} aria-label={downloading ? `Preparing download for ${entry.name}` : `Options for ${entry.name}`}>{#if downloading}<LoaderCircleIcon class="animate-spin motion-reduce:animate-none" />{:else}<EllipsisIcon />{/if}</Button>
+      <Button {...props} variant="ghost" size="icon" class="row-action-trigger size-11" aria-busy={downloading} aria-label={downloading ? `Preparing download for ${entry.name}` : `Options for ${entry.name}`}>{#if downloading}<LoaderCircleIcon class="animate-spin motion-reduce:animate-none" />{:else}<EllipsisIcon />{/if}</Button>
     {/snippet}
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>

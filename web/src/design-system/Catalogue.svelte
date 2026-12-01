@@ -24,6 +24,7 @@
     { label: 'Secondary foreground', token: '--secondary-foreground' },
     { label: 'Muted', token: '--muted' },
     { label: 'Muted foreground', token: '--muted-foreground' },
+    { label: 'Row action hover', token: '--row-action' },
     { label: 'Selection', token: '--accent' },
     { label: 'Selection foreground', token: '--accent-foreground' },
     { label: 'Dialog surface', token: '--popover' },
@@ -187,19 +188,19 @@
           <label class="entry-selection"><input type="checkbox" aria-label="Select Projects sample" bind:checked={sampleSelected} /></label>
           <div class="name-cell"><button type="button" class="item-name" onclick={() => sampleNotice = 'Folder action selected.'}><span class="folder-icon" aria-hidden="true"><FolderIcon /></span><span class="item-label"><span class="filename">Projects</span><span class="mobile-file-size" aria-hidden="true">0 B · —</span></span></button></div>
           <span class="file-modified" title="Modified date not applicable"><span class="sr-only">Modified date not applicable</span><span aria-hidden="true">—</span></span><span class="file-size">0 B</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="size-11" aria-label="Project actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
+          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Project actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
         </article>
         <article class="file-row selectable-row modified-row">
           <label class="entry-selection"><input type="checkbox" aria-label="Select Report.pdf sample" /></label>
           <div class="name-cell"><button type="button" class="item-name" onclick={() => sampleNotice = 'File action selected.'}><span aria-hidden="true"><FileIcon /></span><span class="item-label"><span class="filename">Report.pdf</span><span class="mobile-file-size" aria-hidden="true">42 KB · <time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time></span></span></button></div>
           <span class="file-modified"><time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time></span><span class="file-size">42 KB</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="size-11" aria-label="Report actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
+          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Report actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
         </article>
         <article class="file-row selectable-row modified-row">
           <label class="entry-selection"><input type="checkbox" aria-label="Select quarterly results sample" /></label>
           <div class="name-cell"><button type="button" class="item-name" title="quarterly-results-export_2026-11-14_final-review-approved.pdf" onclick={() => sampleNotice = 'File action selected.'}><span aria-hidden="true"><FileIcon /></span><span class="item-label"><span class="filename">quarterly-results-export_2026-11-14_final-review-approved.pdf</span><span class="mobile-file-size" aria-hidden="true">1.15 GB · <time datetime={sampleModified.datetime} title={sampleModified.full}>{sampleModified.compact}</time></span></span></button></div>
           <span class="file-modified"><time datetime={sampleModified.datetime} title={sampleModified.full}><span aria-hidden="true">{sampleModified.compact}</span><span class="sr-only">Modified {sampleModified.full}</span></time></span><span class="file-size">1.15 GB</span>
-          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="size-11" aria-label="Quarterly results file actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
+          <div class="options-cell"><Button.Root variant="ghost" size="icon" class="row-action-trigger size-11" aria-label="Quarterly results file actions" onclick={() => sampleNotice = 'File actions selected.'}><MoreHorizontalIcon /></Button.Root></div>
         </article>
         <div class="account-row">
           <div class="account-identity"><strong>alex</strong></div><span class="account-role">User</span>

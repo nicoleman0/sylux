@@ -142,6 +142,7 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 .file-row .options-cell > [data-slot="button"] { min-width: var(--control-height-touch); min-height: var(--control-height-touch); }
 .file-row { min-height: 44px; transition: background 140ms ease-out; }
 @media (max-width: 520px) { .file-row.search-row { grid-template-columns: minmax(0,1fr) 44px; } .search-row .file-size { display: none; } }
+.row-action-trigger[data-slot="button"]:is(:hover, [aria-expanded="true"]) { background: var(--row-action); color: var(--foreground); }
 .file-row:hover, .file-row:focus-within { background: var(--muted); }
 .file-row[draggable="true"] { cursor: grab; }
 .file-row[draggable="true"]:active { cursor: grabbing; }
@@ -378,4 +379,3 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 
 .trash-selection label { display: grid; place-items: center; min-width: 44px; min-height: var(--control-height-touch); cursor: pointer; }
 .trash-content input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--primary); }
-.dark .file-row .options-cell > [data-slot="button"]:hover { background: #12131a; }
