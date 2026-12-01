@@ -1,4 +1,4 @@
-import { chooseFolderSort, folderSortHeader } from './fixtures/folder-sort';
+import { chooseCompactFolderSort, chooseFolderSort, folderSortHeader } from './fixtures/folder-sort';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
@@ -128,14 +128,18 @@ for (const theme of ['light', 'dark'] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await installBackend(page);
-      const modified = folderSortHeader(page, 'Modified');
-      const sort = modified.getByRole('button');
-      await sort.focus();
-      await page.keyboard.press('Enter');
-      await expect(modified).toHaveAttribute('aria-sort', 'ascending');
-      await page.keyboard.press('Space');
-      await expect(modified).toHaveAttribute('aria-sort', 'descending');
-      await expect(sort).toBeFocused();
+      if (width === 375) {
+        await chooseCompactFolderSort(page, 'Modified, oldest first');
+        await chooseCompactFolderSort(page, 'Modified, newest first');
+      } else {
+        const modified = folderSortHeader(page, 'Modified');
+        const sort = modified.getByRole('button');
+        await sort.press('Enter');
+        await expect(modified).toHaveAttribute('aria-sort', 'ascending');
+        await page.keyboard.press('Space');
+        await expect(modified).toHaveAttribute('aria-sort', 'descending');
+        await expect(sort).toBeFocused();
+      }
       const row = page.getByRole('row', { name: 'Midnight.txt', exact: true });
       await expect(row.locator(width === 375 ? '.mobile-file-size time' : '.file-modified time')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

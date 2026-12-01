@@ -122,7 +122,13 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 .page-heading { margin-bottom: 16px; }
 .breadcrumb { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; color: var(--muted-foreground); font-size: var(--type-ui); margin-bottom: 12px; }
 .breadcrumb [data-slot="button"] { min-height: var(--control-height); }
-.upload-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.upload-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.upload-toolbar .folder-refresh { min-width: var(--control-height-touch); min-height: var(--control-height-touch); }
+.upload-form { display: flex; align-items: center; }
+.upload-form:has(#choose-folder) #choose-file { border-start-end-radius: 0; border-end-end-radius: 0; }
+.upload-form #choose-folder { min-width: var(--control-height-touch); border-start-start-radius: 0; border-end-start-radius: 0; }
+.upload-form [data-slot="button"]:focus-visible { position: relative; z-index: 1; }
+@media (pointer: coarse) { .folder-action-menu .menu-item { min-height: var(--control-height-touch); } }
 .narrow-sort select { min-width: 0; min-height: var(--control-height); max-width: 100%; border: 1px solid var(--input); border-radius: var(--radius-lg); background: var(--background); color: var(--foreground); padding: 0 10px; font: inherit; }
 .narrow-sort select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .narrow-sort select:disabled { opacity: .5; }
@@ -136,7 +142,6 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 .search-location-path { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .search-location .search-open-folder { min-height: var(--control-height); padding-inline: 9px; color: var(--foreground); font-family: var(--font-ui); }
 .workspace-notice { margin-top: 20px; }
-.upload-form { display: flex; align-items: center; gap: 9px; }
 .file-row, .list-head { display: grid; grid-template-columns: minmax(0,1fr) 116px 44px; align-items: center; column-gap: 16px; padding: 0 7px 0 12px; border-bottom: 1px solid var(--border); }
 .list-head { height: 35px; color: var(--muted-foreground); font-size: var(--type-meta); }
 .file-row .options-cell > [data-slot="button"] { min-width: var(--control-height-touch); min-height: var(--control-height-touch); }
@@ -210,9 +215,7 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
   .workspace-main { padding: 29px 17px 45px; }
   .workspace-main:has(> .files-content) { padding: 20px 16px 32px; }
   h1 { font-size: var(--type-page-compact); }
-  .upload-toolbar { gap: 8px; margin-bottom: 12px; }
-  .upload-form { gap: 7px; }
-  .upload-toolbar [data-slot="button"] { padding: 0 11px; font-size: var(--type-ui); }
+  .upload-toolbar [data-slot="button"] { min-width: var(--control-height-touch); min-height: var(--control-height-touch); }
   .file-row, .list-head { grid-template-columns: minmax(0,1fr) 61px 44px; gap: 8px; padding-left: 5px; padding-right: 0; }
   .file-row { min-height: 56px; }
   .item-name { gap: 8px; min-height: 44px; font-size: var(--type-ui); }
@@ -269,11 +272,14 @@ h1:focus-visible, h2:focus-visible { outline: 2px solid var(--ring); outline-off
 .entry-selection input { width: 14px; height: 14px; accent-color: var(--primary); cursor: pointer; }
 .entry-selection input:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .file-row.selected-row { background: var(--accent); }
+.compact-folder-sort { display: none; }
 @media (max-width: 620px) {
   .file-row.selectable-row, .list-head.selectable-head { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; }
   .file-row.modified-row, .list-head.modified-head { grid-template-columns: 44px minmax(0, 1fr) 44px; }
-  .list-head.folder-sort-head { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-  .folder-sort-head > :last-child { @apply sr-only; }
+  .folder-sort-head > .sort-header { display: none; }
+  .folder-options-heading { @apply sr-only; }
+  .compact-folder-sort { display: block; }
+  .compact-folder-sort [data-slot="button"] { min-height: var(--control-height-touch); }
   .modified-row > .file-modified { @apply sr-only; }
   .modified-head > .file-modified { @apply sr-only; }
   .modified-head > .file-modified .sort-heading { display: none; }

@@ -50,14 +50,22 @@ for (const surface of ['Files', 'Trash', 'Accounts'] as const) {
     // A second activation while the request is held must not dispatch again.
     await page.keyboard.press('Enter');
     expect(requests).toBe(1);
-    if (surface === 'Files') await expect(page.locator('.file-row')).toBeVisible();
+    if (surface === 'Files') {
+      await expect(button).toBeFocused();
+      await expect(page.locator('.file-row')).toBeVisible();
+    }
     if (surface === 'Trash') await expect(page.getByRole('button', { name: /Restore notes/ })).toBeVisible();
     await held!.fulfill({ status: 503, json: { code: 'unavailable' } });
     await expect(button).toBeEnabled();
     await expect(button).toHaveAttribute('aria-busy', 'false');
     await expect(page.getByRole('alert')).toContainText(/Could not/);
     await page.unroute(path);
-    await button.click();
+    if (surface === 'Files') {
+      await expect(button).toBeFocused();
+      await page.keyboard.press('Enter');
+    } else {
+      await button.click();
+    }
     await expect(button).toBeEnabled();
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
