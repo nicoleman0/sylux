@@ -46,18 +46,23 @@ for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme });
       const backend = await workspace(page);
       const size = (name: string) => page.getByRole('row', { name, exact: true }).locator(width <= 620 ? '.mobile-file-size' : ':scope > .file-size');
-      for (const name of [longName, 'Empty', 'Unavailable', 'Older response', 'Notes.txt']) {
+      for (const [name, label] of [[longName, '2 KB'], ['Empty', '0 B'], ['Unavailable', 'Size unknown'], ['Older response', 'Size unknown'], ['Notes.txt', '1 KB']]) {
         await expect(size(name)).toBeVisible();
+        await expect(size(name)).toHaveText(label);
       }
-      await expect(size(longName)).toContainText('2 KB');
-      await expect(size('Empty')).toContainText('0 B');
-      await expect(size('Unavailable')).toContainText('Size unknown');
-      await expect(size('Older response')).toContainText('Size unknown');
-      await expect(size('Notes.txt')).toContainText('1 KB');
       const open = page.getByRole('button', { name: `Open ${longName}`, exact: true });
-      await open.focus();
+      const row = page.getByRole('row', { name: longName, exact: true });
+      await row.getByRole('checkbox').focus();
+      const beforeFocus = await row.boundingBox();
+      await page.keyboard.press('Tab');
       await expect(open).toBeFocused();
-      expect(await open.locator('.filename').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      const filename = open.locator('.filename');
+      if (await filename.evaluate(el => el.scrollWidth > el.clientWidth)) {
+        await expect(page.locator('.filename-reveal')).toHaveText(longName, { useInnerText: true });
+      } else {
+        await expect(filename).toHaveText(longName);
+      }
+      expect(await row.boundingBox()).toEqual(beforeFocus);
       const options = page.getByRole('button', { name: `Options for ${longName}`, exact: true });
       await options.focus();
       await expect(options).toBeFocused();
@@ -68,11 +73,16 @@ for (const theme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Refresh folder', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).toHaveAttribute('aria-busy', 'true');
       backend.finish();
-      await expect(size(longName)).toContainText('4 KB');
+      await expect(size(longName)).toHaveText('4 KB');
       await expect(page.getByRole('button', { name: 'Refresh folder', exact: true })).not.toHaveAttribute('aria-busy', 'true');
       await page.getByLabel('Search files and folders', { exact: true }).fill('archive');
       await page.getByLabel('Search files and folders', { exact: true }).press('Enter');
-      await expect(page.locator('.search-row > .file-size')).toHaveText('—');
+      const match = page.getByRole('table', { name: 'Search matches' }).getByRole('row', { name: longName, exact: true });
+      await expect(match.locator(':scope > .file-size')).toHaveText('—');
+      await expect(match.locator('.mobile-file-size')).toHaveText('Size unknown');
+      if (width < 960) await expect(match.locator('.mobile-file-size')).toBeVisible();
+      else await expect(match.locator(':scope > .file-size')).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`search-${width}-${theme}.png`), fullPage: true });
     });
   }
 }

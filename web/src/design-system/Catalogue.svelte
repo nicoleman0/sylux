@@ -46,7 +46,7 @@
   ];
   const sampleModified = modifiedTime({ kind: 'file', modified_at: 1767227400 })!;
   const sampleEntries: { entry: Pick<Entry, 'kind' | 'name'>; size?: string; dated?: boolean }[] = [
-    { entry: { kind: 'folder', name: 'Projects' } },
+    { entry: { kind: 'folder', name: 'Projects' }, size: '0 B' },
     { entry: { kind: 'file', name: 'Landscape.jpg' }, size: '42 KB', dated: true },
     { entry: { kind: 'file', name: 'Inventory.csv' }, size: '2 KB' },
     { entry: { kind: 'file', name: 'Meeting notes.txt' }, size: '0 B', dated: true },

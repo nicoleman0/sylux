@@ -576,11 +576,11 @@
     return renamed;
   }
 
-  function entrySizeLabel(entry: Entry): string {
+  function entrySizeLabel(entry: Entry): string | null {
     const size = entry.size;
-    return typeof size === 'number' && Number.isFinite(size) && (entry.kind === 'file' || size > 0)
+    return typeof size === 'number' && Number.isFinite(size)
       ? formatSize(size)
-      : '';
+      : null;
   }
 
   function formatSize(bytes: number): string {
@@ -3357,11 +3357,9 @@
   <option value="size_asc">Size: smallest first</option><option value="size_desc">Size: largest first</option>
 {/snippet}
 
-{#snippet compactEntryMetadata(entry: Entry, size: string)}
+{#snippet compactEntryMetadata(entry: Entry, size: string | null)}
   {@const date = modifiedTime(entry)}
-  {#if size || date}
-    <span class="mobile-file-size" aria-hidden="true">{size}{#if size && date}{' · '}{/if}{#if date}<time datetime={date.datetime} title={date.full}>{date.compact}</time>{/if}</span>
-  {/if}
+  <span class="mobile-file-size" aria-hidden="true">{size ?? 'Size unknown'}{#if date}{' · '}<time datetime={date.datetime} title={date.full}>{date.compact}</time>{/if}</span>
 {/snippet}
 
 {#snippet modifiedDateLabel(entry: Entry, showPlaceholder = true)}
@@ -3793,7 +3791,7 @@
                       </div>
                         <div role="cell" class="search-location file-location"><span class="search-location-path">{searchLocation(hit)}</span><Button class="search-open-folder" variant="outline" size="sm" disabled={bulkBusy} onclick={() => openSearchFolder(hit, true)} aria-label={`Open containing folder for ${hit.entry.name}`}>Open folder</Button></div>
                       <span role="cell" class="file-modified">{@render modifiedDateLabel(hit.entry, false)}</span>
-                      <span role="cell" class="file-size">{size || (hit.entry.kind === 'file' ? 'Size unknown' : '')}</span>
+                      <span role="cell" class="file-size">{hit.entry.kind === 'folder' ? '—' : size ?? '—'}</span>
                       <div role="cell" class="options-cell"><EntryOptions entry={hit.entry} disabled={bulkBusy || bulkNeedsRefresh || !!dropPending || moveBusy} moveDisabled={moveNeedsRefresh} copyDisabled={moveNeedsRefresh || !!pendingCopy} downloadDisabled={archiveBusy} downloading={archiveBusy && archiveTargets.includes(hit.entry.id)} onaction={(action, trigger) => entryAction(action, hit.entry, trigger)} /></div>
                     </div>
                   {/each}
@@ -3885,7 +3883,7 @@
                   </ListingEntryName>
                 </div>
                 <span role="cell" class="file-modified">{@render modifiedDateLabel(entry, false)}</span>
-                <span role="cell" class="file-size">{size || (entry.kind === 'file' ? 'Size unknown' : '')}</span>
+                <span role="cell" class="file-size">{size ?? 'Size unknown'}</span>
                 <div role="cell" class="options-cell"><EntryOptions {entry} disabled={loading || bulkBusy || bulkNeedsRefresh || !!dropPending || moveBusy} moveDisabled={moveNeedsRefresh} copyDisabled={moveNeedsRefresh || !!pendingCopy} downloadDisabled={archiveBusy} downloading={archiveBusy && archiveTargets.includes(entry.id)} onaction={(action, trigger) => entryAction(action, entry, trigger)} /></div>
               </div>
             {/each}</div>{/if}

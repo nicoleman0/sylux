@@ -42,7 +42,7 @@ test('catalogue fits a narrow viewport', async ({ page }) => {
   await page.goto('/design-system.html');
   await expect(page.getByLabel('Account name')).toBeVisible();
   await expect(page.locator('.modified-row').filter({ hasText: 'quarterly-results-export_2026-11-14_final-review-approved.pdf' }).locator('.mobile-file-size time')).toBeVisible();
-  await expect(page.locator('.modified-row').filter({ hasText: 'Projects' }).locator('.mobile-file-size')).toHaveCount(0);
+  await expect(page.locator('.modified-row').filter({ hasText: 'Projects' }).locator('.mobile-file-size')).toHaveText('0 B');
   await expect(page.locator('.modified-row').filter({ hasText: 'Meeting notes.txt' }).locator('.mobile-file-size')).toHaveText(/^0 B · /);
   await expect(page.locator('.modified-row').filter({ hasText: 'Inventory.csv' }).locator('.mobile-file-size')).toHaveText('2 KB');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
