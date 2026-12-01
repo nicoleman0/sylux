@@ -5,7 +5,6 @@
   import AppearanceSettings from '$lib/AppearanceSettings.svelte';
   import LibraryHome from '$lib/LibraryHome.svelte';
   import ListingEntryName from '$lib/ListingEntryName.svelte';
-  import DirectShareDialog from '$lib/DirectShareDialog.svelte';
   import SharedWorkspace from '$lib/SharedWorkspace.svelte';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import WebDavPasswords from '$lib/WebDavPasswords.svelte';
@@ -23,7 +22,7 @@
   import PublicFolderNotice from './lib/PublicFolderNotice.svelte';
   import { publicFolderNotice } from './lib/public-folder-notice.svelte';
   import { publicFolderLinkStatus, type PublicLink } from './lib/public-folder-links';
-  import ShareLinks from './lib/ShareLinks.svelte';
+  import ShareDialog from './lib/ShareDialog.svelte';
   import AccountOptions from './lib/AccountOptions.svelte';
   import AccountStatus from './lib/AccountStatus.svelte';
   import HeaderIconButton from './lib/HeaderIconButton.svelte';
@@ -182,7 +181,7 @@
   let deferredShareOperation = $state(false);
 
   $effect(() => {
-    if (deferredNavigation && !bulkBusy && !accountBusy && !instanceBusy && (!deferredShareOperation || (!share && !directShare)) &&
+    if (deferredNavigation && !bulkBusy && !accountBusy && !instanceBusy && (!deferredShareOperation || !share) &&
       (!deferredAccountOperation || (!changePasswordOpen && !createAccountOpen && !disableTarget && !authorityTarget && !resetId)) && (!deferredInstanceOperation || (!instanceError && !appearanceError))) {
       deferredNavigation = false; deferredAccountOperation = false; deferredInstanceOperation = false; deferredShareOperation = false;
       void untrack(restoreNavigation);
@@ -279,7 +278,7 @@
   }
 
   function navigate(destination: Destination, path?: Folder[], shared?: { folder: string; file?: string; grant?: string }): Promise<boolean> {
-    if (!user || bulkBusy || accountBusy || instanceBusy || shareBusy || directShareBusy) return Promise.resolve(false);
+    if (!user || bulkBusy || accountBusy || instanceBusy || shareBusy) return Promise.resolve(false);
     const next: Location = { ...browsingSnapshot(), destination, folder: shared?.folder ?? path?.at(-1)?.id ?? '', file: shared?.file, grant: shared?.grant, query: '' };
     const hash = locationHash(next);
     if (pendingRoute === hash) return Promise.resolve(false);
@@ -300,9 +299,9 @@
 
   async function restoreNavigation(retry = false, plainSignIn = false): Promise<void> {
     if (!user || (retry && restorationPending)) return;
-    if (bulkBusy || accountBusy || instanceBusy || shareBusy || directShareBusy || (deferredShareOperation && (share || directShare))) {
+    if (bulkBusy || accountBusy || instanceBusy || shareBusy || (deferredShareOperation && share)) {
       historyReady = false; deferredNavigation = true;
-      deferredAccountOperation = accountBusy; deferredInstanceOperation = instanceBusy; deferredShareOperation = deferredShareOperation || shareBusy || !!directShareBusy;
+      deferredAccountOperation = accountBusy; deferredInstanceOperation = instanceBusy; deferredShareOperation = deferredShareOperation || shareBusy;
       return;
     }
     const state = window.history.state?.sylux;
@@ -349,7 +348,7 @@
     pendingMove = null;
     endDrag();
     closeBulk();
-    previewEntry = null; previewTrigger = null; share = null; directShare = null; settleTreeSharing(false);
+    previewEntry = null; previewTrigger = null; share = null; settleTreeSharing(false);
     if (!folderBusy) createOpen = false;
     if (!renameBusy) renameId = '';
     if (!trashBusy) trashTarget = null;
@@ -1820,7 +1819,7 @@
       if (!preserveTextEdit || !draft || draft.wire === draft.original) textEdit = null;
       else if (!operation?.inProgress) textEdit.state.operation = null;
     }
-    share = null; shareBusy = false; directShare = null; directShareBusy = ''; settleTreeSharing(false);
+    share = null; shareBusy = false; settleTreeSharing(false);
     updateFolderLinks([]);
     sharedView = null; sharedLocation = { folder: '', file: undefined };
     webdavAvailable = false; webdavOpen = false; webdavTrigger = null;
@@ -2450,7 +2449,7 @@
 
   function canUploadDrop(): boolean {
     return !!user && filesView && !searchQuery && !!currentFolder.id && !fileMutationBusy && !unresolvedUploadId &&
-      !replacementPrompt && !createOpen && !renameId && !moveTarget && !trashTarget && !share && !directShare;
+      !replacementPrompt && !createOpen && !renameId && !moveTarget && !trashTarget && !share;
   }
 
   function acceptDesktopDrop(event: DragEvent, destination: Folder): void {
@@ -2643,8 +2642,6 @@
     } else if (generation === sessionGeneration && feedback === feedbackRevision) actionNotice = 'Changes saved.';
   }
   let share = $state<{ entry: Entry | null; trigger: HTMLElement } | null>(null);
-  let directShare = $state<{ folder: Folder; trigger: HTMLElement } | null>(null);
-  let directShareBusy = $state('');
   let webdavAvailable = $state(false);
   let webdavOpen = $state(false);
   let webdavTrigger: HTMLElement | null = null;
@@ -2703,26 +2700,10 @@
     });
   }
 
-  function closeDirectShare(): void {
-    const trigger = directShare?.trigger ?? null;
-    const generation = sessionGeneration;
-    const navigation = navigationRequest;
-    directShare = null;
-    void tick().then(() => {
-      if (generation === sessionGeneration && navigation === navigationRequest) {
-        restoreFocus(trigger, librariesView ? 'libraries-title' : 'folder-title');
-      }
-    });
-  }
-
   function entryAction(action: EntryAction, entry: Entry, trigger: HTMLElement): void {
     if (bulkBusy || ((bulkNeedsRefresh || namespaceUnknown) && action !== 'download')) return;
     if (action === 'download') void (entry.kind === 'folder' ? downloadArchive([entry]) : download(entry));
-    else if (action === 'share') {
-      if (entry.kind === 'folder') directShare = { folder: entry, trigger };
-      else share = { entry, trigger };
-    }
-    else if (action === 'public-link') share = { entry, trigger };
+    else if (action === 'share') share = { entry, trigger };
     else if (action === 'rename') beginRename(entry, trigger);
     else if (action === 'move' || action === 'copy') void beginDestination(entry, trigger, action);
     else { trashError = ''; trashTarget = entry; trashTrigger = trigger; }
@@ -3694,8 +3675,7 @@
             <LibraryHome items={libraries} {publicFolderIds} pending={restorationPending} retaining={retainingRoute} retrying={retryingRoute} error={librariesError}
               onopen={(folder) => void navigate('files', [folder])}
               onretry={() => void restoreNavigation(true)} onreload={() => void navigate('libraries')} oncreate={createLibrary} onrename={renameLibrary}
-              onshare={(folder, trigger) => directShare = { folder, trigger }}
-              onpubliclink={(folder, trigger) => share = { entry: folder, trigger }} />
+              onshare={(folder, trigger) => share = { entry: folder, trigger }} />
             {@render publicLinksStatus()}
             {#if initialRoutePending}{@render routePlaceholder()}{/if}
           </section>
@@ -3755,7 +3735,10 @@
               {#if folderPath.length > 1}<nav class="breadcrumb" aria-label="Folder path">{#each folderPath.slice(0, -1) as folder (folder.id)}<Button variant="link" class="h-auto p-0 break-all whitespace-normal" onclick={() => openFolder(folder)}>{folder.name}</Button><span aria-hidden="true">/</span>{/each}</nav>{/if}
               <h1 id="folder-title" tabindex="-1">{currentFolder.name}</h1>
               {#if publicFolderIds.has(currentFolder.id)}
-                <Button variant="link" size="sm" class="px-0" aria-label={`Public link active for ${currentFolder.name}. Manage public links`} onclick={(event) => { share = { entry: currentFolder, trigger: event.currentTarget }; }}>Public link active</Button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" aria-label={`Share ${currentFolder.name}`} onclick={(event) => { share = { entry: currentFolder, trigger: event.currentTarget }; }}>Share</Button>
+                  <span class="text-xs text-muted-foreground">Public link active</span>
+                </div>
               {/if}
             </div>
             <div class="search-toolbar" inert={folderRetryActive}>
@@ -3921,8 +3904,7 @@
         bind:available={webdavAvailable} bind:open={webdavOpen}
         onrestorefocus={() => restoreFocus(webdavTrigger, 'account-title')} />
     {/key}
-    {#if share}<ShareLinks {client} entry={share.entry} bind:busy={shareBusy} onclose={closeShare} onchanged={folderLinksChanged} />{/if}
-    {#if directShare}<DirectShareDialog {client} folder={directShare.folder} bind:busy={directShareBusy} onclose={closeDirectShare} />{/if}
+    {#if share}<ShareDialog {client} entry={share.entry} bind:busy={shareBusy} onclose={closeShare} onchanged={folderLinksChanged} />{/if}
 
     <Dialog.Root open={!!moveTarget || bulkAction === 'move'} onOpenChange={(open) => { if (!open && !destinationBusy) closeMove(); }}>
       <Dialog.Content

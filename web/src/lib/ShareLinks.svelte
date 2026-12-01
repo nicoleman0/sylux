@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -10,7 +9,10 @@
   import type { PublicLink as Link } from './public-folder-links';
   type CreatedLink = Link & { url: string };
 
-  let { client, entry, onclose, onchanged, busy = $bindable(false) }: { client: ApiClient; entry: Entry | null; onclose: () => void; onchanged: (links?: Link[]) => void; busy?: boolean } = $props();
+  let { client, entry, active, onchanged, onrevokefocus, busy = $bindable(false) }: {
+    client: ApiClient; entry: Entry | null; active: boolean; onchanged: (links?: Link[]) => void;
+    onrevokefocus: () => void; busy?: boolean;
+  } = $props();
   let days = $state(7);
   let links = $state<Link[] | null>(null);
   let created = $state<CreatedLink | null>(null);
@@ -20,7 +22,6 @@
   let error = $state('');
   let status = $state('');
   let urlField = $state<HTMLInputElement | null>(null);
-  let done = $state<HTMLButtonElement | null>(null);
   const visibleLinks = $derived(links?.filter(link => !entry || link.entry_id === entry.id));
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
   const controller = new AbortController();
@@ -34,7 +35,9 @@
     loading = true;
     listError = false;
     try {
-      links = await client.request<Link[]>('/share-links', { signal: controller.signal });
+      const result = await client.request<Link[]>('/share-links', { signal: controller.signal });
+      if (!Array.isArray(result)) throw new Error('Invalid public link list');
+      links = result;
     } catch {
       if (!controller.signal.aborted) listError = true;
     } finally {
@@ -108,7 +111,7 @@
       if (link.kind === 'folder') onchanged(links ?? undefined);
       status = 'Link revoked.';
       await tick();
-      if (focused) done?.focus();
+      if (focused) onrevokefocus();
     } catch {
       if (!controller.signal.aborted) {
         if (link.kind === 'folder') onchanged();
@@ -121,27 +124,8 @@
   }
 </script>
 
-<Dialog.Root open onOpenChange={(open) => { if (!open && !busy) onclose(); }}>
-  <Dialog.Content
-    class="max-h-[calc(100dvh-2rem)] min-w-0 gap-4 overflow-y-auto sm:max-w-lg"
-    showCloseButton={false}
-    onEscapeKeydown={(event) => { if (busy) event.preventDefault(); }}
-    onInteractOutside={(event) => { if (busy) event.preventDefault(); }}
-    onCloseAutoFocus={(event) => event.preventDefault()}
-  >
-    <Dialog.Header class="min-w-0 text-left">
-      <Dialog.Title class="break-all">{entry ? `Share ${entry.name}` : 'Shared links'}</Dialog.Title>
-      <Dialog.Description>
-        {#if entry?.kind === 'folder'}
-          Anyone with the link can browse this folder and download individual files. They can see files added, restored or replaced, including through WebDAV sync, until the link expires or you revoke it.
-        {:else if entry}
-          Anyone with a link can download the file until the link expires or you revoke it.
-        {:else}
-          Review public links to files and folders.
-        {/if}
-      </Dialog.Description>
-    </Dialog.Header>
-
+<div hidden={!active}>
+  <div class="grid min-w-0 gap-4">
     {#if entry}
       <form class="grid min-w-0 gap-3" aria-busy={busy && !revoking} onsubmit={create}>
         <div class="flex flex-wrap items-end gap-2">
@@ -200,8 +184,5 @@
     </section>
     {#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
     <p role="status" class:sr-only={!status}>{status}</p>
-    <Dialog.Footer>
-      <Button type="button" variant="outline" bind:ref={done} aria-disabled={busy} onclick={() => { if (!busy) onclose(); }}>Done</Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
+  </div>
+</div>

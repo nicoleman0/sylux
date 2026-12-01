@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export type EntryAction = 'download' | 'share' | 'public-link' | 'rename' | 'move' | 'copy' | 'delete';
+  export type EntryAction = 'download' | 'share' | 'rename' | 'move' | 'copy' | 'delete';
 </script>
 
 <script lang="ts">
@@ -46,7 +46,6 @@
       {#if !sharedWrite || entry.kind === 'file'}<DropdownMenu.Item class="menu-item" disabled={downloadDisabled} onSelect={() => select('download')}>Download</DropdownMenu.Item>{/if}
       {#if !sharedWrite}
         <DropdownMenu.Item class="menu-item" onSelect={() => select('share')}>Share</DropdownMenu.Item>
-        {#if entry.kind === 'folder'}<DropdownMenu.Item class="menu-item" onSelect={() => select('public-link')}>Public link</DropdownMenu.Item>{/if}
       {/if}
       <DropdownMenu.Item class="menu-item" onSelect={() => select('rename')}>Rename</DropdownMenu.Item>
       <DropdownMenu.Item class="menu-item" disabled={moveDisabled} onSelect={() => select('move')}>Move</DropdownMenu.Item>

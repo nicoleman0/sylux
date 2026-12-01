@@ -44,13 +44,19 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     await expect(page.getByRole('heading', { name: 'Libraries', level: 1 })).toBeFocused();
     const share = button(`Share ${name}`);
     await share.press('Enter');
-    const popup = page.getByRole('dialog', { name: /^(Share|Publish|Withdraw publication of) Reference library/ });
+    const popup = page.getByRole('dialog', { name: `Share ${name}` });
     await popup.getByRole('combobox', { name: 'Account name' }).fill('new-reader');
     await popup.getByRole('option', { name: 'new-reader', exact: true }).click();
+    const named = button('Named accounts');
+    const members = button('Signed-in members');
+    await expect(named).toHaveAttribute('aria-pressed', 'true');
+    await expect(button('Publish library…')).toHaveCount(0);
+    await members.press('Enter');
+    await expect(button('Create link')).toHaveCount(0);
     const review = button('Publish library…');
     await review.press('Enter');
     await expect(button('Cancel')).toBeFocused();
-    await expect(popup.getByRole('heading')).toHaveText(`Publish ${name}?`);
+    await expect(popup.getByRole('heading', { name: `Publish ${name}?`, exact: true })).toBeVisible();
     await expect(popup.getByText('WebDAV cannot upload files, create folders or move new content into this published library.', { exact: false })).toBeVisible();
     await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
     expect((await popup.boundingBox())!.width).toBeLessThan(width);
@@ -72,24 +78,27 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
     }
     const refresh = button('Refresh access');
     await expect(popup.getByRole('alert')).toContainText('Could not confirm the change.');
+    await expect(refresh).toBeFocused();
+    await named.press('Enter');
     await expect(popup.getByRole('heading', { name: 'Unsubmitted selections' })).toBeVisible();
     await expect(popup.getByRole('list', { name: 'Unsubmitted selections' })).toHaveText('new-reader');
     await expect(popup.getByRole('list', { name: 'Unresolved shares' })).toHaveCount(0);
-    await expect(refresh).toBeFocused();
     if (width === 390) {
       await popup.screenshot({ path: info.outputPath('publication-unsubmitted-390-dark.png'), animations: 'disabled' });
     }
+    await members.press('Enter');
     await refresh.press('Enter');
     const withdraw = button('Withdraw publication…');
     await expect(withdraw).toBeFocused();
-    await expect(popup.getByRole('button', { name: 'Remove new-reader' })).toBeVisible();
-    await expect(popup.getByText('Read-only access for everyone signed in.')).toBeVisible();
+    await expect(popup.getByText('Published. Everyone signed in has read-only access.')).toBeVisible();
     expect(writeRequests).toBe(1);
     await withdraw.press('Enter');
     await expect(button('Cancel')).toBeFocused();
     await expect(popup.getByText('Any separate direct shares', { exact: false })).toBeVisible();
     await button('Withdraw publication').press('Enter');
     await expect(popup.getByRole('status')).toHaveText('Publication withdrawn.');
+    await named.press('Enter');
+    await expect(popup.getByRole('button', { name: 'Remove new-reader' })).toBeVisible();
     await expect(popup.getByRole('list', { name: 'Accounts with direct access' })).toContainText('reader');
     await popup.getByRole('button', { name: 'Close', exact: true }).last().press('Enter');
     await expect(share).toBeFocused();

@@ -1061,6 +1061,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await button(page, `Share ${library}`).press('Enter');
     await button(page, `Allow write for ${recipient}`).press('Enter');
     await expect(share.getByRole('status')).toHaveText(`${recipient} now has write access.`);
+    await button(page, 'Signed-in members').press('Enter');
     await button(page, 'Publish library…').press('Enter');
     await button(page, 'Publish library').press('Enter');
     const sharing = page.getByRole('dialog');
@@ -1077,7 +1078,8 @@ test('a named writer works in the selected library and the owner keeps recovery'
     await expect(button(tab, 'Choose files')).toHaveCount(0);
     await tab.goto(bookmark);
 
-    await button(page, `Public link for ${library}`).click();
+    await button(page, `Share ${library}`).click();
+    await button(page, 'Anyone with the link').press('Enter');
     const publicDialog = page.getByRole('dialog', { name: `Share ${library}`, exact: true });
     const createPublic = publicDialog.getByRole('button', { name: 'Create link', exact: true });
     await expect(createPublic).toBeEnabled();
@@ -1085,7 +1087,7 @@ test('a named writer works in the selected library and the owner keeps recovery'
     const publicField = publicDialog.getByRole('textbox', { name: 'Folder link' });
     await expect(publicField).toBeFocused();
     const publicUrl = await publicField.inputValue();
-    await publicDialog.getByRole('button', { name: 'Done', exact: true }).press('Enter');
+    await publicDialog.getByRole('button', { name: 'Close', exact: true }).press('Enter');
     await uploadFile('public-denied.bin', 'owner approval required');
     await expect(tab.getByText('The library owner must make this change.', { exact: true })).toBeVisible();
     await expect(tab.getByRole('link', { name: 'public-denied.bin', exact: true })).toHaveCount(0);
@@ -1184,10 +1186,11 @@ test('owners publish and withdraw a library and readers follow its live contents
   await button(page, 'Libraries').click();
   const ownerShare = button(page, `Share ${library}`);
   await ownerShare.press('Enter');
-  const share = page.getByRole('dialog', { name: new RegExp(`^(Share|Publish|Withdraw publication of) ${library}`) });
+  const share = page.getByRole('dialog', { name: `Share ${library}`, exact: true });
+  await button(page, 'Signed-in members').press('Enter');
   const publish = button(page, 'Publish library…');
   await publish.press('Enter');
-  await expect(share.getByRole('heading')).toHaveText(`Publish ${library}?`);
+  await expect(share.getByRole('heading', { name: `Publish ${library}?`, exact: true })).toBeVisible();
   await expect(share.getByText('Everyone signed in', { exact: false })).toBeVisible();
   await expect(share.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
@@ -1294,6 +1297,7 @@ test('owners publish and withdraw a library and readers follow its live contents
 
     await button(page, 'Libraries').press('Enter');
     await ownerShare.press('Enter');
+    await button(page, 'Signed-in members').press('Enter');
     await button(page, 'Withdraw publication…').press('Enter');
     await expect(share.getByText('Any separate direct shares', { exact: false })).toBeVisible();
     await button(page, 'Withdraw publication').press('Enter');
@@ -1488,7 +1492,8 @@ test('public folder link browses live content in a signed-out TLS context', {
   await chooseUpload({ name: filename, mimeType: 'text/plain', buffer: original });
   await expect(button(page, `Preview ${filename}`)).toBeVisible();
   await button(page.getByRole('navigation', { name: 'Storage' }), 'Files').click();
-  await options(folder, 'Public link');
+  await options(folder, 'Share');
+  await button(page, 'Anyone with the link').press('Enter');
   const dialog = page.getByRole('dialog', { name: `Share ${folder}` });
   await expect(dialog).toContainText('They can see files added, restored or replaced, including through WebDAV sync, until the link expires or you revoke it.');
   await expect(dialog.getByLabel('Expires after')).toHaveValue('7');
@@ -1496,7 +1501,7 @@ test('public folder link browses live content in a signed-out TLS context', {
   const field = dialog.getByRole('textbox', { name: 'Folder link' });
   await expect(field).toBeFocused();
   const url = await field.inputValue();
-  await button(dialog, 'Done').click();
+  await button(dialog, 'Close').click();
   await expect(button(page, `Options for ${folder}`)).toBeFocused();
 
   await expect(page.getByRole('row', { name: folder, exact: true })).toContainText('Public link active');
@@ -1620,13 +1625,14 @@ test('public folder link browses live content in a signed-out TLS context', {
 
     await button(page.getByRole('navigation', { name: 'Storage' }), 'Files').press('Enter');
     await openFolder(folder);
-    const active = button(page, `Public link active for ${folder}. Manage public links`);
+    const active = button(page, `Share ${folder}`);
     await active.press('Enter');
+    await button(page, 'Anyone with the link').press('Enter');
     const manage = page.getByRole('dialog', { name: `Share ${folder}` });
     await manage.getByRole('button', { name: `Revoke link 1 for ${folder}` }).press('Enter');
     await expect(manage.getByRole('status')).toHaveText('Link revoked.');
-    await expect(button(manage, 'Done')).toBeFocused();
-    await button(manage, 'Done').press('Enter');
+    await expect(button(manage, 'Close')).toBeFocused();
+    await button(manage, 'Close').press('Enter');
     await expect(active).toHaveCount(0);
     await expect(page.getByRole('heading', { name: folder, exact: true })).toBeFocused();
     await expect(tab.getByText('Public link active')).toHaveCount(0);
