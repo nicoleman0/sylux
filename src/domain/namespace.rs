@@ -2,6 +2,7 @@
 use super::names::{EntryName, NAME_KEY_VERSION};
 use super::upload::folder_etag;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
 
 pub(crate) const MAX_ENTRY_DEPTH: i64 = 128;
 const MAX_COPY_ENTRIES: usize = 10_000;
@@ -204,7 +205,7 @@ pub enum ResultSort {
 pub struct ListingPosition {
     pub kind_rank: u8,
     pub name_key: Vec<u8>,
-    pub size: i64,
+    pub size: Option<i64>,
     pub modified_at: Option<i64>,
     pub id: String,
 }
@@ -257,6 +258,17 @@ pub fn list(
         .map_err(|_| NamespaceError::Sql)
 }
 
+pub struct ListingPage {
+    pub rows: Vec<ListedEntry>,
+    pub folder_sizes_key: Option<[u8; 32]>,
+}
+
+impl ListingSort {
+    pub fn uses_folder_sizes(self) -> bool {
+        matches!(self, Self::SizeAsc | Self::SizeDesc)
+    }
+}
+
 pub fn list_sorted(
     db: &Connection,
     owner: &str,
@@ -264,78 +276,116 @@ pub fn list_sorted(
     sort: ListingSort,
     after: Option<&ListingPosition>,
     limit: usize,
-) -> Result<Vec<ListedEntry>, NamespaceError> {
+) -> Result<ListingPage, NamespaceError> {
     folder_path(db, owner, folder)?;
     let sql = listing_sql(sort);
     let mut stmt = db.prepare(&sql).map_err(|_| NamespaceError::Sql)?;
-    let rows = stmt
-        .query_map(
-            params![
-                owner,
-                folder,
-                after.map(|position| position.kind_rank),
-                after.map(|position| position.name_key.as_slice()),
-                after.map(|position| position.size),
-                after.map(|position| position.id.as_str()),
-                after.and_then(|position| position.modified_at),
-                (limit.min(500) + 1) as i64,
-                limit.min(500) as i64
-            ],
-            |r| {
-                let id: String = r.get(0)?;
-                let generation: i64 = r.get(4)?;
-                Ok(ListedEntry {
-                    size: r.get(8)?,
-                    modified_at: r.get(9)?,
-                    position: ListingPosition {
-                        kind_rank: r.get(6)?,
-                        name_key: r.get(5)?,
-                        size: r.get(7)?,
-                        modified_at: r.get(9)?,
-                        id: id.clone(),
-                    },
-                    entry: Entry {
-                        etag: folder_etag(&id, generation as u64),
-                        id,
-                        parent_id: r.get(1)?,
-                        name: r.get(2)?,
-                        kind: r.get(3)?,
-                        generation,
-                    },
-                })
-            },
-        )
+    let mut rows = stmt
+        .query(params![
+            owner,
+            folder,
+            after.map(|position| position.kind_rank),
+            after.map(|position| position.name_key.as_slice()),
+            after.and_then(|position| position.size),
+            after.map(|position| position.id.as_str()),
+            after.and_then(|position| position.modified_at),
+            limit.min(500) as i64
+        ])
         .map_err(|_| NamespaceError::Sql)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|_| NamespaceError::Sql)
+
+    let mut page = ListingPage {
+        rows: Vec::new(),
+        folder_sizes_key: None,
+    };
+    let mut read_page = || -> rusqlite::Result<()> {
+        while let Some(row) = rows.next()? {
+            if sort.uses_folder_sizes() && page.folder_sizes_key.is_none() {
+                page.folder_sizes_key = Some(Sha256::digest(row.get_ref(10)?.as_str()?).into());
+            }
+            // The size snapshot is present even when the cursor leaves no rows.
+            let Some(id) = row.get::<_, Option<String>>(0)? else {
+                continue;
+            };
+            let generation: i64 = row.get(4)?;
+            let kind_rank = row.get(6)?;
+            let size = if kind_rank == 1 {
+                Some(row.get::<_, i64>(7)?)
+            } else {
+                row.get(7)?
+            };
+            page.rows.push(ListedEntry {
+                size: row.get(8)?,
+                modified_at: row.get(9)?,
+                position: ListingPosition {
+                    kind_rank,
+                    name_key: row.get(5)?,
+                    size,
+                    modified_at: row.get(9)?,
+                    id: id.clone(),
+                },
+                entry: Entry {
+                    etag: folder_etag(&id, generation as u64),
+                    id,
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    kind: row.get(3)?,
+                    generation,
+                },
+            });
+        }
+        Ok(())
+    };
+    read_page().map_err(|_| NamespaceError::Sql)?;
+    Ok(page)
 }
 
 fn listing_sql(sort: ListingSort) -> String {
-    let ascending_name = "(name_key>?4 OR (name_key=?4 AND entry_id>?6))";
-    let (file_after, order) = match sort {
-        ListingSort::NameAsc => (ascending_name, "kind_rank,name_key,entry_id"),
+    let (entry_after, order) = match sort {
+        ListingSort::NameAsc => ("(name_key,entry_id)>(?4,?6)", "kind_rank,name_key,entry_id"),
         ListingSort::NameDesc => (
             "(name_key<?4 OR (name_key=?4 AND entry_id>?6))",
-            "kind_rank,CASE WHEN kind_rank=0 THEN name_key END ASC,CASE WHEN kind_rank=1 THEN name_key END DESC,entry_id",
+            "kind_rank,name_key DESC,entry_id",
         ),
         ListingSort::SizeAsc => (
-            "(byte_size>?5 OR (byte_size=?5 AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))",
-            "kind_rank,byte_size ASC,name_key,entry_id",
+            "((?5 IS NOT NULL AND (byte_size IS NULL OR byte_size>?5)) OR
+              (byte_size IS ?5 AND (name_key,entry_id)>(?4,?6)))",
+            "kind_rank,byte_size IS NULL,byte_size ASC,name_key,entry_id",
+        ),
+        ListingSort::SizeDesc => (
+            "((?5 IS NOT NULL AND (byte_size IS NULL OR byte_size<?5)) OR
+              (byte_size IS ?5 AND (name_key,entry_id)>(?4,?6)))",
+            "kind_rank,byte_size IS NULL,byte_size DESC,name_key,entry_id",
         ),
         ListingSort::ModifiedAsc => (
-            "((?7 IS NOT NULL AND (modified_at IS NULL OR modified_at>?7 OR (modified_at=?7 AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))) OR (?7 IS NULL AND modified_at IS NULL AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))",
+            "((?7 IS NOT NULL AND (modified_at IS NULL OR modified_at>?7)) OR
+              (modified_at IS ?7 AND (name_key,entry_id)>(?4,?6)))",
             "kind_rank,modified_at IS NULL,modified_at ASC,name_key,entry_id",
         ),
         ListingSort::ModifiedDesc => (
-            "((?7 IS NOT NULL AND (modified_at IS NULL OR modified_at<?7 OR (modified_at=?7 AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))) OR (?7 IS NULL AND modified_at IS NULL AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))",
+            "((?7 IS NOT NULL AND (modified_at IS NULL OR modified_at<?7)) OR
+              (modified_at IS ?7 AND (name_key,entry_id)>(?4,?6)))",
             "kind_rank,modified_at IS NULL,modified_at DESC,name_key,entry_id",
         ),
-        ListingSort::SizeDesc => (
-            "(byte_size<?5 OR (byte_size=?5 AND (name_key>?4 OR (name_key=?4 AND entry_id>?6))))",
-            "kind_rank,byte_size DESC,name_key,entry_id",
-        ),
     };
-    // Only fixed SQL fragments vary; filtering and ordering cover every sibling before LIMIT.
+    // Size needs all sibling totals before LIMIT. Other sorts count only visible folders.
+    let (totals_source, page_source, display_size, snapshot_column, page_join) =
+        if sort.uses_folder_sizes() {
+            (
+                "listing",
+                "sized_listing",
+                "page.byte_size",
+                ", snapshot.totals_key",
+                "snapshot LEFT JOIN page ON true",
+            )
+        } else {
+            (
+                "visible",
+                "listing",
+                "CASE WHEN page.kind_rank=0 THEN totals.total_bytes ELSE page.byte_size END",
+                "",
+                "page LEFT JOIN totals ON totals.folder_id=page.entry_id",
+            )
+        };
     format!(
         "WITH RECURSIVE ancestors(entry_id,parent_id) AS (
             SELECT entry_id,parent_id FROM entry
@@ -352,28 +402,35 @@ fn listing_sql(sort: ListingSort) -> String {
             WHERE e.owner_account_id=?1 AND e.parent_id=?2 AND e.state='active'
                 AND EXISTS(SELECT 1 FROM ancestors WHERE parent_id IS NULL)
         ), page AS MATERIALIZED (
-        SELECT * FROM listing WHERE ?3 IS NULL OR kind_rank>?3 OR (kind_rank=?3 AND (
-            (kind_rank=0 AND {ascending_name}) OR (kind_rank=1 AND {file_after})
-        )) ORDER BY {order} LIMIT ?8
-        ), visible AS (SELECT * FROM page ORDER BY {order} LIMIT ?9),
+            SELECT * FROM {page_source} WHERE ?3 IS NULL OR kind_rank>?3
+                OR (kind_rank=?3 AND {entry_after})
+            ORDER BY {order} LIMIT ?8 + 1
+        ), visible AS (SELECT * FROM page ORDER BY {order} LIMIT ?8),
         descendants(folder_id,entry_id,kind,current_revision_id) AS (
             SELECT e.entry_id,e.entry_id,e.kind,e.current_revision_id
-            FROM visible v JOIN entry e ON e.entry_id=v.entry_id
+            FROM {totals_source} v JOIN entry e ON e.entry_id=v.entry_id
             WHERE v.kind_rank=0 AND e.owner_account_id=?1 AND e.state='active'
             UNION ALL
             SELECT d.folder_id,e.entry_id,e.kind,e.current_revision_id
             FROM descendants d JOIN entry e ON e.parent_id=d.entry_id
             WHERE d.kind='folder' AND e.owner_account_id=?1 AND e.state='active'
-        ), totals AS (
+        ), totals AS MATERIALIZED (
             SELECT d.folder_id,
                 CASE WHEN SUM(CASE WHEN d.kind='file' AND r.length IS NULL THEN 1 ELSE 0 END)>0
                     THEN NULL ELSE COALESCE(SUM(CASE WHEN d.kind='file' THEN r.length ELSE 0 END),0) END AS total_bytes
             FROM descendants d LEFT JOIN revision r ON r.revision_id=d.current_revision_id AND r.entry_id=d.entry_id
             GROUP BY d.folder_id
+        ), sized_listing AS (
+            SELECT l.entry_id,l.parent_id,l.original_name,l.kind,l.generation,l.name_key,l.kind_rank,
+                CASE WHEN l.kind_rank=0 THEN totals.total_bytes ELSE l.byte_size END AS byte_size,
+                l.modified_at
+            FROM listing l LEFT JOIN totals ON totals.folder_id=l.entry_id
+        ), snapshot AS (
+            SELECT COALESCE(group_concat(folder_id || ':' || COALESCE(total_bytes,'?') ORDER BY folder_id), '') AS totals_key
+            FROM totals
         ) SELECT page.entry_id,page.parent_id,page.original_name,page.kind,page.generation,
-            page.name_key,page.kind_rank,page.byte_size,
-            CASE WHEN page.kind_rank=0 THEN totals.total_bytes ELSE page.byte_size END,page.modified_at
-        FROM page LEFT JOIN totals ON totals.folder_id=page.entry_id ORDER BY {order}"
+            page.name_key,page.kind_rank,page.byte_size,{display_size},page.modified_at{snapshot_column}
+        FROM {page_join} ORDER BY {order}"
     )
 }
 
@@ -1186,7 +1243,6 @@ mod tests {
                         Option::<i64>::None,
                         Option::<String>::None,
                         Option::<i64>::None,
-                        101,
                         100
                     ],
                     |row| row.get::<_, String>(3),

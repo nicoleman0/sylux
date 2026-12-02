@@ -61,15 +61,12 @@ fn ordered_ids(rows: &[Expected]) -> Value {
         ordered.sort_by(|a, b| {
             a.2.cmp(&b.2)
                 .then_with(|| {
-                    if !a.2 {
-                        return a.1.cmp(&b.1);
-                    }
                     match sort {
                         "name_desc" => b.1.cmp(&a.1),
                         "size_asc" => a.3.cmp(&b.3),
                         "size_desc" => b.3.cmp(&a.3),
-                        "modified_asc" => a.4.cmp(&b.4),
-                        "modified_desc" => b.4.cmp(&a.4),
+                        "modified_asc" if a.2 => a.4.cmp(&b.4),
+                        "modified_desc" if a.2 => b.4.cmp(&a.4),
                         _ => a.1.cmp(&b.1),
                     }
                     .then_with(|| a.1.cmp(&b.1))
@@ -101,6 +98,7 @@ fn seed(db: &mut Connection, count: usize, password_hash: &str) -> io::Result<Va
     let mut sessions = Vec::new();
     let mut expected_root = Vec::new();
     let mut expected_deep = Vec::new();
+    let mut deep_folder_total = 0;
     let mut expected_live_files = Vec::new();
     let mut expected_trash = Vec::new();
     let (mut files_bytes, mut trash_bytes) = (0i64, 0i64);
@@ -183,6 +181,9 @@ fn seed(db: &mut Connection, count: usize, password_hash: &str) -> io::Result<Va
                 if kind == "file" {
                     expected_live_files.push(eid.clone());
                     files_bytes += length;
+                    if parent != ROOT {
+                        deep_folder_total += length;
+                    }
                 }
             } else {
                 expected_trash.push(eid.clone());
@@ -209,6 +210,11 @@ fn seed(db: &mut Connection, count: usize, password_hash: &str) -> io::Result<Va
             }
         }
     }
+    expected_root
+        .iter_mut()
+        .find(|row| row.0 == id(0x1000))
+        .expect("seeded root of deep tree")
+        .3 = deep_folder_total;
     tx.commit().map_err(fail)?;
     let deleted: i64 = db
         .query_row(
@@ -284,9 +290,9 @@ async fn probes(workers: &SqliteWorkers, fast: bool) -> io::Result<Vec<Value>> {
             workers.read(move |db| {
                 let started=Instant::now();
                 let result=match operation {
-                    "list_name"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::NameAsc,None,100).map(|v|v.len()),
-                    "list_size"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::SizeDesc,None,100).map(|v|v.len()),
-                    "list_modified"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::ModifiedDesc,None,100).map(|v|v.len()),
+                    "list_name"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::NameAsc,None,100).map(|v|v.rows.len()),
+                    "list_size"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::SizeDesc,None,100).map(|v|v.rows.len()),
+                    "list_modified"=>namespace::list_sorted(db,OWNER,ROOT,ListingSort::ModifiedDesc,None,100).map(|v|v.rows.len()),
                     "trash"=>namespace::trashed(db,OWNER).map(|v|v.len()),
                     _=>search::find(db,OWNER,match operation {"search_selective"=>"item-000099", "search_broad"=>"item", "search_none"=>"zzzz-no-match",_=>"i"}).map(|v|v.hits.len())
                 }.map_err(|_|rusqlite::Error::InvalidQuery)?;
