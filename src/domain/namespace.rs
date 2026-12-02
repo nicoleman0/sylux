@@ -299,8 +299,10 @@ pub fn list_sorted(
     };
     let mut read_page = || -> rusqlite::Result<()> {
         while let Some(row) = rows.next()? {
-            if sort.uses_folder_sizes() && page.folder_sizes_key.is_none() {
-                page.folder_sizes_key = Some(Sha256::digest(row.get_ref(10)?.as_str()?).into());
+            if sort.uses_folder_sizes()
+                && let Some(totals_key) = row.get_ref(10)?.as_str_or_null()?
+            {
+                page.folder_sizes_key = Some(Sha256::digest(totals_key).into());
             }
             // The size snapshot is present even when the cursor leaves no rows.
             let Some(id) = row.get::<_, Option<String>>(0)? else {
@@ -336,6 +338,9 @@ pub fn list_sorted(
         Ok(())
     };
     read_page().map_err(|_| NamespaceError::Sql)?;
+    if sort.uses_folder_sizes() && page.folder_sizes_key.is_none() {
+        return Err(NamespaceError::Sql);
+    }
     Ok(page)
 }
 
@@ -368,24 +373,26 @@ fn listing_sql(sort: ListingSort) -> String {
         ),
     };
     // Size needs all sibling totals before LIMIT. Other sorts count only visible folders.
-    let (totals_source, page_source, display_size, snapshot_column, page_join) =
-        if sort.uses_folder_sizes() {
-            (
-                "listing",
-                "sized_listing",
-                "page.byte_size",
-                ", snapshot.totals_key",
-                "snapshot LEFT JOIN page ON true",
-            )
-        } else {
-            (
-                "visible",
-                "listing",
-                "CASE WHEN page.kind_rank=0 THEN totals.total_bytes ELSE page.byte_size END",
-                "",
-                "page LEFT JOIN totals ON totals.folder_id=page.entry_id",
-            )
-        };
+    let (totals_source, page_source, display_size, snapshot_column, page_join) = if sort
+        .uses_folder_sizes()
+    {
+        (
+            "listing",
+            "sized_listing",
+            "page.byte_size",
+            // Carry the full snapshot through the final sort only once.
+            ", CASE WHEN page.entry_id IS (SELECT entry_id FROM page LIMIT 1) THEN snapshot.totals_key END",
+            "snapshot LEFT JOIN page ON true",
+        )
+    } else {
+        (
+            "visible",
+            "listing",
+            "CASE WHEN page.kind_rank=0 THEN totals.total_bytes ELSE page.byte_size END",
+            "",
+            "page LEFT JOIN totals ON totals.folder_id=page.entry_id",
+        )
+    };
     format!(
         "WITH RECURSIVE ancestors(entry_id,parent_id) AS (
             SELECT entry_id,parent_id FROM entry
