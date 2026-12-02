@@ -1234,6 +1234,10 @@ async fn folder_sorting_orders_complete_listing_before_paging_and_returns_file_s
             ],
         ),
     ] {
+        let mut folders = folders;
+        if sort == "name_desc" {
+            folders.reverse();
+        }
         let expected: Vec<_> = folders.into_iter().chain(files).collect();
         for limit in [1, 2, 4, 500] {
             let mut cursor = None;
@@ -1386,8 +1390,9 @@ fn folder_sorting_breaks_equal_name_keys_by_id_on_every_page() {
         let mut cursor = None;
         let mut ids = Vec::new();
         loop {
-            let mut rows =
-                namespace::list_sorted(&db, OWNER, ROOT, sort, cursor.as_ref(), 1).unwrap();
+            let mut rows = namespace::list_sorted(&db, OWNER, ROOT, sort, cursor.as_ref(), 1)
+                .unwrap()
+                .rows;
             let more = rows.len() > 1;
             let row = rows.remove(0);
             ids.push(row.entry.id);
@@ -1443,18 +1448,12 @@ async fn folder_sorting_traverses_over_500_mixed_entries_in_every_mode() {
             right
                 .2
                 .cmp(&left.2)
-                .then_with(|| {
-                    if left.2 {
-                        left.1.cmp(&right.1)
-                    } else {
-                        match sort {
-                            "name_asc" => left.1.cmp(&right.1),
-                            "name_desc" => right.1.cmp(&left.1),
-                            "size_asc" => left.3.cmp(&right.3).then(left.1.cmp(&right.1)),
-                            "size_desc" => right.3.cmp(&left.3).then(left.1.cmp(&right.1)),
-                            _ => unreachable!(),
-                        }
-                    }
+                .then_with(|| match sort {
+                    "name_asc" => left.1.cmp(&right.1),
+                    "name_desc" => right.1.cmp(&left.1),
+                    "size_asc" => left.3.cmp(&right.3).then(left.1.cmp(&right.1)),
+                    "size_desc" => right.3.cmp(&left.3).then(left.1.cmp(&right.1)),
+                    _ => unreachable!(),
                 })
                 .then(left.0.cmp(&right.0))
         });
@@ -1513,7 +1512,7 @@ fn sized_file_in(db: &Connection, id: &str, parent: &str, size: i64) {
 }
 
 #[tokio::test]
-async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stable() {
+async fn recursive_folder_sizes_order_active_trees_and_invalidate_size_cursors() {
     let fixture = HttpFixture::new("recursive-folder-sizes", 0).await;
     let (a, b, empty, unknown, nested, inactive) = fixture.workers.as_ref().unwrap().transact(|tx| {
         let a = namespace::create_folder(tx, OWNER, ROOT, "A").unwrap();
@@ -1532,37 +1531,88 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
         sized_file_in(tx, "00000000000000000000000000009006", &unknown.id, 17);
         sized_file_in(tx, "00000000000000000000000000009007", &unknown_nested.id, 19);
         tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version) VALUES('00000000000000000000000000009005',?1,?2,'file','missing',x'6d697373696e67',1)", params![OWNER, unknown_nested.id]).unwrap();
-        let unknown_children = namespace::list_sorted(tx, OWNER, &unknown.id, namespace::ListingSort::NameAsc, None, 100).unwrap();
+        let unknown_children = namespace::list_sorted(tx, OWNER, &unknown.id, namespace::ListingSort::NameAsc, None, 100).unwrap().rows;
         assert_eq!(unknown_children.iter().find(|row| row.entry.id == unknown_nested.id).unwrap().size, None);
+        insert_sized_file(tx, "00000000000000000000000000009008", "file.txt", 1);
         namespace::create_folder(tx, OTHER, OTHER_ROOT, "Private").unwrap();
         Ok((a, b, empty, unknown, nested, inactive))
     }).await.unwrap();
-    for sort in ["name_asc", "name_desc", "size_asc", "size_desc"] {
-        let (status, body) = fixture.list(&format!("?sort={sort}")).await;
-        assert_eq!(status, 200);
-        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let rows = page["items"].as_array().unwrap();
+    for (sort, expected) in [
+        (
+            "name_asc",
+            [
+                ("A", Some(34)),
+                ("B", Some(0)),
+                ("Empty", Some(0)),
+                ("Unknown", None),
+            ],
+        ),
+        (
+            "name_desc",
+            [
+                ("Unknown", None),
+                ("Empty", Some(0)),
+                ("B", Some(0)),
+                ("A", Some(34)),
+            ],
+        ),
+        (
+            "size_asc",
+            [
+                ("B", Some(0)),
+                ("Empty", Some(0)),
+                ("A", Some(34)),
+                ("Unknown", None),
+            ],
+        ),
+        (
+            "size_desc",
+            [
+                ("A", Some(34)),
+                ("B", Some(0)),
+                ("Empty", Some(0)),
+                ("Unknown", None),
+            ],
+        ),
+    ] {
+        let expected: Vec<_> = expected
+            .into_iter()
+            .chain([("file.txt", Some(1))])
+            .collect();
+        let mut actual = Vec::new();
+        let mut cursor = None;
+        let mut first_cursor = None;
+        for _ in &expected {
+            let query = format!(
+                "?sort={sort}&limit=1{}",
+                cursor
+                    .as_ref()
+                    .map(|value| format!("&cursor={value}"))
+                    .unwrap_or_default()
+            );
+            let (status, body) = fixture.list(&query).await;
+            assert_eq!(status, 200, "{sort}: {}", String::from_utf8_lossy(&body));
+            let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let rows = page["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            actual.push((
+                rows[0]["name"].as_str().unwrap().to_owned(),
+                rows[0]["size"].as_i64(),
+            ));
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if first_cursor.is_none() {
+                first_cursor = cursor.clone();
+            }
+        }
         assert_eq!(
-            rows.iter()
-                .map(|v| v["name"].as_str().unwrap())
+            actual
+                .iter()
+                .map(|(name, size)| (name.as_str(), *size))
                 .collect::<Vec<_>>(),
-            ["A", "B", "Empty", "Unknown"]
+            expected
         );
-        assert_eq!(rows[0]["size"], 34);
-        assert_eq!(rows[1]["size"], 0);
-        assert_eq!(rows[2]["size"], 0);
-        assert!(rows[3].get("size").is_none_or(serde_json::Value::is_null));
-        let (status, body) = fixture.list(&format!("?sort={sort}&limit=1")).await;
-        assert_eq!(status, 200);
-        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let cursor = page["next_cursor"].as_str().unwrap();
-        let decoded: serde_json::Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(cursor.split('.').next().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(decoded["last_size"], 0);
+        assert!(cursor.is_none());
+        let cursor = first_cursor.unwrap();
         let a_id = a.id.clone();
         fixture
             .workers
@@ -1591,12 +1641,14 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
         let (status, body) = fixture
             .list(&format!("?sort={sort}&limit=1&cursor={cursor}"))
             .await;
-        assert_eq!(
-            status, 200,
-            "nested totals do not invalidate the sibling cursor"
-        );
         let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(page["items"][0]["name"], "B");
+        if sort.starts_with("size_") {
+            assert_eq!(status, 409);
+            assert_eq!(page["code"], "listing_changed");
+        } else {
+            assert_eq!(status, 200);
+            assert_eq!(page["items"][0]["name"], expected[1].0);
+        }
         // Reset only the synthetic additions for the next sort.
         fixture.workers.as_ref().unwrap().transact(|tx| {
             tx.execute("UPDATE entry SET state='deleted' WHERE entry_id IN ('0000000000000000000000000000a001','0000000000000000000000000000a002','0000000000000000000000000000a003','0000000000000000000000000000a004')", [])?;
@@ -1638,7 +1690,8 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
                     None,
                     100,
                 )
-                .unwrap();
+                .unwrap()
+                .rows;
                 assert_eq!(
                     rows.iter().find(|row| row.entry.id == a.id).unwrap().size,
                     Some(a_bytes)
@@ -1678,7 +1731,8 @@ async fn recursive_folder_sizes_scope_active_trees_and_keep_folder_cursors_stabl
                 None,
                 100,
             )
-            .unwrap();
+            .unwrap()
+            .rows;
             assert_eq!(
                 rows.iter().find(|row| row.entry.id == a.id).unwrap().size,
                 Some(0)
@@ -1720,25 +1774,31 @@ fn recursive_folder_sizes_exclude_populated_lookahead_until_next_page() {
     for sort in [
         namespace::ListingSort::NameAsc,
         namespace::ListingSort::NameDesc,
-        namespace::ListingSort::SizeAsc,
-        namespace::ListingSort::SizeDesc,
         namespace::ListingSort::ModifiedAsc,
         namespace::ListingSort::ModifiedDesc,
     ] {
-        let first = namespace::list_sorted(&db, OWNER, ROOT, sort, None, 1).unwrap();
+        let first = namespace::list_sorted(&db, OWNER, ROOT, sort, None, 1)
+            .unwrap()
+            .rows;
+        let (folder, bytes, lookahead, next_bytes) = if sort == namespace::ListingSort::NameDesc {
+            (&b, 29, &a, 11)
+        } else {
+            (&a, 11, &b, 29)
+        };
         assert_eq!(first.len(), 2);
-        assert_eq!(first[0].entry.id, a.id);
-        assert_eq!(first[0].size, Some(11));
-        assert_eq!(first[1].entry.id, b.id);
+        assert_eq!(first[0].entry.id, folder.id);
+        assert_eq!(first[0].size, Some(bytes));
+        assert_eq!(first[1].entry.id, lookahead.id);
         assert_eq!(
             first[1].size, None,
             "lookahead descendants must not be aggregated"
         );
-        let next =
-            namespace::list_sorted(&db, OWNER, ROOT, sort, Some(&first[0].position), 1).unwrap();
+        let next = namespace::list_sorted(&db, OWNER, ROOT, sort, Some(&first[0].position), 1)
+            .unwrap()
+            .rows;
         assert_eq!(next.len(), 1);
-        assert_eq!(next[0].entry.id, b.id);
-        assert_eq!(next[0].size, Some(29));
+        assert_eq!(next[0].entry.id, lookahead.id);
+        assert_eq!(next[0].size, Some(next_bytes));
     }
 }
 
@@ -1836,7 +1896,8 @@ fn modified_dates_survive_namespace_mutations() {
             None,
             100,
         )
-        .unwrap();
+        .unwrap()
+        .rows;
         let row = rows.into_iter().find(|row| row.entry.id == id).unwrap();
         assert_eq!(row.modified_at, Some(1));
         row.entry

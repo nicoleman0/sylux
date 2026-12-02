@@ -480,7 +480,9 @@ struct Cursor {
     sort: namespace::ListingSort,
     key_version: i64,
     last_kind_rank: u8,
-    last_size: i64,
+    last_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder_sizes_key: Option<String>,
     last_modified_at: Option<i64>,
     last_key: String,
     last_id: String,
@@ -772,9 +774,15 @@ fn build_listing(
             (path.owner, path.folders, 5, Some(grant))
         }
     };
+    // Reject cursors issued before the folder sort keys changed in each scope.
+    let version = if matches!(sort, namespace::ListingSort::NameDesc) || sort.uses_folder_sizes() {
+        version + 3
+    } else {
+        version
+    };
     let root_id = path.first().expect("validated folder path").id.clone();
     let generation = path.last().expect("validated folder path").generation;
-    let after = if let Some(value) = cursor {
+    let (after, previous_sizes_key) = if let Some(value) = cursor {
         let Some(decoded) = decode_cursor(&key, &value) else {
             return Err(error(StatusCode::BAD_REQUEST, "invalid_cursor"));
         };
@@ -797,8 +805,13 @@ fn build_listing(
         };
         if decoded.last_kind_rank > 1
             || decoded.last_modified_at.is_some_and(|time| time < 0)
-            || decoded.last_size < 0
-            || (decoded.last_kind_rank == 0 && decoded.last_size != 0)
+            || decoded.last_size.is_some_and(|size| size < 0)
+            || (decoded.last_size.is_none()
+                && !(decoded.last_kind_rank == 0 && sort.uses_folder_sizes()))
+            || (decoded.last_kind_rank == 0
+                && !sort.uses_folder_sizes()
+                && decoded.last_size != Some(0))
+            || decoded.folder_sizes_key.is_some() != sort.uses_folder_sizes()
             || (decoded.last_kind_rank == 0 && decoded.last_modified_at.is_some())
             || last_key.is_empty()
             || last_key.len() > crate::domain::names::MAX_NAME_BYTES
@@ -810,18 +823,28 @@ fn build_listing(
         {
             return Err(error(StatusCode::BAD_REQUEST, "invalid_cursor"));
         }
-        Some(namespace::ListingPosition {
-            kind_rank: decoded.last_kind_rank,
-            name_key: last_key,
-            size: decoded.last_size,
-            modified_at: decoded.last_modified_at,
-            id: decoded.last_id,
-        })
+        (
+            Some(namespace::ListingPosition {
+                kind_rank: decoded.last_kind_rank,
+                name_key: last_key,
+                size: decoded.last_size,
+                modified_at: decoded.last_modified_at,
+                id: decoded.last_id,
+            }),
+            decoded.folder_sizes_key,
+        )
     } else {
-        None
+        (None, None)
     };
-    let mut rows = namespace::list_sorted(db, &owner, folder, sort, after.as_ref(), limit)
+    let namespace::ListingPage {
+        mut rows,
+        folder_sizes_key,
+    } = namespace::list_sorted(db, &owner, folder, sort, after.as_ref(), limit)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?;
+    let folder_sizes_key = folder_sizes_key.map(|key| URL_SAFE_NO_PAD.encode(key));
+    if after.is_some() && previous_sizes_key != folder_sizes_key {
+        return Err(error(StatusCode::CONFLICT, "listing_changed"));
+    }
     let more = rows.len() > limit;
     if more {
         rows.truncate(limit);
@@ -843,6 +866,7 @@ fn build_listing(
                     key_version: crate::domain::names::NAME_KEY_VERSION,
                     last_kind_rank: last.position.kind_rank,
                     last_size: last.position.size,
+                    folder_sizes_key,
                     last_modified_at: last.position.modified_at,
                     last_key: URL_SAFE_NO_PAD.encode(&last.position.name_key),
                     last_id: last.position.id.clone(),

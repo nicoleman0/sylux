@@ -298,24 +298,6 @@ export class MockTransport implements ApiTransport {
       if (!['name_asc', 'name_desc', 'size_asc', 'size_desc', 'modified_asc', 'modified_desc'].includes(sort)) throw new HttpError(400);
       const folderId = decodeURIComponent(route.split('/')[2]!);
       this.folderPath(folderId);
-      const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-      const nameKey = (entry: Entry) => [...new TextEncoder().encode(entry.name.normalize('NFC'))];
-      const items = this.entries.filter((entry) => entry.parent_id === folderId).sort((a, b) => {
-        if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-        const left = nameKey(a), right = nameKey(b);
-        const difference = left.findIndex((byte, index) => byte !== right[index]);
-        const name = difference < 0 ? left.length - right.length : left[difference] - (right[difference] ?? -1);
-        if (a.kind === 'folder' || b.kind === 'folder') return name || compare(a.id, b.id);
-        if (sort.startsWith('modified_')) {
-          const leftTime = a.modified_at, rightTime = b.modified_at;
-          const leftKnown = typeof leftTime === 'number' && Number.isFinite(leftTime);
-          const rightKnown = typeof rightTime === 'number' && Number.isFinite(rightTime);
-          if (leftKnown !== rightKnown) return leftKnown ? -1 : 1;
-          return (leftKnown && rightKnown ? (leftTime - rightTime) * (sort === 'modified_desc' ? -1 : 1) : 0) || name || compare(a.id, b.id);
-        }
-        if (sort.startsWith('size_')) return Number(a.size === null) - Number(b.size === null) || ((a.size ?? 0) - (b.size ?? 0)) * (sort === 'size_desc' ? -1 : 1) || name || compare(a.id, b.id);
-        return name * (sort === 'name_desc' ? -1 : 1) || compare(a.id, b.id);
-      });
       const children = new Map<string, Entry[]>();
       for (const entry of this.entries) {
         if (!entry.parent_id) continue;
@@ -339,7 +321,23 @@ export class MockTransport implements ApiTransport {
         }
         return bytes;
       };
-      return { items: items.map(entry => entry.kind === 'folder' ? { ...entry, size: total(entry) } : entry), next_cursor: null, has_more: false } as T;
+      const direction = sort.endsWith('_desc') ? -1 : 1;
+      const items = (children.get(folderId) ?? [])
+        .map(entry => entry.kind === 'folder' ? { ...entry, size: total(entry) } : entry)
+        .sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+          const name = compareBytes(a.name.normalize('NFC'), b.name.normalize('NFC'));
+          const tie = () => name || compareBytes(a.id, b.id);
+          if (sort.startsWith('name_')) return name * direction || compareBytes(a.id, b.id);
+
+          const left = sort.startsWith('size_') ? a.size : a.kind === 'file' ? a.modified_at : null;
+          const right = sort.startsWith('size_') ? b.size : b.kind === 'file' ? b.modified_at : null;
+          const leftKnown = typeof left === 'number' && Number.isFinite(left);
+          const rightKnown = typeof right === 'number' && Number.isFinite(right);
+          if (leftKnown !== rightKnown) return leftKnown ? -1 : 1;
+          return (leftKnown && rightKnown ? (left - right) * direction : 0) || tie();
+        });
+      return { items, next_cursor: null, has_more: false } as T;
     }
     if (/^\/folders\/[^/]+\/children$/.test(route) && method === 'POST') {
       if (!this.user) throw new HttpError(401);

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Entry, ResultSort, SearchListing, TrashPage } from '../src/lib/listing';
+import type { Entry, FolderSort, Listing, ResultSort, SearchListing, TrashPage } from '../src/lib/listing';
 import { MockTransport } from '../src/lib/mock-transport';
 
 const entries: Entry[] = [
@@ -20,6 +20,34 @@ const orders: Record<ResultSort, string[]> = {
   location_asc: ['two', 'alpha', 'zeta', 'three', 'unknown', 'one'],
   location_desc: ['one', 'three', 'unknown', 'two', 'alpha', 'zeta'],
 };
+
+test('mock folder listing sorts folders and files by the selected column', async () => {
+  const mock = new MockTransport();
+  const folder = (id: string, parent_id = 'root'): Entry =>
+    ({ id, parent_id, name: id, kind: 'folder', etag: id });
+  const file = (id: string, parent_id: string, size: number | null, modified_at: number): Entry =>
+    ({ id, parent_id, name: id, kind: 'file', size, modified_at, etag: id });
+  Object.assign(mock, { entries: [
+    folder('A'), folder('B'), folder('C'), folder('D'), folder('Unknown'), folder('Zero'),
+    folder('Nested', 'B'),
+    file('a', 'A', 5, 9), file('b', 'Nested', 900, 2), file('c', 'C', 40, 5),
+    file('d', 'D', 40, 4), file('missing', 'Unknown', null, 3),
+    file('x', 'root', 80, 0), file('y', 'root', 40, 2),
+  ] });
+  const orders: Record<FolderSort, string[]> = {
+    name_asc: ['A', 'B', 'C', 'D', 'Unknown', 'Zero', 'x', 'y'],
+    name_desc: ['Zero', 'Unknown', 'D', 'C', 'B', 'A', 'y', 'x'],
+    size_asc: ['Zero', 'A', 'C', 'D', 'B', 'Unknown', 'y', 'x'],
+    size_desc: ['B', 'C', 'D', 'A', 'Zero', 'Unknown', 'x', 'y'],
+    modified_asc: ['A', 'B', 'C', 'D', 'Unknown', 'Zero', 'x', 'y'],
+    modified_desc: ['A', 'B', 'C', 'D', 'Unknown', 'Zero', 'y', 'x'],
+  };
+  const sizes: Record<string, number | null> = { A: 5, B: 900, C: 40, D: 40, Unknown: null, Zero: 0, x: 80, y: 40 };
+  for (const [sort, order] of Object.entries(orders)) {
+    const { items } = await mock.request<Listing>('/folders/root/children?sort=' + sort);
+    expect(items.map(({ id, size }) => [id, size]), sort).toEqual(order.map(id => [id, sizes[id]]));
+  }
+});
 
 for (const search of [true, false]) {
   test(`mock ${search ? 'search' : 'Trash'} orders all results and binds cursor sort and metadata`, async () => {
