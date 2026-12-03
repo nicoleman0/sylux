@@ -50,6 +50,7 @@
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
   import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
   import { outgoingInventory } from './lib/outgoing-inventory.svelte';
+  import { watchFocus } from './lib/focus-watch';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
   import { compareDeleted, ListingApi, type Entry, type Folder, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
@@ -2810,13 +2811,6 @@
     else if (action === 'rename') beginRename(entry, trigger);
     else if (action === 'move' || action === 'copy') void beginDestination(entry, trigger, action);
     else { trashError = ''; trashTarget = entry; trashTrigger = trigger; }
-  }
-
-  function watchFocus(trigger: HTMLElement | null): { mayFocus: () => boolean; stop: () => void } {
-    let moved = false;
-    const changed = (event: FocusEvent) => { if (event.target !== trigger && event.target !== document.body) moved = true; };
-    document.addEventListener('focusin', changed);
-    return { mayFocus: () => !moved, stop: () => document.removeEventListener('focusin', changed) };
   }
 
   async function loadTrash(cursor: string | null = null, targetPage = 0, focus = false): Promise<boolean> {
