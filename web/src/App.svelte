@@ -48,7 +48,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
-  import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
+  import { DirectSharingApi, sharingConfirmation, sharingTitle, type OutgoingShares as OutgoingInventory, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
   import { compareDeleted, ListingApi, type Entry, type Folder, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
@@ -478,14 +478,11 @@
         if (name.status === 'fulfilled') { instanceName = name.value; instanceDraft = name.value; }
         clearSearch();
       } else if (destination === 'account') {
-        try {
-          const result = await session.usage(controller.signal);
-          if (!isCurrent()) return false;
-          ownUsage = result; ownUsageState = 'ready';
-        } catch {
-          if (!isCurrent()) return false;
-          ownUsage = null; ownUsageState = 'error';
-        }
+        const [usage, outgoing] = await Promise.allSettled([session.usage(controller.signal), directSharing.outgoing(controller.signal)]);
+        if (!isCurrent()) return false;
+        ownUsage = usage.status === 'fulfilled' ? usage.value : null;
+        ownUsageState = usage.status === 'fulfilled' ? 'ready' : 'error';
+        outgoingShares = outgoing.status === 'fulfilled' ? outgoing.value : 'error';
         clearSearch();
       }
       if (!isCurrent()) return false;
@@ -627,6 +624,7 @@
   let accountsRequest = 0;
   type UsageState = 'loading' | 'ready' | 'error';
   let ownUsage = $state<Usage | null>(null);
+  let outgoingShares = $state<OutgoingInventory | 'error' | null>(null);
   let ownUsageState = $state<UsageState>('loading');
   let ownUsageRequest = 0;
   let ownUsageRetrying = $state(false);
@@ -1947,7 +1945,7 @@
     changePasswordOpen = false; conversionOpen = false; conversionPassword = ''; conversionError = ''; oidcOpening = false; createAccountOpen = false; disableTarget = null; authorityTarget = null; instanceNameBusy = false; appearanceBusy = false; appearanceError = ''; instanceNotice = '';
     accountHandle = ''; clearCreateAccountSecrets(); currentPassword = ''; newPassword = '';
     resetId = ''; resetPassword = ''; accounts = []; accountNotice = ''; accountBusy = false; accountsLoading = false; accountsError = ''; accountsRequest++;
-    ownUsage = null; ownUsageState = 'loading'; ownUsageRequest++; ownUsageRetrying = false; allUsage = null; allUsageState = 'loading'; allUsageRequest++;
+    ownUsage = null; outgoingShares = null; ownUsageState = 'loading'; ownUsageRequest++; ownUsageRetrying = false; allUsage = null; allUsageState = 'loading'; allUsageRequest++;
   }
   async function changePassword(event: SubmitEvent): Promise<void> {
     event.preventDefault(); const generation = sessionGeneration; accountBusy = true; accountNotice = '';
@@ -3748,7 +3746,7 @@
             <section class="settings-section"><h2>Your account</h2><dl class="account-details"><dt>Account name</dt><dd>{user.handle}</dd><dt>Role</dt><dd>{user.role === 'administrator' ? 'Administrator' : 'User'}</dd></dl></section>
             <section class="settings-section" aria-labelledby="usage-heading" aria-busy={routeName === 'account' || ownUsageState === 'loading'}><h2 id="usage-heading" tabindex="-1">Storage</h2><p class="section-description">Total size of your files. Trash includes files replaced by uploads.</p><dl class="account-details usage-details"><dt>Files</dt><dd>{ownUsageState === 'loading' && initialRoutePending ? '—' : usageLabel(ownUsageState, ownUsage?.files_bytes)}</dd><dt>Trash</dt><dd>{ownUsageState === 'loading' && initialRoutePending ? '—' : usageLabel(ownUsageState, ownUsage?.trash_bytes)}</dd></dl>{#if ownUsageState === 'error'}<p class="form-notice" role="alert">Could not load storage use.</p>{/if}{#if ownUsageState === 'error' || ownUsageRetrying}<RefreshButton variant="outline" class="mt-3" label="Try again" busyLabel="Loading…" keepFocus busy={ownUsageRetrying} onclick={() => void retryOwnUsage()} />{/if}</section>
             <section class="settings-section account-setting-row"><div><h2>Public links</h2><p class="section-description">Review and revoke public links to files and folders.</p></div><Button variant="outline" onclick={(event) => { share = { entry: null, trigger: event.currentTarget }; }}>Shared links</Button></section>
-            {#key user.id}<OutgoingShares {client} />{/key}
+            {#if outgoingShares}{#key outgoingShares}<OutgoingShares {client} initial={outgoingShares} />{/key}{/if}
             {#if webdavAvailable && !user.external}
               <section class="settings-section account-setting-row">
                 <div><h2>WebDAV</h2><p class="section-description">Connect a desktop client to your private libraries.</p></div>

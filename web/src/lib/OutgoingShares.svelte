@@ -1,32 +1,30 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { HttpError, type ApiClient } from './api';
-  import { DirectSharingApi, type OutgoingGrant, type OutgoingPublication, outgoingAudience } from './direct-grants';
+  import { DirectSharingApi, type OutgoingGrant, type OutgoingPublication, type OutgoingShares, outgoingAudience } from './direct-grants';
 
-  let { client }: { client: ApiClient } = $props();
+  // The Account route loads `initial` before it commits, so the section never appears busy.
+  let { client, initial }: { client: ApiClient; initial: OutgoingShares | 'error' } = $props();
   const sharing = $derived(new DirectSharingApi(client));
-  let grants = $state<OutgoingGrant[]>([]);
-  let publications = $state<OutgoingPublication[]>([]);
-  let loading = $state(true);
-  let loadError = $state(false);
+  const loaded = untrack(() => initial === 'error' ? null : initial);
+  let grants = $state<OutgoingGrant[]>(loaded?.grants ?? []);
+  let publications = $state<OutgoingPublication[]>(loaded?.publications ?? []);
+  let loading = $state(false);
+  let loadError = $state(!loaded);
   let revoking = $state<string | null>(null);
   let error = $state('');
   let status = $state('');
   let heading = $state<HTMLHeadingElement | null>(null);
   const controller = new AbortController();
 
-  onMount(() => {
-    void load();
-    return () => controller.abort();
-  });
+  onDestroy(() => controller.abort());
 
   async function load(): Promise<boolean> {
     loadError = false;
     try {
       const result = await sharing.outgoing(controller.signal);
       if (controller.signal.aborted) return false;
-      if (!Array.isArray(result?.grants) || !Array.isArray(result?.publications)) throw new Error('Invalid outgoing share list');
       grants = result.grants;
       publications = result.publications;
       return true;

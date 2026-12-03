@@ -40,6 +40,7 @@ async function fixture(page: Page, role = 'user') {
       case '/folders/projects/path': return route.fulfill({ json: { items: [root, projects] } });
       case '/folders/projects/children': return route.fulfill({ json: list([entry('project', 'project.txt', 'projects')]) });
       case '/trash': return route.fulfill({ json: list([{ ...entry('deleted', 'deleted.txt'), library_name: 'Files', original_path: [] }]) });
+      case '/sharing/outgoing': return route.fulfill({ json: { grants: [], publications: [] } });
       case '/me/usage': return route.fulfill({ json: { files_bytes: owner === 'owner' ? 1536 : 2048, trash_bytes: 4 } });
       default: return route.continue();
     }

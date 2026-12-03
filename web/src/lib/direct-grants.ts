@@ -13,6 +13,7 @@ export type SharedRoot = { entry: Folder; owner: string; grant_id?: string; perm
 export type DirectGrant = GrantSettings & { id: string; handle: string; permission_version: number };
 export type OutgoingGrant = DirectGrant & { root_id: string; item: string; location: string };
 export type OutgoingPublication = { id: string; root_id: string; name: string };
+export type OutgoingShares = { grants: OutgoingGrant[]; publications: OutgoingPublication[] };
 
 export function outgoingAudience(grant: OutgoingGrant): string {
   return grant.permission === 'write' ? `${grant.handle} can edit` : `${grant.handle} can view`;
@@ -107,8 +108,10 @@ export class DirectSharingApi {
     return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { signal });
   }
 
-  outgoing(signal: AbortSignal): Promise<{ grants: OutgoingGrant[]; publications: OutgoingPublication[] }> {
-    return this.client.request('/sharing/outgoing', { signal });
+  async outgoing(signal: AbortSignal): Promise<OutgoingShares> {
+    const result = await this.client.request<OutgoingShares>('/sharing/outgoing', { signal });
+    if (!Array.isArray(result?.grants) || !Array.isArray(result?.publications)) throw new Error('Invalid outgoing share list');
+    return result;
   }
 
   recipients(id: string, query: string, signal: AbortSignal): Promise<{ items: string[] }> {
