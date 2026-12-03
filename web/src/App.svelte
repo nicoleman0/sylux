@@ -49,7 +49,7 @@
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
   import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
-  import { outgoingInventory, type OutgoingRead } from './lib/outgoing-inventory.svelte';
+  import { outgoingInventory } from './lib/outgoing-inventory.svelte';
   import { watchFocus } from './lib/focus-watch';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
@@ -334,7 +334,6 @@
     let scroll = context?.scroll ?? 0;
     let loaded = false;
     let restartNotice = '';
-    let inventoryRead: OutgoingRead | null = null;
 
     historyReady = false;
     deferredNavigation = false; deferredAccountOperation = false; deferredInstanceOperation = false; deferredShareOperation = false;
@@ -352,7 +351,7 @@
     }, routeAnnouncementDelay);
 
     listingRequest++; trashRequest++; ownUsageRequest++; accountsRequest++; allUsageRequest++;
-    outgoing.cancel();
+    outgoing.hold();
     workspaceRefreshRequest++;
     searchRequest++; searchController?.abort(); searchController = null;
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
@@ -486,8 +485,8 @@
       } else if (destination === 'account') {
         // A prompt inventory read commits with the route; a slow one keeps loading in its section.
         const inventoryWait = new Promise(resolve => setTimeout(resolve, accountInventoryWait));
-        inventoryRead = outgoing.read();
-        const [usage] = await Promise.allSettled([session.usage(controller.signal), Promise.race([inventoryRead.settled, inventoryWait])]);
+        void outgoing.load();
+        const [usage] = await Promise.allSettled([session.usage(controller.signal), Promise.race([outgoing.settled(), inventoryWait])]);
         if (!isCurrent()) return false;
         ownUsage = usage.status === 'fulfilled' ? usage.value : null;
         ownUsageState = usage.status === 'fulfilled' ? 'ready' : 'error';
@@ -514,7 +513,7 @@
         folderSort = location.sort; searchSort = location.searchSort ?? 'name_asc';
         trashSort = location.trashSort ?? 'name_asc'; accountSort = location.accountSort ?? 'name_asc';
         showDestination(destination);
-        void inventoryRead?.commit();
+        outgoing.release(destination === 'account');
         listingRequest++; trashRequest++; searchRequest++;
         workspaceRefreshing = false;
         loading = false; trashLoading = false; trashPaging = null; searchLoading = false;
