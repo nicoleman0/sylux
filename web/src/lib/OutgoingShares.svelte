@@ -1,39 +1,34 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { HttpError, type ApiClient } from './api';
-  import { DirectSharingApi, type OutgoingGrant, type OutgoingPublication, type OutgoingShares, outgoingAudience } from './direct-grants';
+  import { DirectSharingApi, type OutgoingGrant, outgoingAudience } from './direct-grants';
+  import type { OutgoingInventory } from './outgoing-inventory.svelte';
 
-  // The Account route loads `initial` before it commits, so the section never appears busy.
-  let { client, initial }: { client: ApiClient; initial: OutgoingShares | 'error' } = $props();
+  // The Account route starts `inventory` reads; this section only presents it and revokes.
+  let { client, inventory }: { client: ApiClient; inventory: OutgoingInventory } = $props();
   const sharing = $derived(new DirectSharingApi(client));
-  const loaded = untrack(() => initial === 'error' ? null : initial);
-  let grants = $state<OutgoingGrant[]>(loaded?.grants ?? []);
-  let publications = $state<OutgoingPublication[]>(loaded?.publications ?? []);
-  let loading = $state(false);
-  let loadError = $state(!loaded);
   let revoking = $state<string | null>(null);
+  let retrying = $state(false);
   let error = $state('');
   let status = $state('');
   let heading = $state<HTMLHeadingElement | null>(null);
   const controller = new AbortController();
+  const grants = $derived(inventory.grants);
+  const publications = $derived(inventory.publications);
+  const empty = $derived(!grants.length && !publications.length);
 
   onDestroy(() => controller.abort());
 
-  async function load(): Promise<boolean> {
-    loadError = false;
-    try {
-      const result = await sharing.outgoing(controller.signal);
-      if (controller.signal.aborted) return false;
-      grants = result.grants;
-      publications = result.publications;
-      return true;
-    } catch {
-      if (!controller.signal.aborted) loadError = true;
-      return false;
-    } finally {
-      loading = false;
-    }
+  async function retry(event: MouseEvent): Promise<void> {
+    if (retrying) return;
+    const hadFocus = document.activeElement === event.currentTarget;
+    retrying = true;
+    const applied = await inventory.load();
+    if (controller.signal.aborted) return;
+    retrying = false;
+    await tick();
+    if (applied && hadFocus) heading?.focus();
   }
 
   async function revoke(grant: OutgoingGrant): Promise<void> {
@@ -45,16 +40,17 @@
     try {
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
-      grants = grants.filter(item => item.id !== grant.id);
+      inventory.remove(grant.id);
       status = `Removed ${grant.handle}'s share of ${grant.item}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof HttpError && failure.status === 404) {
-        grants = grants.filter(item => item.id !== grant.id);
+        inventory.remove(grant.id);
         status = `${grant.handle}'s share of ${grant.item} was already removed.`;
       } else {
         error = `Could not confirm that ${grant.handle}'s share of ${grant.item} was removed. Checking the list; select Revoke again if it is still shown.`;
-        await load();
+        await inventory.load();
+        if (controller.signal.aborted) return;
       }
     } finally {
       revoking = null;
@@ -66,17 +62,18 @@
   }
 </script>
 
-<section class="settings-section" aria-labelledby="outgoing-heading" aria-busy={loading || !!revoking}>
+<section class="settings-section" aria-labelledby="outgoing-heading" aria-busy={inventory.status === 'loading' || !!revoking}>
   <h2 id="outgoing-heading" tabindex="-1" bind:this={heading}>Shared with accounts</h2>
   <p class="section-description">Revoking removes the selected share right away. The account keeps any access from other shares or published libraries.</p>
   <div aria-live="polite" class="min-h-6 text-sm text-muted-foreground">{#if status}<p role="status">{status}</p>{/if}</div>
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if loading}
-    <p class="text-sm text-muted-foreground">Loading shares…</p>
-  {:else if loadError && !grants.length && !publications.length}
-    <p role="alert">Could not load shares.</p>
-    <Button variant="outline" onclick={() => { loading = true; void load(); }}>Try again</Button>
-  {:else if !grants.length && !publications.length}
+  {#if inventory.status === 'error'}<p role="alert">{inventory.loaded ? 'Could not refresh shares. This list may be out of date.' : 'Could not load shares.'}</p>{/if}
+  {#if inventory.status === 'error' || retrying}
+    <Button variant="outline" aria-disabled={retrying} aria-busy={retrying} onclick={retry}>{retrying ? 'Loading…' : 'Try again'}</Button>
+  {/if}
+  {#if !inventory.loaded}
+    {#if inventory.status !== 'error'}<p class="text-sm text-muted-foreground">Loading shares…</p>{/if}
+  {:else if empty}
     <p class="text-sm text-muted-foreground">You have not shared anything with other accounts.</p>
   {:else}
     <ul class="grid gap-3" aria-label="Outgoing shares">

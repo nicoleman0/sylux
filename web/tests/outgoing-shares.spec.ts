@@ -1,9 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 
 const grant = (id: string, handle: string, item: string, location = '', permission = 'read') =>
   ({ id, handle, item, location, root_id: id, permission, permission_version: 1, allow_public_link_writes: false });
 
-async function open(page: Page, options: { failDelete?: boolean; staleDelete?: boolean } = {}) {
+async function open(page: Page, options: { failDelete?: boolean; staleDelete?: boolean; start?: string; loaded?: boolean; failOutgoing?: () => boolean } = {}) {
   let grants = [
     grant('g1', 'alice', 'Project'),
     grant('g2', 'bob', 'Project', '', 'write'),
@@ -20,6 +20,8 @@ async function open(page: Page, options: { failDelete?: boolean; staleDelete?: b
     if (pathname === '/libraries' || pathname === '/folders/root/path') return json({ items: [{ id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '1' }] });
     if (pathname === '/folders/root/children') return json({ items: [], next_cursor: null, has_more: false });
     if (pathname === '/share-links') return json([]);
+    if (pathname === '/trash') return json({ items: [], next_cursor: null, has_more: false });
+    if (pathname === '/sharing/outgoing' && options.failOutgoing?.()) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
     if (pathname === '/sharing/outgoing') return json({ grants, publications: [{ id: 'p1', root_id: 'lib', name: 'Field work' }] });
     if (pathname.startsWith('/direct-grants/') && method === 'DELETE') {
       const id = pathname.split('/')[2];
@@ -31,11 +33,12 @@ async function open(page: Page, options: { failDelete?: boolean; staleDelete?: b
     }
     return route.continue();
   });
-  await page.goto('/#account');
+  await page.goto(options.start ?? '/#account');
   await page.getByLabel('Account name').fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('long enough password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Shared with accounts' })).toBeVisible();
+  if (!options.start) await expect(page.getByRole('heading', { name: 'Shared with accounts' })).toBeVisible();
+  if (!options.start && options.loaded !== false) await expect(page.getByRole('list', { name: 'Outgoing shares' })).toBeVisible();
   return deletes;
 }
 
@@ -76,4 +79,81 @@ test('a share removed elsewhere reports only that share as already removed', asy
   await expect(page.getByRole('region', { name: 'Shared with accounts' }).getByRole('status')).toHaveText("alice's share of Project was already removed.");
   expect(deletes).toEqual(['g1']);
   await expect(page.getByRole('button', { name: "Revoke alice's access to Project" })).toHaveCount(0);
+});
+
+function hold(page: Page, path: string, method = 'GET') {
+  const held: Route[] = [];
+  void page.route(url => url.pathname === path, route => {
+    if (route.request().method() !== method) return route.fallback();
+    held.push(route);
+  });
+  return async () => { await expect.poll(() => held.length).toBeGreaterThan(0); return held.shift()!; };
+}
+
+test('a stale read during same-Account admission does not restore a confirmed revoke', async ({ page }) => {
+  await open(page);
+  const list = page.getByRole('list', { name: 'Outgoing shares' });
+  const deletion = hold(page, '/direct-grants/g1', 'DELETE');
+  await page.getByRole('button', { name: "Revoke alice's access to Project" }).click();
+  const remove = await deletion();
+  const usage = hold(page, '/me/usage');
+  const inventory = hold(page, '/sharing/outgoing');
+  await page.getByRole('button', { name: /^Account/ }).click();
+  const read = await inventory();
+  const storage = await usage();
+  await read.fulfill({ json: { grants: [grant('g1', 'alice', 'Project'), grant('g2', 'bob', 'Project', '', 'write')], publications: [] } });
+  await remove.fulfill({ status: 204 });
+  const status = page.getByRole('status').filter({ hasText: "Removed alice's share of Project." });
+  await expect(status).toBeVisible();
+  await storage.fulfill({ json: { files_bytes: 4, trash_bytes: 0 } });
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  await expect(list.getByText('bob can edit')).toBeVisible();
+  await expect(page.getByRole('button', { name: "Revoke alice's access to Project" })).toHaveCount(0);
+  await expect(status).toBeVisible();
+});
+
+test('a failed same-Account refresh keeps the rows and reports that they may be out of date', async ({ page }) => {
+  let failures = 1;
+  await open(page, { loaded: false, failOutgoing: () => failures-- > 0 });
+  const section = page.getByRole('region', { name: 'Shared with accounts' });
+  await expect(section.getByRole('alert')).toHaveText('Could not load shares.');
+  const retry = section.getByRole('button', { name: 'Try again' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(section.getByText('bob can edit')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Shared with accounts' })).toBeFocused();
+  failures = 1;
+  await page.getByRole('button', { name: /^Account/ }).click();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  await expect(section.getByRole('alert')).toHaveText('Could not refresh shares. This list may be out of date.');
+  await expect(section.getByText('bob can edit')).toBeVisible();
+  await section.getByRole('button', { name: 'Try again' }).click();
+  await expect(section.getByRole('alert')).toHaveCount(0);
+});
+
+test('a stalled inventory read lets Account open with its other controls and loads in place', async ({ page }) => {
+  await open(page, { start: '/#files/root' });
+  await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  const inventory = hold(page, '/sharing/outgoing');
+  await page.getByRole('button', { name: /^Account/ }).click();
+  const read = await inventory();
+  await expect(page.locator('#route-status')).toHaveText('Opening Account…');
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Shared links' })).toBeEnabled();
+  const section = page.getByRole('region', { name: 'Shared with accounts' });
+  await expect(section).toHaveAttribute('aria-busy', 'true');
+  await expect(section.getByText('Loading shares…')).toBeVisible();
+  await read.fulfill({ json: { grants: [grant('g2', 'bob', 'Project', '', 'write')], publications: [] } });
+  await expect(section.getByText('bob can edit')).toBeVisible();
+  await expect(section).toHaveAttribute('aria-busy', 'false');
+
+  await page.getByRole('button', { name: /^Account/ }).click();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  const late = await inventory();
+  const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/sharing/outgoing');
+  await page.getByRole('button', { name: 'Trash', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await canceled;
+  await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
+  await late.fulfill({ json: { grants: [], publications: [] } }).catch(() => {});
 });
