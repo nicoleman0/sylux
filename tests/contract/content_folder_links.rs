@@ -85,6 +85,81 @@ async fn public_default_root_has_accessible_name() {
 }
 
 #[tokio::test]
+async fn unavailable_public_links_have_one_browser_page_and_keep_machine_errors() {
+    let f = Fixture::new("public-link-unavailable-page").await;
+    let file_revoked = issue_share(&f, Some(30)).await.1;
+    let file_expired = issue_share(&f, Some(30)).await.1;
+    let folder = f.share_folder(ROOT, "Shared folder").await;
+    let folder_revoked = issue_folder_link(&f, &folder, Some(30)).await;
+    let folder_expired = issue_folder_link(&f, &folder, Some(30)).await;
+    for link in [&file_revoked, &folder_revoked] {
+        revoke_public_link(&f, link).await;
+    }
+    let expired_ids = [
+        file_expired["id"].as_str().unwrap().to_owned(),
+        folder_expired["id"].as_str().unwrap().to_owned(),
+    ];
+    f.workers
+        .as_ref()
+        .unwrap()
+        .transact(move |db| {
+            for id in expired_ids {
+                db.execute(
+                    "UPDATE share_link SET created_at=1, expires_at=86401 WHERE share_id=?1",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let unknown = URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let paths = [
+        public_path(&file_revoked).to_owned(),
+        public_path(&file_expired).to_owned(),
+        format!("/share/{unknown}"),
+        folder_revoked["url"].as_str().unwrap().to_owned(),
+        folder_expired["url"].as_str().unwrap().to_owned(),
+        format!("/share/{unknown}/browse"),
+    ];
+    let mut browser_bodies = Vec::new();
+    for path in &paths {
+        let (status, headers, body) = f
+            .request("GET", path, None, &[("Accept", "text/html".into())])
+            .await;
+        assert_eq!(status, 404, "{path}");
+        assert_eq!(headers["content-type"].split(';').next(), Some("text/html"));
+        assert_eq!(headers["cache-control"], "no-store");
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains("<h1>Link unavailable</h1>"));
+        assert!(html.contains("This link may have expired, been removed, or be incorrect."));
+        browser_bodies.push(html);
+    }
+    assert!(browser_bodies.windows(2).all(|pair| pair[0] == pair[1]));
+
+    for path in [
+        public_path(&file_revoked),
+        public_path(&file_expired),
+        folder_revoked["url"].as_str().unwrap(),
+        folder_expired["url"].as_str().unwrap(),
+    ] {
+        assert_share_missing(&f, path).await;
+    }
+    let (status, _, body) = f
+        .request(
+            "GET",
+            public_path(&file_revoked),
+            None,
+            &[("Accept", "text/html;q=0, */*;q=0.8".into())],
+        )
+        .await;
+    assert_eq!(status, 404);
+    assert_eq!(body, br#"{"code":"share_not_found"}"#);
+    f.close().await;
+}
+
+#[tokio::test]
 async fn public_folder_link_follows_the_live_tree_and_never_exposes_ancestors() {
     use serde_json::{Value, json};
     use sylux::domain::upload::folder_etag;

@@ -1563,6 +1563,24 @@ test('owner shares and revokes a file downloaded in a separate signed-out TLS co
       return [response.status, await response.json()];
     }, share.href);
     expect(missing).toEqual([404, { code: 'share_not_found' }]);
+    const unavailable = await recipient.goto(share.href);
+    expect(unavailable?.status()).toBe(404);
+    await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
+    await expect(recipient.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
+    const backgrounds: string[] = [];
+    for (const [width, colorScheme] of [[1280, 'light'], [390, 'dark']] as const) {
+      await recipient.setViewportSize({ width, height: 844 });
+      await recipient.emulateMedia({ colorScheme });
+      expect(await recipient.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      const background = await recipient.locator('body').evaluate(body => getComputedStyle(body).backgroundColor);
+      expect(background).not.toBe('rgba(0, 0, 0, 0)');
+      backgrounds.push(background);
+    }
+    expect(backgrounds[0]).not.toBe(backgrounds[1]);
+    const inventedToken = Buffer.alloc(32, 7).toString('base64url');
+    const invented = await recipient.goto(new URL(`/share/${inventedToken}`, origin).href);
+    expect(invented?.status()).toBe(404);
+    await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
   } finally {
     await signedOut.close();
   }
@@ -1775,6 +1793,14 @@ test('public folder link browses live content in a signed-out TLS context', {
     for (const saved of [url, downloadUrl, davUrl]) {
       expect(await freshStatus(saved)).toEqual(missing);
     }
+    const unavailable = await tab.goto(url);
+    expect(unavailable?.status()).toBe(404);
+    await expect(tab.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
+    await expect(tab.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
+    const inventedToken = Buffer.alloc(32, 9).toString('base64url');
+    const invented = await tab.goto(new URL(`/share/${inventedToken}/browse`, origin).href);
+    expect(invented?.status()).toBe(404);
+    await expect(tab.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
   } finally {
     await signedOut.close();
   }
