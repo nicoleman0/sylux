@@ -19,14 +19,15 @@
   } = $props();
 
   const folder = $derived(entry?.kind === 'folder' ? entry : null);
-  const methods = $derived<{ id: Method; label: string }[]>(folder ? [
+  const methods = $derived<{ id: Method; label: string }[]>(entry ? [
     { id: 'accounts', label: 'Named accounts' },
-    ...(folder.parent_id === null ? [{ id: 'publication', label: 'Signed-in members' } as const] : []),
+    ...(folder?.parent_id === null ? [{ id: 'publication', label: 'Signed-in members' } as const] : []),
     { id: 'links', label: 'Anyone with the link' },
   ] : []);
-  let selection = $state<Method>('accounts');
+  let selection = $state<Method | null>(null);
+  let accountsOpened = $state(false);
   let linksOpened = $state(false);
-  const method = $derived(folder ? selection : 'links');
+  const method = $derived(selection ?? (folder ? 'accounts' : 'links'));
   let directBusy = $state('');
   let linkBusy = $state(false);
   let confirmingPublication = $state(false);
@@ -45,7 +46,8 @@
   function select(id: Method): void {
     if (busy) return;
     confirmingPublication = false;
-    if (id === 'links') linksOpened = true;
+    if (method === 'links' || id === 'links') linksOpened = true;
+    if (id === 'accounts') accountsOpened = true;
     selection = id;
   }
 </script>
@@ -74,6 +76,8 @@
           {/if}
         {:else if method === 'publication'}
           Publishing lists this library under Public for signed-in members. It does not create a link for people without an account.
+        {:else if entry.kind === 'file'}
+          Accounts you add get read-only access to this file.
         {:else if folder?.parent_id === null}
           Write access lets recipients add, replace, rename, move and send items to your Trash.
         {:else}
@@ -81,7 +85,7 @@
         {/if}
       </Dialog.Description>
     </Dialog.Header>
-    {#if folder}
+    {#if entry}
       <div role="group" aria-label="Sharing methods" class="flex flex-wrap gap-2 border-b pb-3">
         {#each methods as { id, label } (id)}
           <Button type="button" variant={method === id ? 'secondary' : 'outline'}
@@ -89,8 +93,10 @@
             aria-pressed={method === id} aria-disabled={busy} onclick={() => select(id)}>{label}</Button>
         {/each}
       </div>
-      <DirectShareControls {client} {folder} active={method !== 'links'} publication={method === 'publication'}
-        bind:busy={directBusy} bind:confirmingPublication />
+      {#if folder || accountsOpened}
+        <DirectShareControls {client} {entry} active={method !== 'links'} publication={method === 'publication'}
+          bind:busy={directBusy} bind:confirmingPublication />
+      {/if}
     {/if}
     {#if method === 'links' || linksOpened}
       <ShareLinks {client} {entry} active={method === 'links'} bind:busy={linkBusy} {onchanged}

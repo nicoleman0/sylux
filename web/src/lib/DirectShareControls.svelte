@@ -8,23 +8,25 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
   import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
-  import type { Folder } from './listing';
+  import type { Entry } from './listing';
 
-  let { client, folder, active, publication, busy = $bindable(''), confirmingPublication = $bindable(false) }: {
-    client: ApiClient; folder: Folder; active: boolean; publication: boolean; busy?: string; confirmingPublication?: boolean;
+  let { client, entry, active, publication, busy = $bindable(''), confirmingPublication = $bindable(false) }: {
+    client: ApiClient; entry: Entry; active: boolean; publication: boolean; busy?: string; confirmingPublication?: boolean;
   } = $props();
+  const library = $derived(entry.kind === 'folder' && entry.parent_id === null);
+  const itemKind = $derived(entry.kind === 'file' ? 'file' : 'folder');
   const sharing = $derived(new DirectSharingApi(client));
   let grants = $state<DirectGrant[]>([]);
   let handle = $state('');
   let selected = $state<string[]>([]);
   let permission = $state<GrantPermission>('read');
   let publicLinkWrites = $state(false);
-  const outcomeMessages = {
+  const outcomeMessages = $derived({
     retry: 'Share failed. Try again.',
-    unavailable: 'Share failed. Account or folder unavailable.',
+    unavailable: `Share failed. Account or ${itemKind} unavailable.`,
     uncertain: 'Share unconfirmed',
     'not-observed': 'No direct access when checked. You can retry.',
-  };
+  });
   const outcomes = new SvelteMap<string, { kind: keyof typeof outcomeMessages; requested: GrantSettings }>();
   const mismatches = new SvelteMap<string, GrantSettings>();
   let pendingAccessChange: { id: string; requested: GrantSettings } | null = null;
@@ -56,25 +58,26 @@
 
   $effect(() => {
     if (!active || publication) pickerOpen = false;
+    if (!active && entry.kind === 'file') namedFeedback.notice = undefined;
   });
 
   $effect(() => {
     const query = handle.trim();
-    const folderId = folder.id;
+    const entryId = entry.id;
     const api = sharing;
     if (!active || publication || !query || !loaded || busy) {
       lookup = null;
       return;
     }
-    return lookupAccounts(api, folderId, query, lookupAttempt);
+    return lookupAccounts(api, entryId, query, lookupAttempt);
   });
 
-  function lookupAccounts(api: DirectSharingApi, folderId: string, query: string, attempt: number): () => void {
+  function lookupAccounts(api: DirectSharingApi, entryId: string, query: string, attempt: number): () => void {
     const request = new AbortController();
     lookup = 'pending';
     const timer = setTimeout(async () => {
       try {
-        const { items } = await api.recipients(folderId, query, request.signal);
+        const { items } = await api.recipients(entryId, query, request.signal);
         if (!request.signal.aborted) lookup = { query, items };
       } catch {
         if (!request.signal.aborted) lookup = 'failed';
@@ -181,7 +184,7 @@
     namedFeedback = {};
     publicationFeedback = {};
     try {
-      const response = await sharing.grants(folder.id, controller.signal);
+      const response = await sharing.grants(entry.id, controller.signal);
       if (!controller.signal.aborted) {
         const confirmed = observeAccess(response);
         if (confirmed) namedFeedback.notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
@@ -199,7 +202,7 @@
 
   async function add(): Promise<void> {
     if (busy || !loaded || !selected.length) return;
-    const initialPermission = folder.parent_id === null ? permission : 'read';
+    const initialPermission = library ? permission : 'read';
     const initialAccess: GrantSettings = {
       permission: initialPermission,
       allow_public_link_writes: initialPermission === 'write' && publicLinkWrites,
@@ -207,6 +210,7 @@
     const targets = selected.map(account => ({
       account, requested: outcomes.get(account)?.requested ?? initialAccess,
     }));
+    for (const { account } of targets) outcomes.delete(account);
     const trigger = document.activeElement;
     busy = 'add'; namedFeedback = {};
     pickerOpen = false;
@@ -215,7 +219,7 @@
     try {
       for (const { account, requested } of targets) {
         try {
-          const saved = await sharing.grant(folder.id, account, controller.signal, requested.permission === 'write' ? requested : undefined);
+          const saved = await sharing.grant(entry.id, account, controller.signal, requested.permission === 'write' ? requested : undefined);
           if (controller.signal.aborted) return;
           grants = [...grants.filter(grant => grant.id !== saved.id), saved].sort((a, b) => a.handle.localeCompare(b.handle));
           if (settleAccount(account, requested, saved)) shared++;
@@ -245,7 +249,7 @@
   }
 
   async function changeAccess(grant: DirectGrant, control: 'permission' | 'public'): Promise<void> {
-    if (busy || !loaded || folder.parent_id !== null) return;
+    if (busy || !loaded || !library) return;
     const requested: GrantSettings = control === 'public'
       ? { permission: 'write', allow_public_link_writes: !grant.allow_public_link_writes }
       : { permission: grant.permission === 'write' ? 'read' : 'write', allow_public_link_writes: false };
@@ -273,7 +277,7 @@
     } catch {
       if (controller.signal.aborted) return;
       try {
-        const latest = await sharing.grants(folder.id, controller.signal);
+        const latest = await sharing.grants(entry.id, controller.signal);
         if (controller.signal.aborted) return;
         observeAccess(latest);
         report(grants.find(item => item.id === grant.id));
@@ -307,12 +311,12 @@
       if (controller.signal.aborted) return;
       if (!(failure instanceof HttpError) || failure.status === 404 || failure.status >= 500) {
         try {
-          const response = await sharing.grants(folder.id, controller.signal);
+          const response = await sharing.grants(entry.id, controller.signal);
           if (controller.signal.aborted) return;
           observeAccess(response);
           namedFeedback.notice = grants.some(item => item.handle === grant.handle)
-            ? `${grant.handle} still has direct access to this folder.`
-            : `${grant.handle} has no direct access to this folder.`;
+            ? `${grant.handle} still has direct access to this ${itemKind}.`
+            : `${grant.handle} has no direct access to this ${itemKind}.`;
         } catch {
           if (controller.signal.aborted) return;
           loaded = false;
@@ -362,7 +366,7 @@
         publicationId = null;
         publicationFeedback.notice = 'Publication withdrawn.';
       } else {
-        const result = await sharing.publish(folder.id, controller.signal);
+        const result = await sharing.publish(entry.id, controller.signal);
         publicationId = result.id;
         publicationFeedback.notice = 'Library published.';
       }
@@ -383,7 +387,7 @@
   <div class="grid gap-4 outline-none" aria-busy={!!busy} tabindex="-1" bind:this={panel}>
     {#if confirmingPublication}
       <section class="grid gap-3" aria-labelledby="publication-confirmation">
-        <h2 id="publication-confirmation" class="font-medium [overflow-wrap:anywhere]">{publicationId ? `Withdraw publication of ${folder.name}?` : `Publish ${folder.name}?`}</h2>
+        <h2 id="publication-confirmation" class="font-medium [overflow-wrap:anywhere]">{publicationId ? `Withdraw publication of ${entry.name}?` : `Publish ${entry.name}?`}</h2>
         <p class="text-muted-foreground">
           {#if publicationId}
             This library will disappear from Public. Any separate direct shares stay in place.
@@ -448,7 +452,7 @@
                   {#if outcome}
                     <span class="block text-xs {outcome.kind === 'not-observed' ? 'text-muted-foreground' : 'text-destructive'}" role="status">
                       {outcomeMessages[outcome.kind]}
-                      {#if folder.parent_id === null}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
+                      {#if library}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
                     </span>
                   {/if}
                 </span>
@@ -460,11 +464,11 @@
             {/each}
           </ul>
         {/if}
-        {#if folder.parent_id === null && (permission === 'write' || grants.some(item => item.permission === 'write'))}
+        {#if library && (permission === 'write' || grants.some(item => item.permission === 'write'))}
           <p id="direct-share-public-help" class="text-sm text-muted-foreground">Anyone with a public link to a folder can see files and folders this person adds or moves there, and files they replace there.</p>
         {/if}
         <div class="flex flex-wrap items-end gap-2">
-          {#if folder.parent_id === null}
+          {#if library}
             <div class="grid gap-1">
               <Label for="direct-share-permission">Permission</Label>
               <select id="direct-share-permission" class="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" bind:value={permission}
@@ -499,13 +503,13 @@
                 {/if}
               </span>
               <div class="flex flex-wrap justify-end gap-1">
-                {#if folder.parent_id === null && item.permission_version}
+                {#if library && item.permission_version}
                   {@const action = busy === `permission-${item.id}` ? 'Saving…' : item.permission === 'write' ? 'Make read-only' : 'Allow write'}
                   <Button variant="outline" size="sm" aria-disabled={!!busy} aria-busy={busy === `permission-${item.id}`} aria-label={`${action} for ${item.handle}`} id={`direct-share-permission-${item.id}`} onclick={() => changeAccess(item, 'permission')}>
                     {action}
                   </Button>
                 {/if}
-                {#if folder.parent_id === null && item.permission === 'write' && item.permission_version}
+                {#if library && item.permission === 'write' && item.permission_version}
                   {@const action = item.allow_public_link_writes ? 'Block contributions to folders with public links' : 'Allow contributions to folders with public links'}
                   <Button variant="outline" size="sm" class="h-auto min-h-9 whitespace-normal" aria-disabled={!!busy}
                     aria-busy={busy === `public-${item.id}`} aria-label={`${action} for ${item.handle}`}
@@ -542,7 +546,7 @@
                   {account}
                   <span class="block text-xs text-muted-foreground">
                     {outcomeMessages[outcome.kind]}
-                    {#if folder.parent_id === null}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
+                    {#if library}<span class="block">Requested permission: {accessLabel(outcome.requested)}</span>{/if}
                   </span>
                 </li>
               {/each}

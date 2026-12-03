@@ -761,7 +761,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await tab.getByLabel('Password', { exact: true }).fill(sharingPassword);
     await button(tab, 'Sign in').click();
     await button(tab, 'Shared with me').press('Enter');
-    const roots = tab.getByRole('list', { name: 'Folders shared with me' });
+    const roots = tab.getByRole('list', { name: 'Items shared with me' });
     await expect(roots.getByRole('link')).toHaveCount(2);
     await expect(roots.getByRole('link', { name: new RegExp(libraryName) })).toBeVisible();
     await roots.getByRole('link', { name: new RegExp(sharedName) }).press('Enter');

@@ -1044,6 +1044,14 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
             if version >= 10 {
                 schema::migrate_named_libraries(&db, None).unwrap();
             }
+            if version >= 11 {
+                schema::migrate_direct_grant_permission(&db, None).unwrap();
+                db.execute(
+                    "INSERT INTO direct_grant(grant_id,owner_account_id,recipient_account_id,root_id,permission,permission_version,allow_public_link_writes)
+                     VALUES (?1,?2,?3,?4,'write',7,1)",
+                    params![id(43), id(10), id(11), id(20)],
+                ).unwrap();
+            }
             if interrupted {
                 use sha2::{Digest, Sha256};
                 let hash = Sha256::digest(serde_json::to_vec(&legacy).unwrap());
@@ -1058,6 +1066,7 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     8 => schema::migrate_folder_links,
                     9 => schema::migrate_named_libraries,
                     10 => schema::migrate_direct_grant_permission,
+                    11 => schema::migrate_direct_file_grants,
                     _ => unreachable!(),
                 };
                 migrate(&db, Some(hash.as_slice())).unwrap();
@@ -1097,6 +1106,7 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                     8 => ("share_link_identity", "TRIGGER"),
                     9 => ("entry_insert_named_library", "TRIGGER"),
                     10 => ("mutation_pending_upload", "INDEX"),
+                    11 => ("direct_grant_file_read_only", "TRIGGER"),
                     _ => unreachable!(),
                 };
                 let create_sql: String = bound
@@ -1153,6 +1163,17 @@ fn legacy_binding_upgrade_recovers_database_commit_before_manifest_publication()
                 )
                 .unwrap();
             assert_eq!(grants, i64::from(version >= 6));
+            let writable_grants: i64 = bound
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM direct_grant WHERE grant_id=?1 AND owner_account_id=?2
+                    AND recipient_account_id=?3 AND root_id=?4 AND permission='write'
+                    AND permission_version=7 AND allow_public_link_writes=1",
+                    params![id(43), id(10), id(11), id(20)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(writable_grants, i64::from(version >= 11));
             let publications: i64 = bound
                 .connection
                 .query_row("SELECT count(*) FROM library_publication", [], |r| r.get(0))
@@ -1347,6 +1368,7 @@ fn library_migration_rolls_back_schema_and_version_on_failure() {
     schema::migrate_folder_links(&db, None).unwrap();
     schema::migrate_named_libraries(&db, None).unwrap();
     schema::migrate_direct_grant_permission(&db, None).unwrap();
+    schema::migrate_direct_file_grants(&db, None).unwrap();
     assert_eq!(
         schema::apply_migrations(&db).unwrap(),
         schema::MigrationOutcome::AlreadyCurrent
@@ -1449,6 +1471,9 @@ fn reopening_current_schema_refuses_missing_sharing_index_or_trigger() {
     for (kind, name) in [
         ("index", "direct_grant_recipient"),
         ("trigger", "direct_grant_trash"),
+        ("trigger", "direct_grant_file_read_only"),
+        ("trigger", "direct_grant_remove"),
+        ("index", "direct_file_bookmark_grant"),
         ("index", "library_publication_owner"),
         ("trigger", "library_publication_trash"),
         ("trigger", "share_link_identity"),

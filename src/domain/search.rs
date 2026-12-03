@@ -1,5 +1,5 @@
 //! Owner-scoped search within a folder or across private libraries.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, params};
@@ -127,6 +127,7 @@ pub fn find_sorted(
             anchor: None,
             remaining_depth,
         }],
+        Vec::new(),
     )
 }
 
@@ -138,11 +139,14 @@ pub(crate) fn find_shared(
     query: &str,
     sort: ResultSort,
 ) -> Result<SearchResults, NamespaceError> {
-    let paths = match folder_id {
-        Some(folder) => vec![direct_grants::path(db, recipient, folder)?],
-        None => direct_grants::roots(db, recipient, scope)?,
+    let (paths, files) = match folder_id {
+        Some(folder) => (
+            vec![direct_grants::path(db, recipient, folder)?],
+            Vec::new(),
+        ),
+        None => direct_grants::search_roots(db, recipient, scope)?,
     };
-    collect_shared(db, &paths, folder_id, query, sort)
+    collect_shared(db, &paths, files, folder_id, query, sort)
 }
 
 pub(crate) fn find_selected(
@@ -154,14 +158,22 @@ pub(crate) fn find_selected(
     sort: ResultSort,
 ) -> Result<SearchResults, NamespaceError> {
     let selected = direct_grants::SelectedGrant::resolve(db, recipient, grant)?;
+    if selected.file_root {
+        if folder_id.is_some() {
+            return Err(NamespaceError::NotFound);
+        }
+        let file = direct_grants::file(db, recipient, &selected.root, Some(grant))?;
+        return collect_results(db, None, query, sort, [], vec![file]);
+    }
     let folder = folder_id.unwrap_or(&selected.root);
     let path = selected.path(db, folder)?;
-    collect_shared(db, &[path], Some(folder), query, sort)
+    collect_shared(db, &[path], Vec::new(), Some(folder), query, sort)
 }
 
 fn collect_shared(
     db: &Connection,
     paths: &[direct_grants::SharedPath],
+    files: Vec<SearchHit>,
     folder_id: Option<&str>,
     query: &str,
     sort: ResultSort,
@@ -176,7 +188,7 @@ fn collect_shared(
             remaining_depth: MAX_ENTRY_DEPTH - path.depth,
         }
     });
-    collect_results(db, folder_id, query, sort, scopes)
+    collect_results(db, folder_id, query, sort, scopes, files)
 }
 
 struct Scope<'a> {
@@ -288,12 +300,24 @@ fn collect_results<'a>(
     query: &str,
     sort: ResultSort,
     scopes: impl IntoIterator<Item = Scope<'a>>,
+    files: Vec<SearchHit>,
 ) -> Result<SearchResults, NamespaceError> {
     let mut digest = Sha256::new();
     let needle = fold(query);
     let mut matches = Vec::new();
     for scope in scopes {
         collect_scope(db, scope, &needle, &mut digest, &mut matches)?;
+    }
+    if !files.is_empty() {
+        let direct_ids: HashSet<&str> = files.iter().map(|file| file.entry.id.as_str()).collect();
+        matches.retain(|(_, _, hit)| !direct_ids.contains(hit.entry.id.as_str()));
+        for file in files {
+            fingerprint_entry(&mut digest, &file.entry, file.size, file.modified_at);
+            let name = fold(&file.entry.name);
+            if name.contains(&needle) {
+                matches.push((name, String::new(), file));
+            }
+        }
     }
     matches.sort_by(|a, b| {
         let name = || a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1));

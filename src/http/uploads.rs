@@ -1711,6 +1711,10 @@ async fn commit_upload(
                     "entry_revision_commit_failed",
                 ));
             }
+            if let Some(replacement) = &ticket_for_tx.admission.replacement {
+                direct_grants::carry_file_grants(transaction, owner, &replacement.entry_id, &entry_id_for_tx)
+                    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "replacement_commit_failed"))?;
+            }
             transaction
                 .execute(
                     "UPDATE entry SET generation=generation+1 WHERE entry_id=?1",

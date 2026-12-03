@@ -1,6 +1,6 @@
 import { HttpError, type ApiClient } from './api';
 import type { SharingDestination } from './browsing-context';
-import type { FileEntry, Folder, Listing, SearchListing } from './listing';
+import type { Entry, FileEntry, Folder, Listing, SearchListing } from './listing';
 
 export function sharingTitle(destination: SharingDestination): string {
   return destination === 'published' ? 'Public' : 'Shared with me';
@@ -9,13 +9,14 @@ export function sharingTitle(destination: SharingDestination): string {
 export type GrantPermission = 'read' | 'write';
 export type GrantSettings = { permission: GrantPermission; allow_public_link_writes: boolean };
 export type WriteGrant = { id: string; version: number };
-export type SharedRoot = { entry: Folder; owner: string; grant_id?: string; permission?: GrantPermission };
+export type SharedRoot = { entry: Entry; owner: string; grant_id?: string; permission?: GrantPermission };
 export type DirectGrant = GrantSettings & { id: string; handle: string; permission_version: number };
-export type OutgoingGrant = DirectGrant & { root_id: string; item: string; location: string };
+export type OutgoingGrant = DirectGrant & { root_id: string; item: string; location: string; suspended?: boolean };
 export type OutgoingPublication = { id: string; root_id: string; name: string };
 export type OutgoingShares = { grants: OutgoingGrant[]; publications: OutgoingPublication[] };
 
 export function outgoingAudience(grant: OutgoingGrant): string {
+  if (grant.suspended) return `${grant.handle} · Access suspended`;
   return grant.permission === 'write' ? `${grant.handle} can edit` : `${grant.handle} can view`;
 }
 type SharedPath = { items: Folder[]; permission?: GrantPermission; permission_version?: number };
