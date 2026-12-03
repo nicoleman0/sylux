@@ -160,6 +160,60 @@ async fn unavailable_public_links_have_one_browser_page_and_keep_machine_errors(
 }
 
 #[tokio::test]
+async fn public_missing_routes_negotiate_html_and_json_consistently() {
+    let f = Fixture::new("public-missing-negotiation").await;
+    let csp = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    for path in ["/share", "/share/"] {
+        for accept in [
+            "text/html",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        ] {
+            let (status, headers, body) = f
+                .request("GET", path, None, &[("Accept", accept.into())])
+                .await;
+            assert_eq!(status, 404, "{path} {accept}");
+            assert_eq!(headers["content-type"].split(';').next(), Some("text/html"));
+            assert_eq!(headers["content-security-policy"], csp);
+            assert!(
+                String::from_utf8(body)
+                    .unwrap()
+                    .contains("<h1>Link unavailable</h1>")
+            );
+        }
+        for accept in [
+            "application/json, text/html;q=0.1",
+            "application/json, text/html;q=0",
+            "*/*",
+        ] {
+            let (status, headers, body) = f
+                .request("GET", path, None, &[("Accept", accept.into())])
+                .await;
+            assert_eq!(status, 404, "{path} {accept}");
+            assert_eq!(
+                headers["content-type"].split(';').next(),
+                Some("application/json")
+            );
+            assert_eq!(body, br#"{"code":"share_not_found"}"#);
+        }
+        let (status, headers, body) = f.request("GET", path, None, &[]).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            headers["content-type"].split(';').next(),
+            Some("application/json")
+        );
+        assert_eq!(body, br#"{"code":"share_not_found"}"#);
+    }
+    for path in ["/share", "/share/"] {
+        let (status, _, body) = f
+            .request("POST", path, None, &[("Accept", "text/html".into())])
+            .await;
+        assert_eq!(status, 404, "{path}");
+        assert_eq!(body, br#"{"code":"share_not_found"}"#);
+    }
+    f.close().await;
+}
+
+#[tokio::test]
 async fn public_folder_link_follows_the_live_tree_and_never_exposes_ancestors() {
     use serde_json::{Value, json};
     use sylux::domain::upload::folder_etag;

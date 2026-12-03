@@ -145,9 +145,10 @@ pub(super) async fn browse(
         Err(_) => return Failure::Unavailable.into_response(),
     };
     let mut response = secured(Html(render(token, listing)).into_response());
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    ));
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(super::PUBLIC_HTML_CSP),
+    );
     response
 }
 

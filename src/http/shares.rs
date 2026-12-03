@@ -31,6 +31,7 @@ mod folder;
 pub(super) const DOWNLOAD_SLOTS: usize = 8;
 const OWNER_LINK_LIMIT: i64 = 50;
 const SECONDS_PER_DAY: i64 = 86_400;
+pub(super) const PUBLIC_HTML_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone, Copy)]
 enum Failure {
@@ -366,35 +367,60 @@ fn resolve(db: &Connection, verifier: [u8; 32]) -> Result<Download, Failure> {
     Ok(download)
 }
 
-pub async fn missing() -> Response {
-    Failure::Missing.into_response()
+pub async fn missing(method: Method, headers: HeaderMap) -> Response {
+    if method == Method::GET && accepts_html(&headers) {
+        unavailable_page()
+    } else {
+        Failure::Missing.into_response()
+    }
 }
 
 fn accepts_html(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|item| {
-                let mut parts = item.trim().split(';');
-                let media_type = parts.next().unwrap_or_default().trim();
-                if !media_type.eq_ignore_ascii_case("text/html") {
-                    return false;
+    let mut html = None;
+    let mut json = None;
+    let mut wildcard = None;
+    let mut supplied = false;
+    for line in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        supplied = true;
+        for item in line.split(',') {
+            let mut parts = item.trim().split(';');
+            let media_type = parts.next().unwrap_or_default().trim();
+            let quality = parts.fold(1000, |quality, parameter| {
+                let Some((key, value)) = parameter.trim().split_once('=') else {
+                    return quality;
+                };
+                if !key.trim().eq_ignore_ascii_case("q") {
+                    return quality;
                 }
-                !parts.any(|parameter| {
-                    parameter
-                        .trim()
-                        .split_once('=')
-                        .is_some_and(|(key, value)| {
-                            key.trim().eq_ignore_ascii_case("q")
-                                && value
-                                    .trim()
-                                    .parse::<f32>()
-                                    .is_ok_and(|quality| quality <= 0.0)
-                        })
-                })
-            })
-        })
+                parse_quality(value.trim()).unwrap_or(0).min(quality)
+            });
+            let slot = if media_type.eq_ignore_ascii_case("text/html") {
+                &mut html
+            } else if media_type.eq_ignore_ascii_case("application/json") {
+                &mut json
+            } else if media_type == "*/*" {
+                &mut wildcard
+            } else {
+                continue;
+            };
+            *slot = Some(slot.map_or(quality, |previous: u16| previous.min(quality)));
+        }
+    }
+    if !supplied || (html.is_none() && json.is_none() && wildcard.is_some()) {
+        return false;
+    }
+    let html = html.or(wildcard).unwrap_or(0);
+    let json = json.or(wildcard).unwrap_or(0);
+    html > 0 && html > json
+}
+
+fn parse_quality(value: &str) -> Option<u16> {
+    let value = value.parse::<f32>().ok()?;
+    (value.is_finite() && (0.0..=1.0).contains(&value)).then_some((value * 1000.0) as u16)
 }
 
 fn unavailable_page() -> Response {
@@ -403,7 +429,12 @@ fn unavailable_page() -> Response {
 <title>Link unavailable · Sylux</title><link rel="stylesheet" href="/public-folder.css">
 </head><body><main><p class="context">Shared link</p><h1>Link unavailable</h1>
 <p>This link may have expired, been removed, or be incorrect.</p></main></body></html>"#;
-    secured((StatusCode::NOT_FOUND, Html(html)).into_response())
+    let mut response = secured((StatusCode::NOT_FOUND, Html(html)).into_response());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PUBLIC_HTML_CSP),
+    );
+    response
 }
 
 fn missing_for_browser(is_browser: bool) -> Response {
