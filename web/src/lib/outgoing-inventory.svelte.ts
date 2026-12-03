@@ -2,6 +2,8 @@ import type { DirectSharingApi, OutgoingGrant, OutgoingPublication } from './dir
 
 export type InventoryStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+type Outcome = { ok: true; grants: OutgoingGrant[]; publications: OutgoingPublication[] } | { ok: false };
+
 // The session's single owner of outgoing share state. Reads and revokes may overlap,
 // so a read never restores a grant this session has seen removed.
 export function outgoingInventory(sharing: DirectSharingApi) {
@@ -10,30 +12,55 @@ export function outgoingInventory(sharing: DirectSharingApi) {
   let status = $state<InventoryStatus>('idle');
   let loaded = $state(false);
   let controller: AbortController | null = null;
+  let shown: AbortController | null = null;
   const removed = new Set<string>();
 
-  async function load(): Promise<boolean> {
+  /**
+   * Starts a read that changes nothing shown until `commit()`, so a route can fetch
+   * while its retained frame stays as it was. `signal` ends the read with its owner.
+   */
+  function read(signal?: AbortSignal) {
     controller?.abort();
     const own = controller = new AbortController();
-    status = 'loading';
-    try {
-      const result = await sharing.outgoing(own.signal);
+    if (signal?.aborted) own.abort();
+    else signal?.addEventListener('abort', () => own.abort(), { once: true });
+    let outcome: Outcome | null = null;
+    const response = sharing.outgoing(own.signal).then(
+      (result): Outcome => ({ ok: true, ...result }),
+      (): Outcome => ({ ok: false }),
+    ).then(value => outcome = value);
+
+    function apply(value: Outcome): boolean {
       if (controller !== own) return false;
-      grants = result.grants.filter(grant => !removed.has(grant.id));
-      publications = result.publications;
-      status = 'ready'; loaded = true;
-      return true;
-    } catch {
-      if (controller !== own) return false;
+      controller = null;
+      if (value.ok) {
+        grants = value.grants.filter(grant => !removed.has(grant.id));
+        publications = value.publications;
+        status = 'ready'; loaded = true;
+        return true;
+      }
       status = own.signal.aborted ? (loaded ? 'ready' : 'idle') : 'error';
       return false;
-    } finally {
-      if (controller === own) controller = null;
     }
+
+    return {
+      settled: response.then(() => {}),
+      /** Shows the result now if it has arrived, otherwise loading until it does. */
+      commit(): Promise<boolean> {
+        if (controller !== own) return Promise.resolve(false);
+        shown = own;
+        if (outcome) return Promise.resolve(apply(outcome));
+        status = 'loading';
+        return response.then(apply);
+      },
+    };
   }
 
   function cancel(): void {
-    controller?.abort();
+    if (!controller) return;
+    controller.abort();
+    // A committed read settles its own status; an uncommitted one may sit behind an older 'loading'.
+    if (controller !== shown && status === 'loading') status = loaded ? 'ready' : 'idle';
   }
 
   return {
@@ -42,7 +69,8 @@ export function outgoingInventory(sharing: DirectSharingApi) {
     get status() { return status; },
     /** True once a read has succeeded in this session. */
     get loaded() { return loaded; },
-    load,
+    read,
+    load: (signal?: AbortSignal) => read(signal).commit(),
     cancel,
     /** Records a grant the server confirmed is gone. */
     remove(id: string): void {
@@ -57,3 +85,4 @@ export function outgoingInventory(sharing: DirectSharingApi) {
 }
 
 export type OutgoingInventory = ReturnType<typeof outgoingInventory>;
+export type OutgoingRead = ReturnType<OutgoingInventory['read']>;

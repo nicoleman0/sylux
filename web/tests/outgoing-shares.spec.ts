@@ -157,3 +157,79 @@ test('a stalled inventory read lets Account open with its other controls and loa
   await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
   await late.fulfill({ json: { grants: [], publications: [] } }).catch(() => {});
 });
+
+test('a retry that settles after the user moves focus leaves focus where the user put it', async ({ page }) => {
+  let failures = 1;
+  await open(page, { loaded: false, failOutgoing: () => failures-- > 0 });
+  const section = page.getByRole('region', { name: 'Shared with accounts' });
+  await expect(section.getByRole('alert')).toHaveText('Could not load shares.');
+  const inventory = hold(page, '/sharing/outgoing');
+  await section.getByRole('button', { name: 'Try again' }).focus();
+  await page.keyboard.press('Enter');
+  const read = await inventory();
+  await expect(section.getByRole('button', { name: 'Loading…' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  const moved = await page.evaluate(() => document.activeElement?.textContent?.trim());
+  expect(moved).toBeTruthy();
+  await read.fulfill({ json: { grants: [grant('g2', 'bob', 'Project', '', 'write')], publications: [] } });
+  await expect(section.getByText('bob can edit')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Shared with accounts' })).not.toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toBe(moved);
+});
+
+test('an unconfirmed revoke stops checking the list when Account closes', async ({ page }) => {
+  await open(page);
+  const deletion = hold(page, '/direct-grants/g1', 'DELETE');
+  await page.getByRole('button', { name: "Revoke alice's access to Project" }).click();
+  const remove = await deletion();
+  const trash = hold(page, '/trash');
+  await page.getByRole('button', { name: 'Trash', exact: true }).click();
+  const listing = await trash();
+  const inventory = hold(page, '/sharing/outgoing');
+  await remove.fulfill({ status: 503, json: { code: 'unavailable' } });
+  const check = await inventory();
+  const canceled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/sharing/outgoing');
+  await listing.fulfill({ json: { items: [], next_cursor: null, has_more: false } });
+  await expect(page.getByRole('heading', { name: 'Trash', level: 1 })).toBeFocused();
+  await canceled;
+  await check.fulfill({ json: { grants: [grant('g2', 'bob', 'Project', '', 'write')], publications: [] } }).catch(() => {});
+
+  await page.getByRole('button', { name: /^Account/ }).click();
+  await (await inventory()).fulfill({ status: 503, json: { code: 'unavailable' } });
+  const section = page.getByRole('region', { name: 'Shared with accounts' });
+  await expect(section.getByRole('alert')).toHaveText('Could not refresh shares. This list may be out of date.');
+  await expect(page.getByRole('button', { name: "Revoke alice's access to Project" })).toBeVisible();
+});
+
+test('a same-Account refresh keeps the retained rows until Account commits', async ({ page }) => {
+  await open(page);
+  const section = page.getByRole('region', { name: 'Shared with accounts' });
+  const usage = hold(page, '/me/usage');
+  const inventory = hold(page, '/sharing/outgoing');
+  await page.getByRole('button', { name: /^Account/ }).click();
+  const storage = await usage();
+  const read = await inventory();
+  const response = page.waitForResponse(item => new URL(item.url()).pathname === '/sharing/outgoing');
+  await read.fulfill({ json: { grants: [grant('g9', 'carol', 'After refresh')], publications: [] } });
+  await response;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(section.getByText('bob can edit')).toBeVisible();
+  await expect(section.getByText('After refresh')).toHaveCount(0);
+  await expect(section).toHaveAttribute('aria-busy', 'false');
+  await storage.fulfill({ json: { files_bytes: 4, trash_bytes: 0 } });
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeFocused();
+  await expect(section.getByText('After refresh')).toBeVisible();
+  await expect(section.getByText('bob can edit')).toHaveCount(0);
+});
+
+test('a revoke that settles after the user moves focus leaves focus where the user put it', async ({ page }) => {
+  await open(page);
+  const deletion = hold(page, '/direct-grants/g1', 'DELETE');
+  await page.getByRole('button', { name: "Revoke alice's access to Project" }).focus();
+  await page.keyboard.press('Enter');
+  const remove = await deletion();
+  await page.getByRole('button', { name: 'Shared links' }).focus();
+  await remove.fulfill({ status: 204 });
+  await expect(page.getByRole('status').filter({ hasText: "Removed alice's share of Project." })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Shared links' })).toBeFocused();
+});

@@ -4,6 +4,7 @@
   import { HttpError, type ApiClient } from './api';
   import { DirectSharingApi, type OutgoingGrant, outgoingAudience } from './direct-grants';
   import type { OutgoingInventory } from './outgoing-inventory.svelte';
+  import { watchFocus } from './focus-watch';
 
   // The Account route starts `inventory` reads; this section only presents it and revokes.
   let { client, inventory }: { client: ApiClient; inventory: OutgoingInventory } = $props();
@@ -20,15 +21,19 @@
 
   onDestroy(() => controller.abort());
 
+  // Reads started here end with this view, and focus moves only if the user left it in place.
   async function retry(event: MouseEvent): Promise<void> {
     if (retrying) return;
-    const hadFocus = document.activeElement === event.currentTarget;
+    const trigger = event.currentTarget as HTMLElement;
+    const hadFocus = document.activeElement === trigger;
+    const watched = watchFocus(trigger);
     retrying = true;
-    const applied = await inventory.load();
+    const applied = await inventory.load(controller.signal);
+    watched.stop();
     if (controller.signal.aborted) return;
     retrying = false;
     await tick();
-    if (applied && hadFocus) heading?.focus();
+    if (applied && hadFocus && watched.mayFocus()) heading?.focus();
   }
 
   async function revoke(grant: OutgoingGrant): Promise<void> {
@@ -37,6 +42,7 @@
     error = '';
     status = '';
     const index = grants.findIndex(item => item.id === grant.id);
+    const watched = watchFocus(document.getElementById(`outgoing-revoke-${grant.id}`));
     try {
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
@@ -49,13 +55,15 @@
         status = `${grant.handle}'s share of ${grant.item} was already removed.`;
       } else {
         error = `Could not confirm that ${grant.handle}'s share of ${grant.item} was removed. Checking the list; select Revoke again if it is still shown.`;
-        await inventory.load();
+        await inventory.load(controller.signal);
         if (controller.signal.aborted) return;
       }
     } finally {
       revoking = null;
+      watched.stop();
     }
     await tick();
+    if (!watched.mayFocus()) return;
     const next = grants[Math.min(index, grants.length - 1)];
     const target = next ? document.getElementById(`outgoing-revoke-${next.id}`) : heading;
     target?.focus();
