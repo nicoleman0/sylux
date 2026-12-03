@@ -104,6 +104,7 @@ class CoverageControls(unittest.TestCase):
             "storage_private_libraries",
             "storage_direct_sharing",
             "storage_direct_write",
+            "storage_outgoing_review",
             "storage_library_publication",
             "storage_webdav_changes",
         }

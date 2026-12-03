@@ -11,6 +11,12 @@ export type GrantSettings = { permission: GrantPermission; allow_public_link_wri
 export type WriteGrant = { id: string; version: number };
 export type SharedRoot = { entry: Folder; owner: string; grant_id?: string; permission?: GrantPermission };
 export type DirectGrant = GrantSettings & { id: string; handle: string; permission_version: number };
+export type OutgoingGrant = DirectGrant & { root_id: string; item: string; location: string };
+export type OutgoingPublication = { id: string; root_id: string; name: string };
+
+export function outgoingAudience(grant: OutgoingGrant): string {
+  return grant.permission === 'write' ? `${grant.handle} can edit` : `${grant.handle} can view`;
+}
 type SharedPath = { items: Folder[]; permission?: GrantPermission; permission_version?: number };
 export type SharingConfirmation = {
   token: string;
@@ -99,6 +105,10 @@ export class DirectSharingApi {
 
   grants(id: string, signal: AbortSignal): Promise<{ items: DirectGrant[]; publication_id: string | null }> {
     return this.client.request(`/entries/${encodeURIComponent(id)}/direct-grants`, { signal });
+  }
+
+  outgoing(signal: AbortSignal): Promise<{ grants: OutgoingGrant[]; publications: OutgoingPublication[] }> {
+    return this.client.request('/sharing/outgoing', { signal });
   }
 
   recipients(id: string, query: string, signal: AbortSignal): Promise<{ items: string[] }> {

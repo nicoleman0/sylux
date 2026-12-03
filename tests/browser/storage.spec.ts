@@ -848,6 +848,103 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   }
 });
 
+test('the owner reviews outgoing shares in Account and revokes one named grant', { annotation: { type: 'harness_case', description: 'storage_outgoing_review' } }, async () => {
+  test.setTimeout(120_000);
+  context.setDefaultTimeout(10_000);
+  const owner = `review-owner-${phase}`;
+  const revoked = `review-revoked-${phase}`;
+  const kept = `review-kept-${phase}`;
+  const pass = 'Disposable outgoing review password';
+  const library = `Review ${phase}`;
+  const other = `Other ${phase}`;
+  const button = (tab: Page, name: string) => tab.getByRole('button', { name, exact: true });
+  async function login(tab: Page, handle: string) {
+    await tab.getByLabel('Account name').fill(handle);
+    await tab.getByLabel('Password', { exact: true }).fill(pass);
+    await button(tab, 'Sign in').click();
+    await expect(tab.getByRole('heading', { name: 'Libraries', level: 1, exact: true })).toBeVisible();
+  }
+  async function shareWith(name: string, handles: string[]) {
+    await button(page, `Share ${name}`).press('Enter');
+    const dialog = page.getByRole('dialog', { name: `Share ${name}`, exact: true });
+    for (const handle of handles) {
+      await dialog.getByLabel('Account name').fill(handle);
+      await dialog.getByRole('option', { name: handle, exact: true }).click();
+    }
+    await dialog.getByRole('button', { name: 'Share', exact: true }).press('Enter');
+    await expect(dialog.getByRole('status')).toHaveText(`Shared with ${handles.length} account${handles.length === 1 ? '' : 's'}.`);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+  }
+  await signIn();
+  await button(page, 'Settings').click();
+  for (const handle of [owner, revoked, kept]) {
+    await button(page, 'Create account').click();
+    const dialog = page.getByRole('dialog', { name: 'Create account', exact: true });
+    await dialog.getByLabel('Account name').fill(handle);
+    await dialog.getByLabel('Password', { exact: true }).fill(pass);
+    await dialog.getByLabel('Confirm password').fill(pass);
+    await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await button(page, 'Log out').click();
+  await login(page, owner);
+  await createOwnedLibrary(library);
+  await button(page, 'Libraries').click();
+  await shareWith(library, [revoked, kept]);
+  await button(page, 'New library').click();
+  const created = page.getByRole('dialog', { name: 'New library', exact: true });
+  await created.getByLabel('Library name').fill(other);
+  await created.getByRole('button', { name: 'Create library', exact: true }).press('Enter');
+  await expect(created).toBeHidden();
+  await button(page, 'Libraries').click();
+  await shareWith(other, [revoked]);
+
+  const recipients = await storageContext();
+  recipients.setDefaultTimeout(10_000);
+  try {
+    const revokedTab = await recipients.newPage();
+    await revokedTab.goto(origin);
+    await login(revokedTab, revoked);
+    await button(revokedTab, 'Shared with me').press('Enter');
+    await revokedTab.getByRole('link', { name: new RegExp(library) }).press('Enter');
+    const bookmark = revokedTab.url();
+    expect(new URL(bookmark).hash).toMatch(/\?grant=[a-f0-9]{32}$/);
+    const keptTab = await recipients.newPage();
+    await keptTab.goto(origin);
+    await login(keptTab, kept);
+    await button(keptTab, 'Shared with me').press('Enter');
+    await expect(keptTab.getByRole('link', { name: new RegExp(library) })).toBeVisible();
+
+    for (const [width, scheme] of [[1440, 'light'], [390, 'dark']] as const) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Account', exact: true }).press('Enter');
+      const section = page.getByRole('region', { name: 'Shared with accounts' });
+      const list = section.getByRole('list', { name: 'Outgoing shares' });
+      await expect(list.getByText(`${revoked} can view`)).toHaveCount(2);
+      await expect(list.getByText(`${kept} can view`)).toHaveCount(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    const target = page.getByRole('button', { name: `Revoke ${revoked}'s access to ${library}`, exact: true });
+    await target.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: `${revoked} can no longer open ${library}.` })).toBeVisible();
+    const list = page.getByRole('list', { name: 'Outgoing shares' });
+    await expect(list.getByText(`${revoked} can view`)).toHaveCount(1);
+    await expect(list.getByText(`${kept} can view`)).toHaveCount(1);
+
+    await revokedTab.goto(bookmark);
+    await expect(revokedTab.getByRole('alert')).toHaveText('This share is unavailable.');
+    await button(revokedTab, 'Shared with me').press('Enter');
+    await expect(revokedTab.getByRole('link', { name: new RegExp(library) })).toHaveCount(0);
+    await expect(revokedTab.getByRole('link', { name: new RegExp(other) })).toBeVisible();
+    await keptTab.reload();
+    await expect(keptTab.getByRole('link', { name: new RegExp(library) })).toBeVisible();
+  } finally {
+    await recipients.close();
+  }
+});
+
 test('a named writer works in the selected library and the owner keeps recovery', { annotation: { type: 'harness_case', description: 'storage_direct_write' } }, async ({}, testInfo) => {
   test.setTimeout(120_000);
   const actionTimeout = 10_000;

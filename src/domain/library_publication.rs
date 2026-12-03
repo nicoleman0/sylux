@@ -22,6 +22,34 @@ pub(crate) fn active_id(
     .map_err(|_| NamespaceError::Sql)
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct Published {
+    pub id: String,
+    pub root_id: String,
+    pub name: String,
+}
+
+pub(crate) fn outgoing(db: &Connection, owner: &str) -> Result<Vec<Published>, NamespaceError> {
+    db.prepare(
+        "SELECT p.publication_id,p.root_id,e.library_name FROM library_publication p
+         JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
+         JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
+         WHERE p.owner_account_id=?1 AND e.state='active' AND e.library_name IS NOT NULL
+         ORDER BY e.library_name,p.publication_id",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_map([owner], |row| {
+            Ok(Published {
+                id: row.get(0)?,
+                root_id: row.get(1)?,
+                name: row.get(2)?,
+            })
+        })?
+        .collect()
+    })
+    .map_err(|_| NamespaceError::Sql)
+}
+
 pub(crate) fn publish(
     tx: &Transaction<'_>,
     owner: &str,

@@ -3718,5 +3718,119 @@ async fn publication_live_tree_moves_and_restores_recheck_consent() {
     f.close().await;
 }
 
+#[tokio::test]
+async fn outgoing_review_revokes_one_grant_and_leaves_independent_shares() {
+    use serde_json::{Value, json};
+
+    let f = Fixture::new("outgoing-review").await;
+    f.seed_grant_admin().await;
+    let sub = f.share_folder(ROOT, "Sub").await;
+    let to_other = f.share_grant(ROOT, "other").await;
+    let to_admin = f.share_grant(ROOT, "unrelated-admin").await;
+    let sub_to_other = f.share_grant(&sub, "other").await;
+    let (status, library) = f
+        .share_request(
+            "POST",
+            "/libraries",
+            GRANT_OWNER_ACTOR,
+            json!({"name": "Published library"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 201);
+    let published = library["id"].as_str().unwrap();
+    let (status, publication) = f
+        .share_request(
+            "POST",
+            &format!("/libraries/{published}/publication"),
+            GRANT_OWNER_ACTOR,
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, listed) = f.share_get("/sharing/outgoing", GRANT_OWNER_ACTOR).await;
+    assert_eq!(status, 200, "{listed}");
+    let grants = listed["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 3);
+    let find = |id: &str| grants.iter().find(|grant| grant["id"] == id).unwrap();
+    assert_eq!(find(&to_other)["handle"], "other");
+    assert_eq!(find(&to_other)["root_id"], ROOT);
+    assert_eq!(find(&to_other)["location"], "");
+    assert_eq!(find(&sub_to_other)["item"], "Sub");
+    assert_eq!(
+        find(&sub_to_other)["location"],
+        find(&to_other)["item"],
+        "a nested item names its library"
+    );
+    assert_eq!(listed["publications"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["publications"][0]["id"], publication["id"]);
+    assert_eq!(listed["publications"][0]["name"], "Published library");
+    for actor in [GRANT_RECIPIENT_ACTOR, GRANT_ADMIN_ACTOR] {
+        let (status, theirs) = f.share_get("/sharing/outgoing", actor).await;
+        assert_eq!(status, 200);
+        assert!(theirs["grants"].as_array().unwrap().is_empty());
+        assert!(theirs["publications"].as_array().unwrap().is_empty());
+    }
+
+    let root_path = format!("/shared/folders/{ROOT}/path");
+    let sub_path = format!("/shared/folders/{sub}/path");
+    assert_eq!(f.share_get(&root_path, GRANT_RECIPIENT_ACTOR).await.0, 200);
+    let (status, _) = f
+        .share_request(
+            "DELETE",
+            &format!("/direct-grants/{to_other}"),
+            GRANT_RECIPIENT_ACTOR,
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404, "a recipient cannot revoke the owner's grant");
+    assert_eq!(f.share_get(&root_path, GRANT_RECIPIENT_ACTOR).await.0, 200);
+
+    f.share_revoke(&to_other).await;
+
+    assert_eq!(f.share_get(&root_path, GRANT_RECIPIENT_ACTOR).await.0, 404);
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{to_other}/folders/{ROOT}/path"),
+            GRANT_RECIPIENT_ACTOR
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(f.share_get(&sub_path, GRANT_RECIPIENT_ACTOR).await.0, 200);
+    assert_eq!(f.share_get(&root_path, GRANT_ADMIN_ACTOR).await.0, 200);
+    let (_, still_published) = f.share_get("/published", GRANT_ADMIN_ACTOR).await;
+    assert_eq!(still_published["items"].as_array().unwrap().len(), 1);
+    let (_, remaining) = f.share_get("/sharing/outgoing", GRANT_OWNER_ACTOR).await;
+    let ids: Vec<_> = remaining["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| grant["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&to_admin.as_str()) && ids.contains(&sub_to_other.as_str()));
+    assert_eq!(remaining["publications"].as_array().unwrap().len(), 1);
+    let (status, _) = f
+        .share_request(
+            "DELETE",
+            &format!("/direct-grants/{to_other}"),
+            GRANT_OWNER_ACTOR,
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404, "revoking twice reports the grant gone");
+    f.close().await;
+}
+
 #[path = "content_folder_links.rs"]
 mod folder_links;

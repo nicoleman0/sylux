@@ -151,6 +151,7 @@ impl AuthState {
 pub fn router(state: AuthState) -> Router {
     let app = Router::new()
         .route("/shared", get(direct_grants::incoming))
+        .route("/sharing/outgoing", get(direct_grants::outgoing))
         .route("/published", get(direct_grants::published))
         .route("/published/search", get(entries::published_search))
         .route(
