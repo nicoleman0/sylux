@@ -48,14 +48,14 @@
       await sharing.revoke(grant.id, controller.signal);
       if (controller.signal.aborted) return;
       grants = grants.filter(item => item.id !== grant.id);
-      status = `${grant.handle} can no longer open ${grant.item}.`;
+      status = `Removed ${grant.handle}'s share of ${grant.item}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof HttpError && failure.status === 404) {
         grants = grants.filter(item => item.id !== grant.id);
-        status = `${grant.handle} no longer had access to ${grant.item}.`;
+        status = `${grant.handle}'s share of ${grant.item} was already removed.`;
       } else {
-        error = `Could not confirm that ${grant.handle} lost access to ${grant.item}. Checking the list; select Revoke again if it is still shown.`;
+        error = `Could not confirm that ${grant.handle}'s share of ${grant.item} was removed. Checking the list; select Revoke again if it is still shown.`;
         await load();
       }
     } finally {
@@ -70,7 +70,7 @@
 
 <section class="settings-section" aria-labelledby="outgoing-heading" aria-busy={loading || !!revoking}>
   <h2 id="outgoing-heading" tabindex="-1" bind:this={heading}>Shared with accounts</h2>
-  <p class="section-description">Revoking removes that account's access right away. Other shares of the same item stay.</p>
+  <p class="section-description">Revoking removes the selected share right away. The account keeps any access from other shares or published libraries.</p>
   <div aria-live="polite" class="min-h-6 text-sm text-muted-foreground">{#if status}<p role="status">{status}</p>{/if}</div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if loading}

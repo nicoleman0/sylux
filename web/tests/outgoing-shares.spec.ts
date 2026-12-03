@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 const grant = (id: string, handle: string, item: string, location = '', permission = 'read') =>
   ({ id, handle, item, location, root_id: id, permission, permission_version: 1, allow_public_link_writes: false });
 
-async function open(page: Page, options: { failDelete?: boolean } = {}) {
+async function open(page: Page, options: { failDelete?: boolean; staleDelete?: boolean } = {}) {
   let grants = [
     grant('g1', 'alice', 'Project'),
     grant('g2', 'bob', 'Project', '', 'write'),
@@ -25,6 +25,7 @@ async function open(page: Page, options: { failDelete?: boolean } = {}) {
       const id = pathname.split('/')[2];
       deletes.push(id);
       if (options.failDelete) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+      if (options.staleDelete) return route.fulfill({ status: 404, json: { code: 'not_found' } });
       grants = grants.filter(item => item.id !== id);
       return route.fulfill({ status: 204 });
     }
@@ -53,7 +54,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     const revoke = page.getByRole('button', { name: "Revoke alice's access to Project" });
     await revoke.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('status').filter({ hasText: 'alice can no longer open Project.' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: "Removed alice's share of Project." })).toBeVisible();
     expect(deletes).toEqual(['g1']);
     await expect(list.getByText('bob can edit')).toBeVisible();
     await expect(list.getByText('alice can view · in Field work')).toBeVisible();
@@ -64,7 +65,15 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
 test('an unconfirmed revoke reports uncertainty and keeps the row', async ({ page }) => {
   const deletes = await open(page, { failDelete: true });
   await page.getByRole('button', { name: "Revoke bob's access to Project" }).click();
-  await expect(page.getByRole('region', { name: 'Shared with accounts' }).getByRole('alert')).toContainText('Could not confirm that bob lost access to Project');
+  await expect(page.getByRole('region', { name: 'Shared with accounts' }).getByRole('alert')).toContainText("Could not confirm that bob's share of Project was removed.");
   expect(deletes).toEqual(['g2']);
   await expect(page.getByRole('button', { name: "Revoke bob's access to Project" })).toBeVisible();
+});
+
+test('a share removed elsewhere reports only that share as already removed', async ({ page }) => {
+  const deletes = await open(page, { staleDelete: true });
+  await page.getByRole('button', { name: "Revoke alice's access to Project" }).click();
+  await expect(page.getByRole('region', { name: 'Shared with accounts' }).getByRole('status')).toHaveText("alice's share of Project was already removed.");
+  expect(deletes).toEqual(['g1']);
+  await expect(page.getByRole('button', { name: "Revoke alice's access to Project" })).toHaveCount(0);
 });

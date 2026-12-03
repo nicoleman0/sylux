@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import https from 'node:https';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import type { Browser, BrowserContext, Page, Request } from '../../web/node_modules/playwright-core';
+import type { Browser, BrowserContext, Page, Request, Response } from '../../web/node_modules/playwright-core';
 
 const requireWeb = createRequire(path.resolve(__dirname, '../../web/package.json'));
 const { test, expect, chromium }: typeof import('../../web/node_modules/@playwright/test') = requireWeb('@playwright/test');
@@ -899,49 +899,79 @@ test('the owner reviews outgoing shares in Account and revokes one named grant',
   await button(page, 'Libraries').click();
   await shareWith(other, [revoked]);
 
-  const recipients = await storageContext();
-  recipients.setDefaultTimeout(10_000);
+  // One context per recipient: pages in a shared context share the session cookie.
+  const revokedContext = await storageContext();
+  const keptContext = await storageContext();
+  revokedContext.setDefaultTimeout(10_000);
+  keptContext.setDefaultTimeout(10_000);
+  const actor = (tab: Page) => tab.evaluate(async () => (await (await fetch('/me')).json()).handle as string);
+  const grantPath = (response: Response) => new URL(response.url()).pathname.match(/^\/shared\/grants\/([a-f0-9]{32})\//)?.[1];
+  const grantResponse = (tab: Page, grantId: string) => tab.waitForResponse(response =>
+    grantPath(response) === grantId && response.request().method() === 'GET');
+  const openShared = async (tab: Page, name: string) => {
+    await button(tab, 'Shared with me').press('Enter');
+    const response = tab.waitForResponse(response => !!grantPath(response) && response.request().method() === 'GET');
+    await tab.getByRole('link', { name: new RegExp(name) }).press('Enter');
+    const first = await response;
+    expect(first.status()).toBe(200);
+    const grantId = new URL(tab.url()).hash.match(/\?grant=([a-f0-9]{32})$/)?.[1];
+    expect(grantId).toBe(grantPath(first));
+    return { grantId: grantId!, url: tab.url() };
+  };
   try {
-    const revokedTab = await recipients.newPage();
+    const revokedTab = await revokedContext.newPage();
     await revokedTab.goto(origin);
     await login(revokedTab, revoked);
-    await button(revokedTab, 'Shared with me').press('Enter');
-    await revokedTab.getByRole('link', { name: new RegExp(library) }).press('Enter');
-    const bookmark = revokedTab.url();
-    expect(new URL(bookmark).hash).toMatch(/\?grant=[a-f0-9]{32}$/);
-    const keptTab = await recipients.newPage();
+    const keptTab = await keptContext.newPage();
     await keptTab.goto(origin);
     await login(keptTab, kept);
-    await button(keptTab, 'Shared with me').press('Enter');
-    await expect(keptTab.getByRole('link', { name: new RegExp(library) })).toBeVisible();
+    expect(await actor(revokedTab)).toBe(revoked);
+    expect(await actor(keptTab)).toBe(kept);
+    const selected = await openShared(revokedTab, library);
+    const independent = await openShared(revokedTab, other);
+    const keptGrant = await openShared(keptTab, library);
 
-    for (const [width, scheme] of [[1440, 'light'], [390, 'dark']] as const) {
+    const accountNav = page.getByRole('navigation', { name: 'Account', exact: true });
+    // Narrow first, so opening Account is a route change that closes the mobile sidebar.
+    for (const [width, scheme] of [[390, 'dark'], [1440, 'light']] as const) {
       await page.setViewportSize({ width, height: 850 });
       await page.emulateMedia({ colorScheme: scheme });
-      await page.getByRole('navigation', { name: 'Storage' }).getByRole('button', { name: 'Account', exact: true }).press('Enter');
+      if (width < 768) await button(page, 'Toggle Sidebar').press('Enter');
+      await accountNav.getByRole('button', { name: 'Account', exact: true }).press('Enter');
+      if (width < 768) await expect(accountNav).toBeHidden();
+      // Route focus lands on the heading; wait for it so it cannot take focus from the row below.
+      await expect(page.getByRole('heading', { name: 'Account', level: 1, exact: true })).toBeFocused();
+      await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
       const section = page.getByRole('region', { name: 'Shared with accounts' });
       const list = section.getByRole('list', { name: 'Outgoing shares' });
       await expect(list.getByText(`${revoked} can view`)).toHaveCount(2);
       await expect(list.getByText(`${kept} can view`)).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
-    const target = page.getByRole('button', { name: `Revoke ${revoked}'s access to ${library}`, exact: true });
+    const section = page.getByRole('region', { name: 'Shared with accounts' });
+    const target = section.getByRole('button', { name: `Revoke ${revoked}'s access to ${library}`, exact: true });
     await target.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('status').filter({ hasText: `${revoked} can no longer open ${library}.` })).toBeVisible();
-    const list = page.getByRole('list', { name: 'Outgoing shares' });
+    await expect(section.getByRole('status')).toHaveText(`Removed ${revoked}'s share of ${library}.`);
+    await expect(target).toHaveCount(0);
+    await expect(section.locator(':focus')).toHaveAccessibleName(/^Revoke /);
+    const list = section.getByRole('list', { name: 'Outgoing shares' });
     await expect(list.getByText(`${revoked} can view`)).toHaveCount(1);
     await expect(list.getByText(`${kept} can view`)).toHaveCount(1);
 
-    await revokedTab.goto(bookmark);
+    expect(await actor(revokedTab)).toBe(revoked);
+    const denied = grantResponse(revokedTab, selected.grantId);
+    await revokedTab.goto(selected.url);
+    expect((await denied).status()).toBe(404);
     await expect(revokedTab.getByRole('alert')).toHaveText('This share is unavailable.');
     await button(revokedTab, 'Shared with me').press('Enter');
     await expect(revokedTab.getByRole('link', { name: new RegExp(library) })).toHaveCount(0);
-    await expect(revokedTab.getByRole('link', { name: new RegExp(other) })).toBeVisible();
-    await keptTab.reload();
-    await expect(keptTab.getByRole('link', { name: new RegExp(library) })).toBeVisible();
+    expect((await openShared(revokedTab, other)).grantId).toBe(independent.grantId);
+    expect(await actor(keptTab)).toBe(kept);
+    expect((await openShared(keptTab, library)).grantId).toBe(keptGrant.grantId);
   } finally {
-    await recipients.close();
+    await revokedContext.close();
+    await keptContext.close();
   }
 });
 
