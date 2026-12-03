@@ -87,6 +87,17 @@ async fn incoming_for(
     .await
 }
 
+pub(super) async fn outgoing(State(state): State<AuthState>, headers: HeaderMap) -> Response {
+    read(state, headers, move |db, actor| {
+        Ok(Json(json!({
+            "grants": direct_grants::outgoing(db, actor)?,
+            "publications": library_publication::outgoing(db, actor)?,
+        }))
+        .into_response())
+    })
+    .await
+}
+
 pub(super) async fn path(
     State(state): State<AuthState>,
     Path(id): Path<String>,

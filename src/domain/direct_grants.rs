@@ -112,6 +112,48 @@ pub(crate) fn manage(
     .map_err(|_| NamespaceError::Sql)
 }
 
+#[derive(Serialize)]
+pub(crate) struct Outgoing {
+    #[serde(flatten)]
+    pub grant: Grant,
+    pub root_id: String,
+    pub item: String,
+    pub location: String,
+}
+
+/// Every active named grant the owner has issued, with the item it exposes.
+pub(crate) fn outgoing(db: &Connection, owner: &str) -> Result<Vec<Outgoing>, NamespaceError> {
+    let rows = db
+        .prepare(
+            "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes,g.root_id
+             FROM direct_grant g
+             JOIN account a ON a.account_id=g.recipient_account_id AND a.enabled=1
+             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
+                  AND e.state='active' AND e.kind='folder'
+             WHERE g.owner_account_id=?1 ORDER BY a.handle,g.grant_id",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([owner], |row| Ok((read_grant(row)?, row.get::<_, String>(5)?)))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| NamespaceError::Sql)?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (grant, root_id) in rows {
+        let mut names = namespace::folder_path(db, owner, &root_id)?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>();
+        let item = names.pop().unwrap_or_default();
+        items.push(Outgoing {
+            grant,
+            root_id,
+            item,
+            location: names.join(" / "),
+        });
+    }
+    Ok(items)
+}
+
 pub(crate) fn grant(
     tx: &Transaction<'_>,
     owner: &str,

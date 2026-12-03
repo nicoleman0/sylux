@@ -110,6 +110,7 @@ async function backend(page: Page, administrator = false) {
     }
     if (url.pathname === '/accounts') return json([{ account_id: 'member', handle: 'member', role: 'user', enabled: true }]);
     if (url.pathname === '/me/usage') return json({ files_bytes: 0, trash_bytes: 0 });
+    if (url.pathname === '/sharing/outgoing') return json({ grants: [], publications: [] });
     if (url.pathname === '/auth/logout') return json({});
     if (/^\/folders\/[^/]+\/path$/.test(url.pathname)) {
       requests.push(url);

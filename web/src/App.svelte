@@ -38,6 +38,7 @@
   import SortHeader from './lib/SortHeader.svelte';
   import RefreshButton from './lib/RefreshButton.svelte';
   import OidcApprovals from './lib/OidcApprovals.svelte';
+  import OutgoingShares from './lib/OutgoingShares.svelte';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -48,6 +49,8 @@
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import { ApiClient, HttpError, HttpTransport, MutationApi } from './lib/api';
   import { DirectSharingApi, sharingConfirmation, sharingTitle, type SharingConfirmation, type WriteGrant } from './lib/direct-grants';
+  import { outgoingInventory } from './lib/outgoing-inventory.svelte';
+  import { watchFocus } from './lib/focus-watch';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
   import { compareDeleted, ListingApi, type Entry, type Folder, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
@@ -63,6 +66,7 @@
   const client = new ApiClient(import.meta.env.DEV && import.meta.env.VITE_MOCK ? new MockTransport() : new HttpTransport());
   const mutations = new MutationApi(client);
   const directSharing = new DirectSharingApi(client);
+  const outgoing = outgoingInventory(directSharing);
   const session = new SessionApi(client);
   const listing = new ListingApi(client);
   let transfers = new TransferApi(client, mutations);
@@ -244,6 +248,7 @@
   }
 
   const routeAnnouncementDelay = 180;
+  const accountInventoryWait = 1000;
   let pendingRoute = $state<string | null>(null);
   let announcePendingRoute = $state(false);
   let routeAnnouncementTimer: ReturnType<typeof setTimeout> | null = null;
@@ -346,6 +351,7 @@
     }, routeAnnouncementDelay);
 
     listingRequest++; trashRequest++; ownUsageRequest++; accountsRequest++; allUsageRequest++;
+    outgoing.hold();
     workspaceRefreshRequest++;
     searchRequest++; searchController?.abort(); searchController = null;
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
@@ -477,14 +483,13 @@
         if (name.status === 'fulfilled') { instanceName = name.value; instanceDraft = name.value; }
         clearSearch();
       } else if (destination === 'account') {
-        try {
-          const result = await session.usage(controller.signal);
-          if (!isCurrent()) return false;
-          ownUsage = result; ownUsageState = 'ready';
-        } catch {
-          if (!isCurrent()) return false;
-          ownUsage = null; ownUsageState = 'error';
-        }
+        // A prompt inventory read commits with the route; a slow one keeps loading in its section.
+        const inventoryWait = new Promise(resolve => setTimeout(resolve, accountInventoryWait));
+        void outgoing.load();
+        const [usage] = await Promise.allSettled([session.usage(controller.signal), Promise.race([outgoing.settled(), inventoryWait])]);
+        if (!isCurrent()) return false;
+        ownUsage = usage.status === 'fulfilled' ? usage.value : null;
+        ownUsageState = usage.status === 'fulfilled' ? 'ready' : 'error';
         clearSearch();
       }
       if (!isCurrent()) return false;
@@ -508,6 +513,7 @@
         folderSort = location.sort; searchSort = location.searchSort ?? 'name_asc';
         trashSort = location.trashSort ?? 'name_asc'; accountSort = location.accountSort ?? 'name_asc';
         showDestination(destination);
+        outgoing.release(destination === 'account');
         listingRequest++; trashRequest++; searchRequest++;
         workspaceRefreshing = false;
         loading = false; trashLoading = false; trashPaging = null; searchLoading = false;
@@ -1946,7 +1952,7 @@
     changePasswordOpen = false; conversionOpen = false; conversionPassword = ''; conversionError = ''; oidcOpening = false; createAccountOpen = false; disableTarget = null; authorityTarget = null; instanceNameBusy = false; appearanceBusy = false; appearanceError = ''; instanceNotice = '';
     accountHandle = ''; clearCreateAccountSecrets(); currentPassword = ''; newPassword = '';
     resetId = ''; resetPassword = ''; accounts = []; accountNotice = ''; accountBusy = false; accountsLoading = false; accountsError = ''; accountsRequest++;
-    ownUsage = null; ownUsageState = 'loading'; ownUsageRequest++; ownUsageRetrying = false; allUsage = null; allUsageState = 'loading'; allUsageRequest++;
+    outgoing.reset(); ownUsage = null; ownUsageState = 'loading'; ownUsageRequest++; ownUsageRetrying = false; allUsage = null; allUsageState = 'loading'; allUsageRequest++;
   }
   async function changePassword(event: SubmitEvent): Promise<void> {
     event.preventDefault(); const generation = sessionGeneration; accountBusy = true; accountNotice = '';
@@ -2807,13 +2813,6 @@
     else if (action === 'rename') beginRename(entry, trigger);
     else if (action === 'move' || action === 'copy') void beginDestination(entry, trigger, action);
     else { trashError = ''; trashTarget = entry; trashTrigger = trigger; }
-  }
-
-  function watchFocus(trigger: HTMLElement | null): { mayFocus: () => boolean; stop: () => void } {
-    let moved = false;
-    const changed = (event: FocusEvent) => { if (event.target !== trigger && event.target !== document.body) moved = true; };
-    document.addEventListener('focusin', changed);
-    return { mayFocus: () => !moved, stop: () => document.removeEventListener('focusin', changed) };
   }
 
   async function loadTrash(cursor: string | null = null, targetPage = 0, focus = false): Promise<boolean> {
@@ -3738,7 +3737,7 @@
         </div>
         <p id="route-status" class="sr-only" aria-live="polite" aria-atomic="true">
           {#if announcePendingRoute}
-            {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Loading storage use…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening Libraries…' : 'Opening files…'}
+            {routeName === 'trash' ? 'Opening Trash…' : routeName === 'account' ? 'Opening Account…' : routeName === 'settings' ? 'Opening Settings…' : routeName === 'libraries' ? 'Opening Libraries…' : 'Opening files…'}
           {/if}
         </p>
         {#if accountView}
@@ -3747,6 +3746,7 @@
             <section class="settings-section"><h2>Your account</h2><dl class="account-details"><dt>Account name</dt><dd>{user.handle}</dd><dt>Role</dt><dd>{user.role === 'administrator' ? 'Administrator' : 'User'}</dd></dl></section>
             <section class="settings-section" aria-labelledby="usage-heading" aria-busy={routeName === 'account' || ownUsageState === 'loading'}><h2 id="usage-heading" tabindex="-1">Storage</h2><p class="section-description">Total size of your files. Trash includes files replaced by uploads.</p><dl class="account-details usage-details"><dt>Files</dt><dd>{ownUsageState === 'loading' && initialRoutePending ? '—' : usageLabel(ownUsageState, ownUsage?.files_bytes)}</dd><dt>Trash</dt><dd>{ownUsageState === 'loading' && initialRoutePending ? '—' : usageLabel(ownUsageState, ownUsage?.trash_bytes)}</dd></dl>{#if ownUsageState === 'error'}<p class="form-notice" role="alert">Could not load storage use.</p>{/if}{#if ownUsageState === 'error' || ownUsageRetrying}<RefreshButton variant="outline" class="mt-3" label="Try again" busyLabel="Loading…" keepFocus busy={ownUsageRetrying} onclick={() => void retryOwnUsage()} />{/if}</section>
             <section class="settings-section account-setting-row"><div><h2>Public links</h2><p class="section-description">Review and revoke public links to files and folders.</p></div><Button variant="outline" onclick={(event) => { share = { entry: null, trigger: event.currentTarget }; }}>Shared links</Button></section>
+            {#key user.id}<OutgoingShares {client} inventory={outgoing} />{/key}
             {#if webdavAvailable && !user.external}
               <section class="settings-section account-setting-row">
                 <div><h2>WebDAV</h2><p class="section-description">Connect a desktop client to your private libraries.</p></div>
