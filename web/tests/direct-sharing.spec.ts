@@ -267,6 +267,8 @@ for (const [width, scheme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], 
     await share.press('Tab');
     await expect(allowWrite).toBeFocused();
     await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: 'Copy link for reader' })).toBeFocused();
+    await page.keyboard.press('Tab');
     await expect(revoke).toBeFocused();
     await expect(revoke).toHaveText('Revoke');
     await expect(revoke).toHaveClass(/\btext-destructive\b/);
@@ -375,10 +377,10 @@ test.describe('touch recipient picker', () => {
     }
 
     await input.fill('user');
-    await expect(dialog.getByRole('status')).toHaveText('No new accounts in these results. Try a more specific search.');
+    await expect(dialog.getByRole('status').filter({ hasText: 'No new accounts in these results. Try a more specific search.' })).toBeVisible();
     await expect(dialog.getByRole('listbox', { name: 'Matching accounts' })).toHaveCount(0);
     await input.fill('nobody');
-    await expect(dialog.getByRole('status')).toHaveText('No matching accounts.');
+    await expect(dialog.getByRole('status').filter({ hasText: 'No matching accounts.' })).toBeVisible();
     await input.fill('user11');
     await dialog.getByRole('option', { name: 'user11', exact: true }).tap();
     await expect(staged.getByRole('listitem')).toHaveText(handles.slice(0, 11));
@@ -549,6 +551,101 @@ for (const scenario of [
   });
 }
 
+for (const { kind, item, id, ownerPath, sharedPath } of [
+  { kind: 'folder', item: 'Projects', id: 'field-projects', ownerPath: '/#files/field-work', sharedPath: '#shared/field-projects' },
+  { kind: 'file', item: 'survey.txt', id: 'file-0', ownerPath: '/#files/field-projects', sharedPath: '#shared/file/file-0' },
+]) {
+  test(`copies the recipient address for a named ${kind} share`, async ({ page, baseURL, context }) => {
+    const grant = { id: 'a'.repeat(32), handle: 'reader', permission: 'read', permission_version: 1, allow_public_link_writes: false };
+    const requests: string[] = [];
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await mockPrivateLibraries(page);
+    await page.route(`**/entries/${id}/direct-grants`, route => route.fulfill({ json: { items: [grant] } }));
+    await page.goto(ownerPath);
+    await signInLibraryOwner(page);
+    await page.getByRole('button', { name: `Options for ${item}` }).click();
+    await page.getByRole('menuitem', { name: 'Share', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: `Share ${item}`, exact: true });
+    const named = dialog.getByRole('button', { name: 'Named accounts', exact: true });
+    const publicLink = dialog.getByRole('button', { name: 'Anyone with the link', exact: true });
+    if (kind === 'file') await named.press('Enter');
+    const copy = dialog.getByRole('button', { name: 'Copy link for reader', exact: true });
+    await expect(copy).toBeEnabled();
+    page.on('request', request => {
+      if (request.method() !== 'GET') requests.push(request.method());
+    });
+    const address = `${baseURL}/${sharedPath}?grant=${grant.id}`;
+    const status = dialog.getByRole('status');
+    await copy.press('Enter');
+    await expect(status).toHaveText('Link for reader copied.');
+    await expect(copy).toBeFocused();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(address);
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await copy.press('Enter');
+    await expect(status).toHaveText('Could not copy link for reader. Copy it from the address field.');
+    await expect(status).toBeVisible();
+    await expect(copy).toBeFocused();
+    await expect(dialog.getByRole('textbox', { name: 'Share address for reader' })).toHaveValue(address);
+    await publicLink.press('Enter');
+    await named.press('Enter');
+    await expect(status).toBeEmpty();
+    await expect(dialog.getByRole('textbox', { name: 'Share address for reader' })).toHaveCount(0);
+    expect(requests).toEqual([]);
+  });
+}
+
+
+test('copy identifies each recipient and ignores overlapping and late results', async ({ page, baseURL }) => {
+  const grants = ['reader', 'other'].map((handle, i) => ({ id: String(i + 1).repeat(32), handle, permission: 'read', permission_version: 1, allow_public_link_writes: false }));
+  await mockPrivateLibraries(page);
+  await page.route('**/entries/field-projects/direct-grants', route => route.fulfill({ json: { items: grants } }));
+  await page.goto('/#files/field-work');
+  await signInLibraryOwner(page);
+  await page.getByRole('button', { name: 'Options for Projects' }).click();
+  await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Share Projects' });
+  const reader = dialog.getByRole('button', { name: 'Copy link for reader', exact: true });
+  const other = dialog.getByRole('button', { name: 'Copy link for other', exact: true });
+  await expect(reader).toBeVisible();
+  await expect(other).toBeVisible();
+  await page.evaluate(() => {
+    const state = window as any;
+    state.writes = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => {
+      state.writes.push(text);
+      return new Promise<void>((resolve, reject) => { state.resolveCopy = resolve; state.rejectCopy = reject; });
+    } } });
+  });
+  const requests: string[] = [];
+  const record = (request: import('@playwright/test').Request) => requests.push(`${request.method()} ${request.url()}`);
+  page.on('request', record);
+  await reader.click();
+  await other.click({ force: true });
+  expect(await page.evaluate(() => (window as any).writes)).toEqual([`${baseURL}/#shared/field-projects?grant=${grants[0].id}`]);
+  await page.evaluate(() => (window as any).resolveCopy());
+  await expect(dialog.getByRole('status')).toHaveText('Link for reader copied.');
+  await other.click();
+  await page.evaluate(() => (window as any).rejectCopy(new DOMException('denied', 'NotAllowedError')));
+  await expect(dialog.getByRole('status')).toHaveText('Could not copy link for other. Copy it from the address field.');
+  await expect(dialog.getByRole('textbox', { name: 'Share address for other' })).toHaveValue(`${baseURL}/#shared/field-projects?grant=${grants[1].id}`);
+  expect(requests).toEqual([]);
+  page.off('request', record);
+  await reader.click();
+  await dialog.getByRole('button', { name: 'Anyone with the link' }).click();
+  await dialog.getByRole('button', { name: 'Named accounts' }).click();
+  await other.click({ force: true });
+  expect(await page.evaluate(() => (window as any).writes)).toHaveLength(3);
+  await page.evaluate(() => (window as any).resolveCopy());
+  await expect(dialog.getByText('Link for reader copied.')).toHaveCount(0);
+  await reader.click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await page.evaluate(() => (window as any).rejectCopy(new DOMException('denied', 'NotAllowedError')));
+  await page.getByRole('button', { name: 'Options for Projects' }).click();
+  await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+  await expect(dialog.getByText(/Could not copy link for reader/)).toHaveCount(0);
+});
+
 test('a named file share shows a disabled recipient and can be revoked', async ({ page }) => {
   const file = { id: 'file', parent_id: 'root', name: 'brief.txt', kind: 'file', etag: 'file:1', size: 5 };
   let shared = true;
@@ -575,6 +672,7 @@ test('a named file share shows a disabled recipient and can be revoked', async (
   const dialog = page.getByRole('dialog', { name: 'Share brief.txt' });
   await dialog.getByRole('button', { name: 'Named accounts' }).click();
   await expect(dialog.getByText('Access suspended')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Copy link for member' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Revoke access for member' }).click();
   await expect(dialog.getByText('Access suspended')).toHaveCount(0);
 });
