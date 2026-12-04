@@ -1671,16 +1671,14 @@ test('public folder link browses live content in a signed-out TLS context', {
     expect(await style.getAttribute('href')).toBe('/public-folder.css');
     await tab.getByRole('link', { name: `${nested} Open folder` }).press('Enter');
     await expect(tab.getByRole('heading', { level: 1 })).toHaveText(nested);
+    const probe = await signedOut.newPage();
+    await probe.setExtraHTTPHeaders({ Accept: 'application/json' });
+    await probe.route('**/*', route => route.continue({
+      headers: { ...route.request().headers(), accept: 'application/json' },
+    }));
     const freshStatus = async (saved: string) => {
-      return tab.evaluate(async href => {
-        const response = await fetch(href, {
-          headers: { Accept: 'application/json' },
-          cache: 'no-store',
-          credentials: 'omit',
-          referrerPolicy: 'no-referrer',
-        });
-        return [response.status, await response.json()];
-      }, new URL(saved, url).href);
+      const response = await probe.goto(new URL(saved, url).href);
+      return [response?.status(), await response?.json()];
     };
     const missing = [404, { code: 'share_not_found' }];
     const breadcrumb = tab.getByRole('navigation', { name: 'Folder path' });
