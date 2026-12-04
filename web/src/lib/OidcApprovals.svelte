@@ -172,7 +172,7 @@
   <Dialog.Content onEscapeKeydown={preventWhileBusy} onInteractOutside={preventWhileBusy} showCloseButton={!busy} onCloseAutoFocus={restoreFocus}>
     <Dialog.Header>
       <Dialog.Title class="break-words">{revoking?.pending ? 'Cancel approval' : 'Revoke Keycloak access'} for {revoking?.handle}?</Dialog.Title>
-      <Dialog.Description>{revoking?.pending ? 'They will need a new approval before they can finish linking.' : 'This disables the account, signs out its sessions, ends direct shares to and from it, and withdraws its published libraries. Its files stay stored.'}</Dialog.Description>
+      <Dialog.Description>{revoking?.pending ? 'They will need a new approval before they can finish linking.' : 'This disables the account, signs out its sessions, ends folder shares to and from it, and withdraws its published libraries. Named file shares are suspended and resume when the account is enabled unless revoked. Its files stay stored.'}</Dialog.Description>
     </Dialog.Header>
     {#if error}<p role="alert" class="form-notice">{error}</p>{/if}
     <Dialog.Footer><Button variant="outline" disabled={busy} onclick={close}>Keep {revoking?.pending ? 'approval' : 'access'}</Button><Button variant="destructive" disabled={busy} aria-busy={busy} onclick={revoke}>{busy ? 'Revoking…' : revoking?.pending ? 'Cancel approval' : 'Revoke access'}</Button></Dialog.Footer>

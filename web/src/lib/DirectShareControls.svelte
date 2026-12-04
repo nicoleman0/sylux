@@ -497,7 +497,7 @@
             <li class="flex min-h-11 flex-wrap items-center justify-between gap-2 py-1">
               <span class="min-w-0 [overflow-wrap:anywhere]">
                 {item.handle}
-                <span class="block text-xs text-muted-foreground">{accessLabel(item)}</span>
+                <span class="block text-xs text-muted-foreground">{item.suspended ? 'Access suspended' : accessLabel(item)}</span>
                 {#if requested}
                   <span class="block text-xs" role="status">Existing access kept. Requested permission: {accessLabel(requested)}.</span>
                 {/if}

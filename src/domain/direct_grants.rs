@@ -97,19 +97,31 @@ pub(crate) fn suggest_recipients(
     .map_err(|_| NamespaceError::Sql)
 }
 
+#[derive(Serialize)]
+pub(crate) struct ManagedGrant {
+    #[serde(flatten)]
+    grant: Grant,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+}
+
 pub(crate) fn manage(
     db: &Connection,
     owner: &str,
     root: &str,
-) -> Result<Vec<Grant>, NamespaceError> {
+) -> Result<Vec<ManagedGrant>, NamespaceError> {
     namespace::entry_path(db, owner, root)?;
     db.prepare(
-        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes
+        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes, NOT a.enabled
          FROM direct_grant g
          JOIN account a ON a.account_id=g.recipient_account_id
          WHERE g.owner_account_id=?1 AND g.root_id=?2 ORDER BY a.handle",
     )
-    .and_then(|mut stmt| stmt.query_map(params![owner, root], read_grant)?.collect())
+    .and_then(|mut stmt| {
+        stmt.query_map(params![owner, root], |row| {
+            Ok(ManagedGrant { grant: read_grant(row)?, suspended: row.get(5)? })
+        })?.collect()
+    })
     .map_err(|_| NamespaceError::Sql)
 }
 

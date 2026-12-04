@@ -269,7 +269,7 @@ test('bulk trash requires confirmation and keeps conflicting or forbidden items 
   await page.locator('.selection-toolbar').getByRole('button', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('3 selected items');
-  await expect(dialog).toHaveAccessibleDescription(/Public links and direct shares rooted in the selected items or their contents are revoked permanently\./);
+  await expect(dialog).toHaveAccessibleDescription(/Public links and folder shares rooted in the selected items or their contents are permanently revoked\. Named file shares are suspended and resume on restore unless revoked\./);
   expect(backend.mutations).toEqual([]);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   expect(backend.mutations).toEqual([]);

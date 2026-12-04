@@ -3,11 +3,11 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 const grant = (id: string, handle: string, item: string, location = '', permission = 'read') =>
   ({ id, handle, item, location, root_id: id, permission, permission_version: 1, allow_public_link_writes: false });
 
-async function open(page: Page, options: { failDelete?: boolean; staleDelete?: boolean; start?: string; loaded?: boolean; failOutgoing?: () => boolean } = {}) {
+async function open(page: Page, options: { failDelete?: boolean; staleDelete?: boolean; start?: string; loaded?: boolean; failOutgoing?: () => boolean; suspended?: boolean } = {}) {
   let grants = [
     grant('g1', 'alice', 'Project'),
     grant('g2', 'bob', 'Project', '', 'write'),
-    grant('g3', 'alice', 'Notes', 'Field work'),
+    { ...grant('g3', 'alice', 'Notes', 'Field work'), suspended: options.suspended },
   ];
   const deletes: string[] = [];
   await page.route('**/*', route => {
@@ -320,4 +320,13 @@ test('a revoke check held by a canceled Account route gives way to the next Acco
   await expect(section.getByRole('status')).toHaveText("Removed alice's share of Project.");
   await expect(section.getByText('Latest')).toBeVisible();
   await listing.fulfill({ json: { items: [], next_cursor: null, has_more: false } }).catch(() => {});
+});
+
+ test('suspended file access remains visible and can be revoked', async ({ page }) => {
+  const deletes = await open(page, { suspended: true });
+  const list = page.getByRole('list', { name: 'Outgoing shares' });
+  await expect(list.getByText('Access suspended', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: "Revoke alice's access to Notes" }).click();
+  expect(deletes).toEqual(['g3']);
+  await expect(list.getByText('Access suspended', { exact: false })).toHaveCount(0);
 });

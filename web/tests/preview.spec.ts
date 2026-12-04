@@ -538,7 +538,7 @@ async function openTextDraft(page: Page) {
 test('edit description is the save warning and cancel returns to an undescribed text preview', async ({ page }) => {
   await openTextDraft(page);
   const dialog = page.getByRole('dialog', { name: 'Edit private-notes.txt' });
-  const warning = 'Saving moves the previous version to Trash and ends any download links for it.';
+  const warning = 'Saving moves the previous version to Trash and ends its public download links.';
   await expect(dialog).toHaveAttribute('aria-describedby', /.+/);
   await expect(dialog.getByText(warning, { exact: true })).toBeVisible();
   const descriptionId = await dialog.getAttribute('aria-describedby');

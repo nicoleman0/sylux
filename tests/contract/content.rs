@@ -765,6 +765,25 @@ async fn direct_write_is_bound_to_one_current_library_grant() {
     let foreign_source = f.share_folder(outside, "Independently writable").await;
     let destination = f.share_folder(ROOT, "Destination").await;
     let grant = f.share_grant(ROOT, "other").await;
+    let rejected = f
+        .workers
+        .as_ref()
+        .unwrap()
+        .transact({
+            let grant = grant.clone();
+            move |tx| {
+                assert!(
+                    tx.execute(
+                        "UPDATE direct_grant SET permission='write' WHERE grant_id=?1",
+                        [&grant]
+                    )
+                    .is_err()
+                );
+                Ok(())
+            }
+        })
+        .await;
+    assert!(rejected.is_ok());
     let grant_url = format!("/direct-grants/{grant}");
     let base = format!("/shared/grants/{grant}");
     let children = format!("{base}/folders/{ROOT}/children");
@@ -1383,6 +1402,15 @@ async fn named_file_grant_is_private_read_only_and_follows_the_entry() {
     check_access(200, &middle, b"intermediate bytes").await;
     let (_, intermediate) = f.share_get(&saved, recipient).await;
     f.change_grant_authority(OTHER, "disable", recipient).await;
+    assert_eq!(
+        f.share_get(
+            &format!("/entries/{middle}/direct-grants"),
+            GRANT_OWNER_ACTOR
+        )
+        .await
+        .1["items"][0]["suspended"],
+        true
+    );
     let current = f
         .replace_shared_file(&destination, &intermediate["entry"], REPLACEMENT)
         .await;
@@ -1424,6 +1452,91 @@ async fn named_file_grant_is_private_read_only_and_follows_the_entry() {
             .1["etag"],
         revision
     );
+
+    // Restoring a predecessor does not transfer the grant back from its replacement.
+    let current_entry = f.share_get(&saved, recipient).await.1["entry"].clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            current_entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let original_trash = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == SHARE_FILE)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{SHARE_FILE}/restore"),
+            owner,
+            Value::Null,
+            original_trash["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(f.share_get(&saved, recipient).await.0, 404);
+    assert_eq!(f.share_get(&manage, owner).await.1["items"], json!([]));
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"][0]["root_id"],
+        current
+    );
+    let (_, children) = f
+        .share_get(&format!("/folders/{destination}/children"), owner)
+        .await;
+    let restored = children["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == SHARE_FILE)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{SHARE_FILE}"),
+            owner,
+            Value::Null,
+            restored["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let replacement_trash = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == current)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{current}/restore"),
+            owner,
+            Value::Null,
+            replacement_trash["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    check_access(200, &current, REPLACEMENT).await;
 
     for id in [current.as_str(), destination.as_str()] {
         let owned = if id == current {
