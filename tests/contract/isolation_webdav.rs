@@ -1593,6 +1593,39 @@ async fn webdav_replacement_requires_a_strong_match_and_rechecks_a_renamed_entry
     let (status, headers, _) = put(vec![], "first bytes").await;
     assert_eq!(status, 201);
     let tag = &headers["etag"];
+    let (_, _, listing) = f
+        .request(
+            "GET",
+            "/folders/00000000000000000000000000000101/children",
+            cookie(0),
+            &[],
+            "",
+        )
+        .await;
+    let listing: Value = serde_json::from_slice(&listing).unwrap();
+    let file_id = listing["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "replacement.bin")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let (status, _, body) = f
+        .request(
+            "POST",
+            &format!("/entries/{file_id}/direct-grants"),
+            cookie(0),
+            &f.mutation_headers(CSRF),
+            r#"{"handle":"other"}"#,
+        )
+        .await;
+    assert_eq!(status, 200);
+    let grant: Value = serde_json::from_slice(&body).unwrap();
+    let shared = format!(
+        "/shared/grants/{}/entries/{file_id}/content",
+        grant["id"].as_str().unwrap()
+    );
     for conditions in [
         vec![("If-Match", format!("W/{tag}"))],
         vec![("If-Match", "*".into())],
@@ -1606,6 +1639,9 @@ async fn webdav_replacement_requires_a_strong_match_and_rechecks_a_renamed_entry
     let current_tag = headers["etag"].clone();
     assert_ne!(&current_tag, tag);
     assert_eq!(get(file).await.2, b"second bytes");
+    let (status, _, bytes) = f.request("GET", &shared, cookie(1), &[], "").await;
+    assert_eq!(status, 200);
+    assert_eq!(bytes, b"second bytes");
     let (status, _, body) = f.request("GET", "/trash", cookie(0), &[], "").await;
     assert_eq!(status, 200);
     let trash: Value = serde_json::from_slice(&body).unwrap();

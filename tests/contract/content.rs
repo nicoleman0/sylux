@@ -1624,6 +1624,137 @@ async fn named_file_grant_is_private_read_only_and_follows_the_entry() {
         200
     );
     assert_eq!(f.share_get(&bookmark, recipient).await.0, 404);
+    f.share_revoke(&cover).await;
+    let fresh = f.share_grant(&current, "other").await;
+    let remove = async |id: &str, operation: &str| {
+        let (_, trash) = f.share_get("/trash", owner).await;
+        let item = trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        let (status, preview) = f
+            .share_request(
+                "POST",
+                "/trash/removals/preview",
+                owner,
+                json!({"selection":{"kind":"selected","items":[{"id":id,"etag":item["etag"]}]}}),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (status, result) = f
+            .share_request(
+                "POST",
+                "/trash/removals",
+                owner,
+                json!({"operation_id":operation,"confirmation":preview["confirmation"]}),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(result["state"], "committed");
+    };
+    remove(&middle, "81000000000000000000000000000001").await;
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        200
+    );
+    let entry = f
+        .share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient,
+        )
+        .await
+        .1["entry"]
+        .clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    f.share_revoke(&fresh).await;
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let item = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == current)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{current}/restore"),
+            owner,
+            Value::Null,
+            item["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        404
+    );
+    let last = f.share_grant(&current, "other").await;
+    let entry = f
+        .share_get(
+            &format!("/shared/grants/{last}/entries/{current}"),
+            recipient,
+        )
+        .await
+        .1["entry"]
+        .clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    remove(&current, "81000000000000000000000000000002").await;
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"],
+        json!([])
+    );
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{last}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        404
+    );
     f.close().await;
 }
 

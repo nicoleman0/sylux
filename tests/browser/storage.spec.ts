@@ -670,6 +670,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
 
   async function grant(name: string, keyboard: boolean) {
     const dialog = page.getByRole('dialog', { name: `Share ${name}`, exact: true });
+    if (name === pdfName) await dialog.getByRole('button', { name: 'Named accounts', exact: true }).click();
     const input = dialog.getByRole('combobox', { name: 'Account name' });
     const share = dialog.getByRole('button', { name: 'Share', exact: true });
     const suggestion = dialog.getByRole('option', { name: handle, exact: true });
@@ -719,7 +720,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     expect(writes).toHaveLength(1);
     await expect(directAccess).toContainText(handle);
     page.off('request', track);
-    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await dialog.getByRole('button', { name: name === pdfName ? 'Done' : 'Close', exact: true }).last().click();
     await expect(dialog).toBeHidden();
   }
 
@@ -752,6 +753,9 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
   const ownerFolder = page.url();
   await chooseUpload({ name: pdfName, mimeType: 'application/pdf', buffer: pdfBytes });
   await expect(button(page, `Preview ${pdfName}`)).toBeVisible();
+  await button(page, `Options for ${pdfName}`).click();
+  await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+  await grant(pdfName, false);
 
   const recipient = await storageContext();
   try {
@@ -762,7 +766,22 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await button(tab, 'Sign in').click();
     await button(tab, 'Shared with me').press('Enter');
     const roots = tab.getByRole('list', { name: 'Items shared with me' });
-    await expect(roots.getByRole('link')).toHaveCount(2);
+    await expect(roots.getByRole('link')).toHaveCount(3);
+    await roots.getByRole('link', { name: new RegExp(pdfName) }).press('Enter');
+    const directPreview = tab.getByRole('dialog', { name: `Preview ${pdfName}`, exact: true });
+    await expect(directPreview.locator('.page[data-page-number="1"] canvas').first()).toBeVisible({ timeout: 15_000 });
+    const directDownload = tab.waitForEvent('download');
+    await directPreview.getByRole('button', { name: 'Download file', exact: true }).click();
+    const file = await directDownload;
+    expect(file.suggestedFilename()).toBe(pdfName);
+    expect(fs.readFileSync((await file.path())!)).toEqual(pdfBytes);
+    await directPreview.getByRole('button', { name: 'Close preview', exact: true }).click();
+    await button(page, `Options for ${pdfName}`).click();
+    await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Named accounts', exact: true }).click();
+    await button(page, `Revoke access for ${handle}`).click();
+    await expect(page.getByRole('dialog').getByRole('status')).toHaveText(`Revoked access for ${handle}.`);
+    await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
     await expect(roots.getByRole('link', { name: new RegExp(libraryName) })).toBeVisible();
     await roots.getByRole('link', { name: new RegExp(sharedName) }).press('Enter');
     const folderBookmark = tab.url();
