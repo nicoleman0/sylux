@@ -4,6 +4,7 @@
   import AppSidebar from '$lib/components/app-sidebar.svelte';
   import AppearanceSettings from '$lib/AppearanceSettings.svelte';
   import LibraryHome from '$lib/LibraryHome.svelte';
+  import LibraryIncoming from '$lib/LibraryIncoming.svelte';
   import ListingEntryName from '$lib/ListingEntryName.svelte';
   import SharedWorkspace from '$lib/SharedWorkspace.svelte';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
@@ -129,6 +130,7 @@
   let accountView = $state(false);
   let settingsView = $state(false);
   let librariesView = $state(false);
+  let librariesVisit = $state(0);
   let sharedView = $state<SharingDestination | null>(null);
   let sharedLocation = $state<{ folder: string; file?: string; grant?: string }>({ folder: '' });
   let sharedRefresh = $state(0);
@@ -513,6 +515,7 @@
         folderSort = location.sort; searchSort = location.searchSort ?? 'name_asc';
         trashSort = location.trashSort ?? 'name_asc'; accountSort = location.accountSort ?? 'name_asc';
         showDestination(destination);
+        if (destination === 'libraries') librariesVisit++;
         outgoing.release(destination === 'account');
         listingRequest++; trashRequest++; searchRequest++;
         workspaceRefreshing = false;
@@ -3804,7 +3807,13 @@
               onretry={() => void restoreNavigation(true)} onreload={() => void navigate('libraries')} oncreate={createLibrary} onrename={renameLibrary}
               onshare={(folder, trigger) => share = { entry: folder, trigger }} />
             {@render publicLinksStatus()}
-            {#if initialRoutePending}{@render routePlaceholder()}{/if}
+            {#if initialRoutePending}
+              {@render routePlaceholder()}
+            {:else}
+              {#key librariesVisit}
+                <LibraryIncoming sharing={directSharing} retained={retainingRoute} onopen={navigateShared} onrefresh={clearCompletedFeedback} />
+              {/key}
+            {/if}
           </section>
         {:else if sharedView}
           <SharedWorkspace {client} destination={sharedView} location={sharedLocation} refreshRevision={sharedRefresh}

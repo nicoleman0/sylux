@@ -18,6 +18,7 @@ for (const [width, scheme] of [[1280, 'light'], [390, 'dark']] as const) {
       if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
       if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
       if (pathname === '/libraries') return json({ items: [root, library] });
+      if (pathname === '/shared') return json({ items: [] });
       if (pathname === '/entries/library/direct-grants') {
         expect(route.request().method()).toBe('GET');
         if (searchParams.get('q') === 'new-reader') return json({ items: ['new-reader'] });

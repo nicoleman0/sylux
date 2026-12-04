@@ -35,6 +35,7 @@ async function fixture(page: Page, role = 'user') {
       case '/share-links': return route.fulfill({ json: [] });
       case '/auth/logout': return route.fulfill({ json: {} });
       case '/libraries': return route.fulfill({ json: { items: [root] } });
+      case '/shared': return route.fulfill({ json: { items: [] } });
       case '/folders/root/path': return route.fulfill({ json: { items: [root] } });
       case '/folders/root/children': return route.fulfill({ json: list([projects, entry('notes', `${owner}-notes.txt`)]) });
       case '/folders/projects/path': return route.fulfill({ json: { items: [root, projects] } });
@@ -53,11 +54,13 @@ async function fixture(page: Page, role = 'user') {
       if (main && (heading || window.sampleBlankRoute)) {
         const scope = heading?.closest<HTMLElement>('.files-content, .trash-content, .account-content, .settings-content, .libraries-content') ?? main;
         const content = scope.querySelector('.route-placeholder, .file-row, .trash-row, .account-details, .account-row, [aria-label="Libraries"] li, form');
+        const incoming = scope.querySelector('[aria-labelledby="library-incoming-title"]');
         const pendingCopy = [...main.querySelectorAll('#route-status, [role=status], .usage-details dd, .list-summary, .volume-value')]
           .filter(element => {
             const box = element.getBoundingClientRect();
             const style = getComputedStyle(element);
-            return box.width > 1 && box.height > 1 && style.visibility === 'visible' && style.opacity !== '0';
+            return !incoming?.contains(element) &&
+              box.width > 1 && box.height > 1 && style.visibility === 'visible' && style.opacity !== '0';
           })
           .map(element => element.textContent?.trim() ?? '')
           .filter(copy => /Loading|Opening|Searching|Refreshing/.test(copy));
@@ -83,7 +86,8 @@ async function fixture(page: Page, role = 'user') {
           heading: heading?.textContent?.trim() ?? '',
           content: !!content?.getBoundingClientRect().height,
           pendingCopy,
-          busy: scope.getAttribute('aria-busy') === 'true' || !!scope.querySelector('[aria-busy=true]'),
+          busy: scope.getAttribute('aria-busy') === 'true' || [...scope.querySelectorAll('[aria-busy=true]')]
+            .some(element => !incoming?.contains(element)),
           inert: scope.hasAttribute('inert'),
           location: document.querySelector('[data-slot="workspace-location-label"]')?.textContent?.trim() ?? '',
           marker: content?.textContent?.trim() ?? '',
@@ -517,6 +521,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
         expect(frame.busy || frame.inert).toBe(false);
       }
       expect(frames.filter(frame => !frame.content || frame.pendingCopy.length)).toEqual([]);
+      if (heading === 'Libraries') await expect(page.getByRole('region', { name: 'Shared with me' }).getByRole('link', { name: 'Field work' })).toBeVisible();
       if (delay === 500) await page.screenshot({ path: info.outputPath(`${heading}.png`) });
       source = heading;
     }

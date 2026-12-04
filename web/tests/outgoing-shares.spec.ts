@@ -18,6 +18,7 @@ async function open(page: Page, options: { failDelete?: boolean; staleDelete?: b
     if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
     if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
     if (pathname === '/libraries' || pathname === '/folders/root/path') return json({ items: [{ id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '1' }] });
+    if (pathname === '/shared') return json({ items: [] });
     if (pathname === '/folders/root/children') return json({ items: [], next_cursor: null, has_more: false });
     if (pathname === '/share-links') return json([]);
     if (pathname === '/trash') return json({ items: [], next_cursor: null, has_more: false });
