@@ -548,3 +548,33 @@ for (const scenario of [
     }
   });
 }
+
+test('a named file share shows a disabled recipient and can be revoked', async ({ page }) => {
+  const file = { id: 'file', parent_id: 'root', name: 'brief.txt', kind: 'file', etag: 'file:1', size: 5 };
+  let shared = true;
+  await page.route('**/*', route => {
+    const { pathname } = new URL(route.request().url());
+    const json = (value: unknown) => route.fulfill({ json: value });
+    if (pathname === '/instance') return json({ name: 'Sylux' });
+    if (pathname === '/auth/csrf') return json({ csrf_token: 'csrf' });
+    if (pathname === '/auth/local') return json({ account_id: 'owner', handle: 'owner', role: 'user', csrf_token: 'csrf' });
+    if (pathname === '/libraries') return json({ items: [root] });
+    if (pathname === '/folders/root/path') return json({ items: [root] });
+    if (pathname === '/folders/root/children') return json({ root, items: [file], next_cursor: null, has_more: false });
+    if (pathname === '/entries/file/direct-grants') return json({ items: shared ? [{ id: 'g', handle: 'member', permission: 'read', permission_version: 1, allow_public_link_writes: false, suspended: true }] : [] });
+    if (pathname === '/direct-grants/g' && route.request().method() === 'DELETE') { shared = false; return route.fulfill({ status: 204 }); }
+    if (pathname === '/entries/file/share-links') return json([]);
+    return route.continue();
+  });
+  await page.goto('/#files/root');
+  await page.getByLabel('Account name').fill('owner');
+  await page.getByLabel('Password', { exact: true }).fill('password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Options for brief.txt' }).click();
+  await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Share brief.txt' });
+  await dialog.getByRole('button', { name: 'Named accounts' }).click();
+  await expect(dialog.getByText('Access suspended')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Revoke access for member' }).click();
+  await expect(dialog.getByText('Access suspended')).toHaveCount(0);
+});

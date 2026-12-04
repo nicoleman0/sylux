@@ -81,7 +81,7 @@ async fn incoming_for(
     scope: direct_grants::IncomingScope,
 ) -> Response {
     read(state, headers, move |db, actor| {
-        let items = direct_grants::incoming(db, actor, scope).map_err(|_| NamespaceError::Sql)?;
+        let items = direct_grants::incoming(db, actor, scope)?;
         Ok(Json(json!({ "items": items })).into_response())
     })
     .await

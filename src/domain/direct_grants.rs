@@ -59,7 +59,8 @@ fn read_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
 }
 
 fn validate_settings(path: &[Entry], settings: GrantSettings) -> Result<(), NamespaceError> {
-    if (settings.permission == GrantPermission::Write && path.len() != 1)
+    if (settings.permission == GrantPermission::Write
+        && !matches!(path, [entry] if entry.kind == "folder"))
         || (settings.permission == GrantPermission::Read && settings.allow_public_link_writes)
     {
         return Err(NamespaceError::InvalidDestination);
@@ -73,7 +74,7 @@ pub(crate) fn suggest_recipients(
     root: &str,
     query: &str,
 ) -> Result<Vec<String>, NamespaceError> {
-    namespace::folder_path(db, owner, root)?;
+    namespace::entry_path(db, owner, root)?;
     let query = query.trim();
     if query.is_empty() || query.len() > 64 {
         return Ok(Vec::new());
@@ -96,19 +97,31 @@ pub(crate) fn suggest_recipients(
     .map_err(|_| NamespaceError::Sql)
 }
 
+#[derive(Serialize)]
+pub(crate) struct ManagedGrant {
+    #[serde(flatten)]
+    grant: Grant,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+}
+
 pub(crate) fn manage(
     db: &Connection,
     owner: &str,
     root: &str,
-) -> Result<Vec<Grant>, NamespaceError> {
-    namespace::folder_path(db, owner, root)?;
+) -> Result<Vec<ManagedGrant>, NamespaceError> {
+    namespace::entry_path(db, owner, root)?;
     db.prepare(
-        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes
+        "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes, NOT a.enabled
          FROM direct_grant g
          JOIN account a ON a.account_id=g.recipient_account_id
          WHERE g.owner_account_id=?1 AND g.root_id=?2 ORDER BY a.handle",
     )
-    .and_then(|mut stmt| stmt.query_map(params![owner, root], read_grant)?.collect())
+    .and_then(|mut stmt| {
+        stmt.query_map(params![owner, root], |row| {
+            Ok(ManagedGrant { grant: read_grant(row)?, suspended: row.get(5)? })
+        })?.collect()
+    })
     .map_err(|_| NamespaceError::Sql)
 }
 
@@ -119,36 +132,51 @@ pub(crate) struct Outgoing {
     pub root_id: String,
     pub item: String,
     pub location: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub suspended: bool,
 }
 
-/// Every active named grant the owner has issued, with the item it exposes.
+/// Include suspended file grants so the owner can revoke access before it resumes.
 pub(crate) fn outgoing(db: &Connection, owner: &str) -> Result<Vec<Outgoing>, NamespaceError> {
     let rows = db
         .prepare(
-            "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes,g.root_id
+            "SELECT g.grant_id,a.handle,g.permission='write',g.permission_version,g.allow_public_link_writes,
+                    g.root_id,coalesce(e.library_name,e.original_name),e.parent_id,e.state='active' AND a.enabled=1
              FROM direct_grant g
-             JOIN account a ON a.account_id=g.recipient_account_id AND a.enabled=1
+             JOIN account a ON a.account_id=g.recipient_account_id
              JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
-                  AND e.state='active' AND e.kind='folder'
-             WHERE g.owner_account_id=?1 ORDER BY a.handle,g.grant_id",
+             WHERE g.owner_account_id=?1 AND (e.kind='file' OR (e.state='active' AND a.enabled=1))
+             ORDER BY a.handle,g.grant_id",
         )
         .and_then(|mut stmt| {
-            stmt.query_map([owner], |row| Ok((read_grant(row)?, row.get::<_, String>(5)?)))?
-                .collect::<Result<Vec<_>, _>>()
+            stmt.query_map([owner], |row| {
+                Ok((read_grant(row)?, row.get(5)?, row.get(6)?, row.get::<_, Option<String>>(7)?, row.get::<_, bool>(8)?))
+            })?.collect::<Result<Vec<_>, _>>()
         })
         .map_err(|_| NamespaceError::Sql)?;
     let mut items = Vec::with_capacity(rows.len());
-    for (grant, root_id) in rows {
-        let mut names = namespace::folder_path(db, owner, &root_id)?
-            .into_iter()
-            .map(|entry| entry.name)
-            .collect::<Vec<_>>();
-        let item = names.pop().unwrap_or_default();
+    for (grant, root_id, item, parent, mut active) in rows {
+        let location = match parent {
+            Some(parent) => match namespace::folder_path(db, owner, &parent) {
+                Ok(path) => path
+                    .into_iter()
+                    .map(|part| part.name)
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                Err(NamespaceError::NotFound) => {
+                    active = false;
+                    String::new()
+                }
+                Err(error) => return Err(error),
+            },
+            None => String::new(),
+        };
         items.push(Outgoing {
             grant,
             root_id,
             item,
-            location: names.join(" / "),
+            location,
+            suspended: !active,
         });
     }
     Ok(items)
@@ -161,7 +189,7 @@ pub(crate) fn grant(
     handle: &str,
     settings: GrantSettings,
 ) -> Result<Grant, NamespaceError> {
-    let path = namespace::folder_path(tx, owner, root)?;
+    let path = namespace::entry_path(tx, owner, root)?;
     validate_settings(&path, settings)?;
     let recipient: String = tx
         .query_row(
@@ -213,7 +241,7 @@ pub(crate) fn set_permission(
         .optional()
         .map_err(|_| NamespaceError::Sql)?
         .ok_or(NamespaceError::NotFound)?;
-    let path = namespace::folder_path(tx, owner, &root)?;
+    let path = namespace::entry_path(tx, owner, &root)?;
     let settings = GrantSettings {
         permission,
         allow_public_link_writes: allow_public_link_writes
@@ -265,6 +293,7 @@ pub(crate) struct WriteBinding {
 pub(crate) struct SelectedGrant {
     pub owner: String,
     pub root: String,
+    pub file_root: bool,
     pub permission: GrantPermission,
     pub permission_version: i64,
     allow_public_link_writes: bool,
@@ -277,16 +306,18 @@ impl SelectedGrant {
         id: &str,
     ) -> Result<Self, NamespaceError> {
         db.query_row(
-            "SELECT g.owner_account_id,g.root_id,g.permission='write',g.permission_version,g.allow_public_link_writes
+            "SELECT g.owner_account_id,g.root_id,g.permission='write',g.permission_version,g.allow_public_link_writes,e.kind='file'
              FROM direct_grant g
              JOIN account o ON o.account_id=g.owner_account_id AND o.enabled=1
              JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
+             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
              WHERE g.grant_id=?1 AND g.recipient_account_id=?2",
             params![id, recipient],
             |row| {
                 Ok(Self {
                     owner: row.get(0)?,
                     root: row.get(1)?,
+                    file_root: row.get(5)?,
                     permission: GrantPermission::from_write(row.get(2)?),
                     permission_version: row.get(3)?,
                     allow_public_link_writes: row.get(4)?,
@@ -299,6 +330,9 @@ impl SelectedGrant {
     }
 
     pub(crate) fn path(&self, db: &Connection, folder: &str) -> Result<SharedPath, NamespaceError> {
+        if self.file_root {
+            return Err(NamespaceError::NotFound);
+        }
         let mut folders = namespace::folder_path(db, &self.owner, folder)?;
         let depth = folders.len() as i64 - 1;
         let first = folders
@@ -350,7 +384,9 @@ pub(crate) fn resolve_write(
     targets: WriteTargets<'_>,
 ) -> Result<WriteScope, NamespaceError> {
     let selected = SelectedGrant::resolve(db, actor, &grant.id)?;
-    if selected.permission != GrantPermission::Write || selected.permission_version != grant.version
+    if selected.file_root
+        || selected.permission != GrantPermission::Write
+        || selected.permission_version != grant.version
     {
         return Err(NamespaceError::NotFound);
     }
@@ -390,12 +426,22 @@ pub(crate) fn resolve_write(
 
 #[derive(Serialize)]
 pub(crate) struct Incoming {
-    pub entry: Entry,
+    entry: IncomingEntry,
     pub owner: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission: Option<GrantPermission>,
+}
+
+#[derive(Serialize)]
+struct IncomingEntry {
+    #[serde(flatten)]
+    entry: Entry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified_at: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -404,67 +450,108 @@ pub(crate) enum IncomingScope {
     Published,
 }
 
-pub(crate) fn roots(
+pub(crate) fn search_roots(
     db: &Connection,
     recipient: &str,
     scope: IncomingScope,
-) -> Result<Vec<SharedPath>, NamespaceError> {
+) -> Result<(Vec<SharedPath>, Vec<SearchHit>), NamespaceError> {
     let mut roots = Vec::new();
-    for grant in incoming(db, recipient, scope).map_err(|_| NamespaceError::Sql)? {
+    let mut files = Vec::new();
+    for grant in incoming(db, recipient, scope)? {
+        let IncomingEntry {
+            entry,
+            size,
+            modified_at,
+        } = grant.entry;
+        if entry.kind == "file" {
+            files.push(SearchHit {
+                entry,
+                size,
+                modified_at,
+                location: Vec::new(),
+            });
+            continue;
+        }
         let path = resolve_path(
             db,
             recipient,
-            &grant.entry.id,
+            &entry.id,
             matches!(scope, IncomingScope::Published),
         )?;
         if path.folders.len() == 1 {
             roots.push(path);
         }
     }
-    Ok(roots)
+    Ok((roots, files))
 }
 
 pub(crate) fn incoming(
     db: &Connection,
     recipient: &str,
     scope: IncomingScope,
-) -> rusqlite::Result<Vec<Incoming>> {
+) -> Result<Vec<Incoming>, NamespaceError> {
     let mut stmt = db.prepare(match scope {
-        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle,g.grant_id,g.permission='write'
+        IncomingScope::Direct => "SELECT e.entry_id,coalesce(e.library_name,e.original_name),e.generation,a.handle,g.grant_id,g.permission='write',
+                    e.kind,e.owner_account_id,e.parent_id,v.length,v.committed_at
             FROM direct_grant g
             JOIN account a ON a.account_id=g.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
             JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
-            WHERE g.recipient_account_id=?1 AND e.state='active' AND e.kind='folder'
+            LEFT JOIN revision v ON v.revision_id=e.current_revision_id AND v.entry_id=e.entry_id AND e.kind='file'
+            WHERE g.recipient_account_id=?1 AND e.state='active'
             ORDER BY 2,a.handle,e.entry_id",
-        IncomingScope::Published => "SELECT e.entry_id,e.library_name,e.generation,a.handle,NULL,NULL
+        IncomingScope::Published => "SELECT e.entry_id,e.library_name,e.generation,a.handle,NULL,NULL,e.kind,e.owner_account_id,e.parent_id,NULL,NULL
             FROM library_publication p
             JOIN account a ON a.account_id=p.owner_account_id AND a.enabled=1
             JOIN account r ON r.account_id=?1 AND r.enabled=1
             JOIN entry e ON e.entry_id=p.root_id AND e.owner_account_id=p.owner_account_id
             WHERE e.state='active' AND e.library_name IS NOT NULL
             ORDER BY 2,a.handle,e.entry_id",
-    })?;
-    stmt.query_map([recipient], |row| {
-        let id: String = row.get(0)?;
-        let generation: i64 = row.get(2)?;
-        Ok(Incoming {
-            entry: Entry {
-                etag: folder_etag(&id, generation as u64),
-                id,
-                parent_id: None,
-                name: row.get(1)?,
-                kind: "folder".into(),
-                generation,
-            },
-            owner: row.get(3)?,
-            grant_id: row.get(4)?,
-            permission: row
-                .get::<_, Option<bool>>(5)?
-                .map(GrantPermission::from_write),
+    }).map_err(|_| NamespaceError::Sql)?;
+    let rows = stmt
+        .query_map([recipient], |row| {
+            let id: String = row.get(0)?;
+            let generation: i64 = row.get(2)?;
+            let item = Incoming {
+                entry: IncomingEntry {
+                    entry: Entry {
+                        etag: folder_etag(&id, generation as u64),
+                        id,
+                        parent_id: None,
+                        name: row.get(1)?,
+                        kind: row.get(6)?,
+                        generation,
+                    },
+                    size: row.get(9)?,
+                    modified_at: row.get(10)?,
+                },
+                owner: row.get(3)?,
+                grant_id: row.get(4)?,
+                permission: row
+                    .get::<_, Option<bool>>(5)?
+                    .map(GrantPermission::from_write),
+            };
+            Ok((
+                item,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
         })
-    })?
-    .collect()
+        .map_err(|_| NamespaceError::Sql)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (item, owner, parent) = row.map_err(|_| NamespaceError::Sql)?;
+        if item.entry.entry.kind == "file" {
+            let parent = parent.ok_or(NamespaceError::Sql)?;
+            match namespace::folder_path(db, &owner, &parent) {
+                Ok(_) => {}
+                Err(NamespaceError::NotFound) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// This result is valid only for the snapshot that resolved it.
@@ -533,14 +620,101 @@ fn resolve_path(
     })
 }
 
+/// Replacement keeps the old entry in Trash and gives the current file a new entry ID.
+pub(crate) fn carry_file_grants(
+    tx: &Transaction<'_>,
+    owner: &str,
+    previous: &str,
+    current: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO direct_file_bookmark(grant_id,entry_id)
+         SELECT grant_id,root_id FROM direct_grant WHERE root_id=?1 AND owner_account_id=?2",
+        params![previous, owner],
+    )?;
+    tx.execute(
+        "UPDATE direct_grant SET root_id=?3 WHERE root_id=?1 AND owner_account_id=?2",
+        params![previous, owner, current],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn file(
     db: &Connection,
     recipient: &str,
     id: &str,
     grant_id: Option<&str>,
 ) -> Result<SearchHit, NamespaceError> {
-    let (entry, size, modified_at) = db.query_row(
-        "SELECT e.parent_id,e.original_name,e.generation,r.length,r.committed_at
+    if let Some(grant_id) = grant_id {
+        let selected = SelectedGrant::resolve(db, recipient, grant_id)?;
+        if !selected.file_root {
+            return read_file(db, id, |owner, parent| {
+                if selected.owner != owner {
+                    return Err(NamespaceError::NotFound);
+                }
+                Ok(selected.path(db, parent)?.folders)
+            });
+        }
+        if selected.root != id {
+            let bookmarked: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM direct_file_bookmark WHERE entry_id=?1 AND grant_id=?2)",
+                params![id, grant_id],
+                |row| row.get(0),
+            ).map_err(|_| NamespaceError::Sql)?;
+            if !bookmarked {
+                return Err(NamespaceError::NotFound);
+            }
+        }
+        return read_file(db, &selected.root, |owner, parent| {
+            private_file_location(db, owner, parent)
+        });
+    }
+
+    // A restored entry may have separate access of its own.
+    match read_file(db, id, |owner, parent| {
+        if has_file_grant(db, recipient, id, owner)? {
+            private_file_location(db, owner, parent)
+        } else {
+            Ok(path(db, recipient, parent)?.folders)
+        }
+    }) {
+        Err(NamespaceError::NotFound) => {}
+        result => return result,
+    }
+
+    let mut bookmarks = db
+        .prepare(
+            "SELECT g.root_id FROM direct_file_bookmark b
+         JOIN direct_grant g ON g.grant_id=b.grant_id
+         JOIN account o ON o.account_id=g.owner_account_id AND o.enabled=1
+         JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
+         JOIN entry e ON e.entry_id=g.root_id AND e.owner_account_id=g.owner_account_id
+         WHERE b.entry_id=?1 AND g.recipient_account_id=?2 ORDER BY b.grant_id",
+        )
+        .map_err(|_| NamespaceError::Sql)?;
+    let candidates = bookmarks
+        .query_map(params![id, recipient], |row| row.get::<_, String>(0))
+        .map_err(|_| NamespaceError::Sql)?;
+    for candidate in candidates {
+        match read_file(
+            db,
+            &candidate.map_err(|_| NamespaceError::Sql)?,
+            |owner, parent| private_file_location(db, owner, parent),
+        ) {
+            Err(NamespaceError::NotFound) => continue,
+            result => return result,
+        }
+    }
+    Err(NamespaceError::NotFound)
+}
+
+fn read_file(
+    db: &Connection,
+    id: &str,
+    location: impl FnOnce(&str, &str) -> Result<Vec<Entry>, NamespaceError>,
+) -> Result<SearchHit, NamespaceError> {
+    let (mut entry, owner, size, modified_at) = db.query_row(
+        "SELECT e.parent_id,e.original_name,e.generation,e.owner_account_id,r.length,r.committed_at
          FROM entry e LEFT JOIN revision r ON r.revision_id=e.current_revision_id AND e.entry_id=r.entry_id
          WHERE e.entry_id=?1 AND e.kind='file' AND e.state='active'",
         [id],
@@ -550,20 +724,49 @@ pub(crate) fn file(
                 id: id.to_owned(), kind: "file".into(), name: row.get(1)?,
                 parent_id: Some(row.get(0)?), generation,
                 etag: folder_etag(id, generation as u64),
-            }, row.get(3)?, row.get(4)?))
+            }, row.get::<_, String>(3)?, row.get(4)?, row.get(5)?))
         },
     ).optional().map_err(|_| NamespaceError::Sql)?.ok_or(NamespaceError::NotFound)?;
     let parent = entry.parent_id.as_deref().expect("file has a parent");
-    let path = match grant_id {
-        Some(grant_id) => SelectedGrant::resolve(db, recipient, grant_id)?.path(db, parent)?,
-        None => path(db, recipient, parent)?,
-    };
+    let location = location(&owner, parent)?;
+    if location.is_empty() {
+        entry.parent_id = None;
+    }
     Ok(SearchHit {
         entry,
         size,
         modified_at,
-        location: path.folders,
+        location,
     })
+}
+
+fn has_file_grant(
+    db: &Connection,
+    recipient: &str,
+    file: &str,
+    owner: &str,
+) -> Result<bool, NamespaceError> {
+    db.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM direct_grant g
+             JOIN account o ON o.account_id=g.owner_account_id AND o.enabled=1
+             JOIN account r ON r.account_id=g.recipient_account_id AND r.enabled=1
+             WHERE g.root_id=?1 AND g.owner_account_id=?2 AND g.recipient_account_id=?3
+         )",
+        params![file, owner, recipient],
+        |row| row.get(0),
+    )
+    .map_err(|_| NamespaceError::Sql)
+}
+
+/// Check active ancestry without exposing names or IDs above the shared leaf.
+fn private_file_location(
+    db: &Connection,
+    owner: &str,
+    parent: &str,
+) -> Result<Vec<Entry>, NamespaceError> {
+    namespace::folder_path(db, owner, parent)?;
+    Ok(Vec::new())
 }
 
 #[derive(Serialize)]

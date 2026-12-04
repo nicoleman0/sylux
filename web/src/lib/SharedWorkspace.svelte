@@ -176,7 +176,7 @@
 
   async function closePreview(): Promise<void> {
     if (!rowPreview) {
-      onnavigate(folder?.id, undefined, location.grant);
+      onnavigate(folder?.id, undefined, folder ? location.grant : undefined);
       return;
     }
     const trigger = previewTrigger;
@@ -341,7 +341,7 @@
 
 {#snippet row(entry: Entry, detail = '', selected = location.grant, writable = false, containingFolder?: Folder)}
   {@const opensText = entry.kind === 'file' && canPreviewText(entry)}
-  {@const downloads = destination === 'shared' && entry.kind === 'file' && !opensText && !isPdf(entry)}
+  {@const downloads = destination === 'shared' && entry.kind === 'file' && entry.parent_id !== null && !opensText && !isPdf(entry)}
   <li class="flex min-h-11 items-center gap-3 px-3 py-1">
     <a class={['flex min-w-0 flex-1 items-center gap-3 rounded-sm [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', downloads ? 'min-h-11' : 'min-h-9']}
       href={downloads ? sharing.content(entry.id, selected) : entry.kind === 'folder' ? link(entry.id, undefined, selected) : link(undefined, entry.id, selected)}
@@ -419,11 +419,11 @@
         {#each entries as entry (entry.id)}{@render row(entry, '', location.grant, !!grant)}{/each}
       </ul>
     {:else if !query && !location.folder && roots.length}
-      <ul class="divide-y rounded-lg border" aria-label={destination === 'published' ? 'Public libraries' : 'Folders shared with me'}>
+      <ul class="divide-y rounded-lg border" aria-label={destination === 'published' ? 'Public libraries' : 'Items shared with me'}>
         {#each roots as root (root.entry.id)}{@render row(root.entry, `Shared by ${root.owner} · ${root.permission === 'write' ? 'Write' : 'Read only'}`, root.grant_id)}{/each}
       </ul>
     {:else if !busy}
-      <p>{query ? 'No matching files or folders.' : location.folder ? 'This folder is empty.' : destination === 'published' ? 'No libraries are public.' : 'No folders or libraries have been shared with you.'}</p>
+      <p>{query ? 'No matching files or folders.' : location.folder ? 'This folder is empty.' : destination === 'published' ? 'No libraries are public.' : 'No files or folders have been shared with you.'}</p>
     {/if}
   {/if}
   {#if next && !error}<Button variant="outline" class="justify-self-start" disabled={busy} onclick={() => { onrefresh(); notice = ''; void load(location, next); }}>Load more</Button>{/if}

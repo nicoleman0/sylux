@@ -207,6 +207,7 @@ fn namespace_db() -> Connection {
     schema::migrate_folder_links(&db, None).unwrap();
     schema::migrate_named_libraries(&db, None).unwrap();
     schema::migrate_direct_grant_permission(&db, None).unwrap();
+    schema::migrate_direct_file_grants(&db, None).unwrap();
     schema::verify_core_schema(&db).unwrap();
     db.execute(
         "INSERT INTO account(account_id,handle,role,enabled,credential_epoch) VALUES(?1,'fixture-owner','user',1,0)",

@@ -131,10 +131,11 @@ revokes sharing or changes the existing external session deadline.
    credentials.
 4. To revoke a linked account, use **Revoke link** in Settings. To block
    access immediately while keeping its link, use **Disable** on the
-   account. Both end its direct shares and withdraw its published
-   libraries. A local administrator can approve the original issuer and
-   subject for the same disabled account after revocation. The person must
-   complete fresh proof, and owners must explicitly recreate sharing.
+   account. Both end its folder shares and withdraw its published
+   libraries. Named file shares are suspended while the account is disabled. A local
+   administrator can approve the original issuer and subject for the same disabled
+   account after revocation. Completing fresh proof enables the account and resumes
+   otherwise eligible unrevoked file shares. Owners must explicitly recreate folder sharing.
 
 ## Rotate or remove the registration
 
@@ -148,8 +149,9 @@ revokes sharing or changes the existing external session deadline.
   `sylux admin remove-oidc-provider --root /path/to/state`. In Docker, use
   the stopped service's image and data mount as in the [recovery command](docker-beta.md#recover-administrator-access).
   This atomically revokes links, pending approvals and sessions. Accounts
-  left without a credential are disabled, direct grants to and from them
-  are revoked, and their published libraries are withdrawn. Files and owner
+  left without a credential are disabled, folder grants to and from them
+  are revoked, and their published libraries are withdrawn. Named file grants
+  are suspended and resume if the account is enabled unless revoked. Files and owner
   IDs remain. Start with the flag omitted for removal, or point it to the
   replacement configuration. Handle a Keycloak realm rebuilt at the same
   URL as a replacement. There is no automatic reassignment to a different

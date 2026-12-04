@@ -58,7 +58,9 @@ for (const { colorScheme, width } of [
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: `Share ${file.name}` });
     await expect(dialog).toContainText('Anyone with a link can download the file');
-    await expect(dialog.getByRole('group', { name: 'Sharing methods' })).toHaveCount(0);
+    const methods = dialog.getByRole('group', { name: 'Sharing methods' });
+    await expect(methods.getByRole('button', { name: 'Anyone with the link', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(methods.getByRole('button', { name: 'Named accounts', exact: true })).toHaveAttribute('aria-pressed', 'false');
     await expect(dialog.getByRole('combobox', { name: 'Account name' })).toHaveCount(0);
     expect(createRequests).toBe(0);
     await expect(dialog.getByLabel('Expires after')).toHaveValue('7');

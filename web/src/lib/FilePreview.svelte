@@ -90,6 +90,7 @@
     const signal = editSignal;
     if (signal.aborted || !editing || !draft || !dirty || !payload || tooLarge || edit.stale || editBusy || saveAudience.pending) return;
     const { entry: target, source } = draft;
+    if (target.parent_id === null) return;
     const bytes = payload;
     editBusy = 'save';
     saveError = '';
@@ -270,7 +271,7 @@
     <Dialog.Header class="shrink-0">
       <Dialog.Title class="break-all">{editing ? 'Edit' : 'Preview'} {entry?.name}</Dialog.Title>
       {#if editing}
-        <p id={descriptionId} class="text-muted-foreground text-sm">Saving moves the previous version to Trash and ends any download links for it.</p>
+        <p id={descriptionId} class="text-muted-foreground text-sm">Saving moves the previous version to Trash and ends its public download links.</p>
       {/if}
     </Dialog.Header>
     {/if}

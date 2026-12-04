@@ -94,9 +94,18 @@ async fn resolve(
             return Ok(Err(error(StatusCode::UNAUTHORIZED, "authentication_required")));
         };
         let owner = matches!(scope, ContentScope::Owner).then_some(account_id.as_str());
+        let file_id = match &scope {
+            ContentScope::Owner => Ok(entry_id),
+            ContentScope::Shared => direct_grants::file(db, &account_id, &entry_id, None).map(|hit| hit.entry.id),
+            ContentScope::Grant(grant) => direct_grants::file(db, &account_id, &entry_id, Some(grant)).map(|hit| hit.entry.id),
+        };
+        let file_id = match file_id {
+            Ok(id) => id,
+            Err(failure) => return Ok(Err(content_lookup_error(failure))),
+        };
         let content = db.query_row(
             "SELECT entry.original_name,revision.revision_id,blob.blob_id,blob.length,blob.sha256,entry.parent_id FROM entry JOIN revision ON revision.revision_id=entry.current_revision_id JOIN blob ON blob.blob_id=revision.blob_id WHERE entry.entry_id=?1 AND (?2 IS NULL OR entry.owner_account_id=?2) AND entry.state='active' AND entry.kind='file' AND revision.entry_id=entry.entry_id AND blob.lifecycle='live'",
-            params![entry_id, owner],
+            params![file_id, owner],
             |row| {
                 let length: i64 = row.get(3)?;
                 let digest: Vec<u8> = row.get(4)?;
@@ -106,20 +115,21 @@ async fn resolve(
             },
         ).map_err(|_| error(StatusCode::NOT_FOUND, "entry_not_found"));
         let content = content.and_then(|(reference, parent)| {
-            let allowed = match scope {
-                ContentScope::Owner => namespace::folder_path(db, &account_id, &parent).map(|_| ()),
-                ContentScope::Shared => direct_grants::path(db, &account_id, &parent).map(|_| ()),
-                ContentScope::Grant(grant) => direct_grants::SelectedGrant::resolve(db, &account_id, &grant)
-                    .and_then(|selected| selected.path(db, &parent)).map(|_| ()),
-            };
-            allowed.map(|()| reference).map_err(|failure| match failure {
-                NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "entry_not_found"),
-                _ => error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"),
-            })
+            if let Some(owner) = owner {
+                namespace::folder_path(db, owner, &parent).map_err(content_lookup_error)?;
+            }
+            Ok(reference)
         });
         snapshot.commit()?;
         Ok(content)
     }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"))?
+}
+
+fn content_lookup_error(failure: NamespaceError) -> Response {
+    match failure {
+        NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "entry_not_found"),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "database_unavailable"),
+    }
 }
 
 pub(super) async fn validate_text_edit_source(

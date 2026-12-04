@@ -594,6 +594,93 @@ impl Fixture {
         reply["id"].as_str().unwrap().to_owned()
     }
 
+    async fn replace_shared_file(
+        &self,
+        parent: &str,
+        entry: &serde_json::Value,
+        bytes: &[u8],
+    ) -> String {
+        use serde_json::json;
+
+        let owner = GRANT_OWNER_ACTOR;
+        let (_, path) = self
+            .share_get(&format!("/folders/{parent}/path"), owner)
+            .await;
+        let parent_etag = &path["items"].as_array().unwrap().last().unwrap()["etag"];
+        let sha256 = sylux::domain::upload::hex(&Sha256::digest(bytes));
+        let admission = json!({
+            "parent_id": parent, "parent_etag": parent_etag, "name": entry["name"],
+            "length": bytes.len(), "sha256": sha256,
+            "replacement": {"entry_id": entry["id"], "etag": entry["etag"]},
+        });
+        let mut ticket_request = admission.clone();
+        ticket_request["scope"] = json!("upload_create");
+        let (status, ticket) = self
+            .share_request(
+                "POST",
+                "/mutation-tickets",
+                owner,
+                ticket_request,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 201, "{ticket}");
+
+        let mut headers = mutation_headers(owner.2).to_vec();
+        headers.push(("If-Match", entry["etag"].as_str().unwrap().to_owned()));
+        headers.push((
+            "X-Mutation-ID",
+            ticket["ticket"].as_str().unwrap().to_owned(),
+        ));
+        let auth = Some(auth(owner.0, owner.1));
+        let (status, _, response) = self
+            .request_with_body(
+                "POST",
+                "/uploads",
+                auth,
+                &headers,
+                admission.to_string().as_bytes(),
+            )
+            .await;
+        let admitted: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(status, 201, "{admitted}");
+        let upload = admitted["upload_id"].as_str().unwrap();
+        let mut content_headers = headers.clone();
+        content_headers.retain(|(name, _)| *name != "Content-Type");
+        content_headers.push(("Content-Type", "application/octet-stream".to_owned()));
+        assert_eq!(
+            self.request_with_body(
+                "PUT",
+                &format!("/uploads/{upload}/content"),
+                auth,
+                &content_headers,
+                bytes,
+            )
+            .await
+            .0,
+            200
+        );
+
+        let (status, _, response) = self
+            .request_with_body(
+                "POST",
+                &format!("/uploads/{upload}/commit"),
+                auth,
+                &headers,
+                json!({"sha256":sha256,"parent_etag":parent_etag})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .await;
+        let committed: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(status, 201, "{committed}");
+        assert_eq!(committed["replaced_entry_id"], entry["id"]);
+        let current = committed["id"].as_str().unwrap();
+        assert_ne!(current, entry["id"].as_str().unwrap());
+        current.to_owned()
+    }
+
     async fn share_revoke(&self, id: &str) {
         let (status, _) = self
             .share_request(
@@ -928,7 +1015,7 @@ fn fresh_grant_session(db: &Connection, account: &str, actor: ShareActor) -> rus
 }
 
 #[tokio::test]
-async fn direct_grant_recipient_lookup_requires_an_active_owned_folder() {
+async fn direct_grant_recipient_lookup_requires_an_active_owned_entry() {
     use serde_json::json;
     let f = Fixture::new("direct-grant-recipients").await;
     f.seed_grant_admin().await;
@@ -948,9 +1035,8 @@ async fn direct_grant_recipient_lookup_requires_an_active_owned_folder() {
     }
     assert_eq!(
         f.share_get(&lookup(SHARE_FILE, "th"), GRANT_OWNER_ACTOR)
-            .await
-            .0,
-        404
+            .await,
+        (200, json!({"items": ["other"]}))
     );
     assert_eq!(
         f.share_get(&endpoint, GRANT_OWNER_ACTOR).await,
@@ -1007,6 +1093,665 @@ async fn direct_grant_recipient_lookup_requires_an_active_owned_folder() {
         f.share_get("/shared", GRANT_RECIPIENT_ACTOR).await,
         (200, json!({"items": []}))
     );
+}
+
+#[tokio::test]
+async fn named_file_grant_is_private_read_only_and_follows_the_entry() {
+    use serde_json::{Value, json};
+    use sylux::domain::upload::folder_etag;
+
+    const BYSTANDER: &str = "00000000000000000000000000000004";
+    const BYSTANDER_ACTOR: ShareActor = (
+        "00000000000000000000000000000204",
+        GRANT_ADMIN_SECRET,
+        GRANT_ADMIN_CSRF,
+    );
+    const SIBLING: &str = "00000000000000000000000000000305";
+    const ORIGINAL: &[u8] = b"first private draft";
+    const REPLACEMENT: &[u8] = b"revised draft content";
+
+    let f = Fixture::start("named-file", None, ("brief.txt", ORIGINAL)).await;
+    f.seed_grant_admin().await;
+    let parent = f.share_folder(ROOT, "Hidden source").await;
+    let destination = f.share_folder(ROOT, "Hidden destination").await;
+    let move_url = format!("/entries/{SHARE_FILE}/move");
+    let move_body = json!({ "parent_id": parent });
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &move_url,
+            GRANT_OWNER_ACTOR,
+            move_body,
+            Some(&folder_etag(SHARE_FILE, 1)),
+            None
+        )
+        .await
+        .0,
+        200
+    );
+
+    f.workers.as_ref().unwrap().transact({
+        let parent = parent.clone();
+        move |tx| {
+            tx.execute("INSERT INTO account(account_id,handle,role,enabled,credential_epoch)
+                        VALUES(?1,'unrelated-user','user',1,0)", [BYSTANDER])?;
+            fresh_grant_session(tx, BYSTANDER, BYSTANDER_ACTOR)?;
+            tx.execute("INSERT INTO entry(entry_id,owner_account_id,parent_id,kind,original_name,name_key,name_key_version)
+                        VALUES(?1,?2,?3,'file','private sibling.txt',x'70726976617465207369626c696e672e747874',1)",
+                        params![SIBLING, OWNER, parent])?;
+            tx.execute("INSERT INTO revision(revision_id,entry_id,blob_id,length,sha256,committed_at,actor_account_id)
+                        SELECT '00000000000000000000000000000306',?1,blob_id,length,sha256,committed_at,actor_account_id
+                        FROM revision WHERE entry_id=?2", params![SIBLING, SHARE_FILE])?;
+            tx.execute("UPDATE entry SET current_revision_id='00000000000000000000000000000306' WHERE entry_id=?1", [SIBLING])?;
+            Ok(())
+        }
+    }).await.unwrap();
+
+    let manage = format!("/entries/{SHARE_FILE}/direct-grants");
+    let bookmark = format!("/shared/entries/{SHARE_FILE}");
+    let recipient = GRANT_RECIPIENT_ACTOR;
+    let grant = f.share_grant(SHARE_FILE, "other").await;
+    assert_eq!(f.share_grant(SHARE_FILE, "other").await, grant);
+    f.workers.as_ref().unwrap().transact({
+        let grant = grant.clone();
+        move |tx| {
+            let insert = tx.execute(
+                "INSERT INTO direct_grant(grant_id, owner_account_id, recipient_account_id, root_id, permission) VALUES(?1, ?2, ?3, ?4, 'write')",
+                params!["00000000000000000000000000000307", OWNER, BYSTANDER, SHARE_FILE],
+            ).unwrap_err();
+            assert!(insert.to_string().contains("invalid direct grant"), "{insert}");
+            let update = tx.execute(
+                "UPDATE direct_grant SET permission='write' WHERE grant_id=?1", [&grant],
+            ).unwrap_err();
+            assert!(update.to_string().contains("file grants are read-only"), "{update}");
+            Ok(())
+        }
+    }).await.unwrap();
+    let grant_url = format!("/direct-grants/{grant}");
+    let selected = format!("/shared/grants/{grant}");
+    let saved = format!("{selected}/entries/{SHARE_FILE}");
+    let content = format!("{saved}/content");
+    for (method, url, body) in [
+        (
+            "POST",
+            &manage,
+            json!({"handle":"unrelated-user","permission":"write"}),
+        ),
+        (
+            "PATCH",
+            &grant_url,
+            json!({"permission":"write","expected_version":1}),
+        ),
+    ] {
+        assert_eq!(
+            f.share_request(method, url, GRANT_OWNER_ACTOR, body, None, None)
+                .await
+                .0,
+            422
+        );
+    }
+
+    let check_access = async |status: u16, current: &str, bytes: &[u8]| {
+        for path in [&bookmark, &saved] {
+            let (actual, result) = f.share_get(path, recipient).await;
+            assert_eq!(actual, status, "{path}: {result}");
+            if status == 200 {
+                assert_eq!(result["entry"]["id"], current);
+                assert_eq!(result["entry"]["parent_id"], Value::Null);
+                assert_eq!(result["location"], json!([]));
+            }
+            let (code, headers, body) = f
+                .request(
+                    "GET",
+                    &format!("{path}/content"),
+                    Some(auth(recipient.0, recipient.1)),
+                    &[],
+                )
+                .await;
+            assert_eq!(code, status);
+            if status == 200 {
+                assert_eq!(body, bytes);
+                assert_eq!(headers["cache-control"], "no-store");
+            }
+        }
+        let (actual, list) = f.share_get("/shared", recipient).await;
+        assert_eq!(actual, if status == 401 { 401 } else { 200 });
+        if actual == 200 {
+            if status == 200 {
+                assert_eq!(list["items"].as_array().unwrap().len(), 1);
+                let row = &list["items"][0];
+                assert_eq!(row["grant_id"], grant);
+                assert_eq!(row["entry"]["kind"], "file");
+                assert_eq!(row["entry"]["id"], current);
+                assert_eq!(row["entry"]["size"], bytes.len());
+                assert_eq!(row["entry"]["parent_id"], Value::Null);
+            } else {
+                assert_eq!(list["items"], json!([]));
+            }
+            let (_, search) = f.share_get("/shared/search?q=brief", recipient).await;
+            if status == 200 {
+                assert_eq!(search["items"].as_array().unwrap().len(), 1);
+                assert_eq!(search["items"][0]["entry"]["parent_id"], Value::Null);
+                assert_eq!(search["items"][0]["location"], json!([]));
+            } else {
+                assert_eq!(search["items"], json!([]));
+            }
+        }
+    };
+    check_access(200, SHARE_FILE, ORIGINAL).await;
+    let (_, selected_search) = f
+        .share_get(&format!("{selected}/search?q=brief"), recipient)
+        .await;
+    assert_eq!(selected_search["items"][0]["entry"]["id"], SHARE_FILE);
+    for actor in [GRANT_ADMIN_ACTOR, BYSTANDER_ACTOR] {
+        for path in [&bookmark, &saved, &manage] {
+            assert_eq!(f.share_get(path, actor).await.0, 404);
+        }
+        assert_eq!(
+            f.request("GET", &content, Some(auth(actor.0, actor.1)), &[])
+                .await
+                .0,
+            404
+        );
+        for path in ["/shared", "/shared/search?q=brief"] {
+            assert_eq!(f.share_get(path, actor).await.1["items"], json!([]));
+        }
+    }
+    assert_eq!(f.request("GET", &content, None, &[]).await.0, 401);
+    for path in [
+        format!("/shared/folders/{parent}/path"),
+        format!("/shared/folders/{parent}/children"),
+        format!("{selected}/folders/{parent}/children"),
+        format!("{selected}/search?q=brief&folder_id={parent}"),
+        format!("/shared/entries/{SIBLING}"),
+        format!("{selected}/entries/{SIBLING}"),
+    ] {
+        assert_eq!(f.share_get(&path, recipient).await.0, 404, "{path}");
+    }
+    assert_eq!(
+        f.share_get("/shared/search?q=private", recipient).await.1["items"],
+        json!([])
+    );
+    for (method, path, body) in [
+        ("PATCH", saved.clone(), json!({"name":"denied.txt"})),
+        ("DELETE", saved.clone(), Value::Null),
+        (
+            "POST",
+            format!("{saved}/move"),
+            json!({"parent_id":destination}),
+        ),
+        (
+            "POST",
+            format!("{selected}/folders/{parent}/children"),
+            json!({"name":"denied"}),
+        ),
+    ] {
+        let tag = f.share_get(&saved, recipient).await.1["entry"]["etag"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            f.direct_change(method, &path, 1, body, Some(&tag)).await.0,
+            404,
+            "{path}"
+        );
+    }
+
+    let replacement_ticket = json!({
+        "scope": "upload_create",
+        "parent_id": parent,
+        "parent_etag": folder_etag(&parent, 2),
+        "name": "brief.txt",
+        "length": ORIGINAL.len(),
+        "sha256": sylux::domain::upload::hex(&Sha256::digest(ORIGINAL)),
+        "grant": {"id": grant, "version": 1},
+    });
+    assert_eq!(
+        f.share_request(
+            "POST",
+            "/mutation-tickets",
+            recipient,
+            replacement_ticket,
+            None,
+            None
+        )
+        .await
+        .0,
+        404
+    );
+
+    let cover_saved = |id: &str, entry: &str| format!("/shared/grants/{id}/entries/{entry}");
+    let remove_cover = f.share_grant(&parent, "other").await;
+    assert_eq!(
+        f.share_get(&cover_saved(&remove_cover, SHARE_FILE), recipient)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        f.share_get("/shared/search?q=brief", recipient).await.1["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.share_revoke(&remove_cover).await;
+    check_access(200, SHARE_FILE, ORIGINAL).await;
+
+    let tag = f.share_get(&saved, recipient).await.1["entry"]["etag"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let move_body = json!({ "parent_id": destination });
+    let (status, review) = f
+        .share_request(
+            "POST",
+            &move_url,
+            GRANT_OWNER_ACTOR,
+            move_body.clone(),
+            Some(&tag),
+            None,
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        review["confirmation"]["carried_recipients"],
+        json!(["other"])
+    );
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &move_url,
+            GRANT_OWNER_ACTOR,
+            move_body,
+            Some(&tag),
+            review["confirmation"]["token"].as_str()
+        )
+        .await
+        .0,
+        200
+    );
+    check_access(200, SHARE_FILE, ORIGINAL).await;
+    assert_eq!(
+        f.share_get(&format!("/shared/folders/{destination}/path"), recipient)
+            .await
+            .0,
+        404
+    );
+    let (_, outgoing) = f.share_get("/sharing/outgoing", GRANT_OWNER_ACTOR).await;
+    assert_eq!(outgoing["grants"][0]["id"], grant);
+    assert_eq!(
+        outgoing["grants"][0]["location"],
+        "Files / Hidden destination"
+    );
+
+    let owner = GRANT_OWNER_ACTOR;
+    let revision = f
+        .request("HEAD", &content, Some(auth(recipient.0, recipient.1)), &[])
+        .await
+        .1["etag"]
+        .clone();
+    let (_, original) = f.share_get(&saved, recipient).await;
+    let middle = f
+        .replace_shared_file(&destination, &original["entry"], b"intermediate bytes")
+        .await;
+    check_access(200, &middle, b"intermediate bytes").await;
+    let (_, intermediate) = f.share_get(&saved, recipient).await;
+    f.change_grant_authority(OTHER, "disable", recipient).await;
+    assert_eq!(
+        f.share_get(
+            &format!("/entries/{middle}/direct-grants"),
+            GRANT_OWNER_ACTOR
+        )
+        .await
+        .1["items"][0]["suspended"],
+        true
+    );
+    let current = f
+        .replace_shared_file(&destination, &intermediate["entry"], REPLACEMENT)
+        .await;
+    check_access(401, &current, &[]).await;
+    f.change_grant_authority(OTHER, "enable", recipient).await;
+    check_access(200, &current, REPLACEMENT).await;
+    assert_eq!(
+        f.share_get(&cover_saved(&grant, &middle), recipient)
+            .await
+            .1["entry"]["id"],
+        current
+    );
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"][0]["root_id"],
+        current
+    );
+    for actor in [GRANT_ADMIN_ACTOR, BYSTANDER_ACTOR] {
+        assert_eq!(f.share_get(&bookmark, actor).await.0, 404);
+        assert_eq!(f.share_get(&saved, actor).await.0, 404);
+    }
+    let (_, trash) = f.share_get("/trash", owner).await;
+    assert!(
+        trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == SHARE_FILE)
+    );
+    assert!(
+        trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == middle)
+    );
+    assert_ne!(
+        f.request("HEAD", &content, Some(auth(recipient.0, recipient.1)), &[])
+            .await
+            .1["etag"],
+        revision
+    );
+
+    // Restoring a predecessor does not transfer the grant back from its replacement.
+    let current_entry = f.share_get(&saved, recipient).await.1["entry"].clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            current_entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let original_trash = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == SHARE_FILE)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{SHARE_FILE}/restore"),
+            owner,
+            Value::Null,
+            original_trash["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(f.share_get(&saved, recipient).await.0, 404);
+    assert_eq!(f.share_get(&manage, owner).await.1["items"], json!([]));
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"][0]["root_id"],
+        current
+    );
+    let (_, children) = f
+        .share_get(&format!("/folders/{destination}/children"), owner)
+        .await;
+    let restored = children["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == SHARE_FILE)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{SHARE_FILE}"),
+            owner,
+            Value::Null,
+            restored["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let replacement_trash = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == current)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{current}/restore"),
+            owner,
+            Value::Null,
+            replacement_trash["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    check_access(200, &current, REPLACEMENT).await;
+
+    for id in [current.as_str(), destination.as_str()] {
+        let owned = if id == current {
+            f.share_get(&saved, recipient).await.1["entry"].clone()
+        } else {
+            f.share_get(&format!("/folders/{id}/path"), owner).await.1["items"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            f.share_request(
+                "DELETE",
+                &format!("/entries/{id}"),
+                owner,
+                Value::Null,
+                owned["etag"].as_str(),
+                None
+            )
+            .await
+            .0,
+            204
+        );
+        check_access(404, &current, &[]).await;
+        assert_eq!(
+            f.share_get("/sharing/outgoing", owner).await.1["grants"][0]["suspended"],
+            true
+        );
+        let (_, trash) = f.share_get("/trash", owner).await;
+        let entry = trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        assert_eq!(
+            f.share_request(
+                "POST",
+                &format!("/trash/{id}/restore"),
+                owner,
+                Value::Null,
+                entry["etag"].as_str(),
+                None
+            )
+            .await
+            .0,
+            204
+        );
+        check_access(200, &current, REPLACEMENT).await;
+    }
+
+    f.change_grant_authority(OWNER, "disable", owner).await;
+    check_access(404, &current, &[]).await;
+    f.change_grant_authority(OTHER, "disable", recipient).await;
+    f.change_grant_authority(OWNER, "enable", owner).await;
+    check_access(401, &current, &[]).await;
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"][0]["suspended"],
+        true
+    );
+    f.change_grant_authority(OTHER, "enable", recipient).await;
+    check_access(200, &current, REPLACEMENT).await;
+
+    let cover = f.share_grant(&destination, "other").await;
+    f.change_grant_authority(OTHER, "disable", recipient).await;
+    f.share_revoke(&grant).await;
+    f.change_grant_authority(OTHER, "enable", recipient).await;
+    check_access(404, &current, &[]).await;
+    assert_eq!(
+        f.share_get(&cover_saved(&cover, &current), recipient)
+            .await
+            .0,
+        404
+    );
+    let fresh = f.share_grant(&current, "other").await;
+    assert_ne!(fresh, grant);
+    let cover = f.share_grant(&destination, "other").await;
+    f.share_revoke(&fresh).await;
+    assert_eq!(
+        f.share_get(&cover_saved(&cover, &current), recipient)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(f.share_get(&bookmark, recipient).await.0, 404);
+    f.share_revoke(&cover).await;
+    let fresh = f.share_grant(&current, "other").await;
+    let remove = async |id: &str, operation: &str| {
+        let (_, trash) = f.share_get("/trash", owner).await;
+        let item = trash["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        let (status, preview) = f
+            .share_request(
+                "POST",
+                "/trash/removals/preview",
+                owner,
+                json!({"selection":{"kind":"selected","items":[{"id":id,"etag":item["etag"]}]}}),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (status, result) = f
+            .share_request(
+                "POST",
+                "/trash/removals",
+                owner,
+                json!({"operation_id":operation,"confirmation":preview["confirmation"]}),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(result["state"], "committed");
+    };
+    remove(&middle, "81000000000000000000000000000001").await;
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        200
+    );
+    let entry = f
+        .share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient,
+        )
+        .await
+        .1["entry"]
+        .clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    f.share_revoke(&fresh).await;
+    let (_, trash) = f.share_get("/trash", owner).await;
+    let item = trash["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == current)
+        .unwrap();
+    assert_eq!(
+        f.share_request(
+            "POST",
+            &format!("/trash/{current}/restore"),
+            owner,
+            Value::Null,
+            item["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{fresh}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        404
+    );
+    let last = f.share_grant(&current, "other").await;
+    let entry = f
+        .share_get(
+            &format!("/shared/grants/{last}/entries/{current}"),
+            recipient,
+        )
+        .await
+        .1["entry"]
+        .clone();
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/entries/{current}"),
+            owner,
+            Value::Null,
+            entry["etag"].as_str(),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    remove(&current, "81000000000000000000000000000002").await;
+    assert_eq!(
+        f.share_get("/sharing/outgoing", owner).await.1["grants"],
+        json!([])
+    );
+    assert_eq!(
+        f.share_get(
+            &format!("/shared/grants/{last}/entries/{current}"),
+            recipient
+        )
+        .await
+        .0,
+        404
+    );
+    f.close().await;
 }
 
 #[tokio::test]
