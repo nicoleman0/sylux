@@ -17,7 +17,7 @@ use axum::{
     body::Body,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::StreamExt;
@@ -31,6 +31,7 @@ mod folder;
 pub(super) const DOWNLOAD_SLOTS: usize = 8;
 const OWNER_LINK_LIMIT: i64 = 50;
 const SECONDS_PER_DAY: i64 = 86_400;
+pub(super) const PUBLIC_HTML_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone, Copy)]
 enum Failure {
@@ -366,41 +367,134 @@ fn resolve(db: &Connection, verifier: [u8; 32]) -> Result<Download, Failure> {
     Ok(download)
 }
 
-pub async fn missing() -> Response {
-    Failure::Missing.into_response()
+pub async fn missing(method: Method, headers: HeaderMap) -> Response {
+    if method == Method::GET && accepts_html(&headers) {
+        unavailable_page()
+    } else {
+        Failure::Missing.into_response()
+    }
 }
 
-pub async fn public(State(state): State<AuthState>, method: Method, uri: Uri) -> Response {
+fn accepts_html(headers: &HeaderMap) -> bool {
+    let mut html = None;
+    let mut json = None;
+    let mut wildcard = None;
+    let mut supplied = false;
+    for line in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        supplied = true;
+        for item in line.split(',') {
+            let mut parts = item.trim().split(';');
+            let media_type = parts.next().unwrap_or_default().trim();
+            let quality = parts.fold(1000, |quality, parameter| {
+                let Some((key, value)) = parameter.trim().split_once('=') else {
+                    return quality;
+                };
+                if !key.trim().eq_ignore_ascii_case("q") {
+                    return quality;
+                }
+                parse_quality(value.trim()).unwrap_or(0).min(quality)
+            });
+            let slot = if media_type.eq_ignore_ascii_case("text/html") {
+                &mut html
+            } else if media_type.eq_ignore_ascii_case("application/json") {
+                &mut json
+            } else if media_type == "*/*" {
+                &mut wildcard
+            } else {
+                continue;
+            };
+            *slot = Some(slot.map_or(quality, |previous: u16| previous.min(quality)));
+        }
+    }
+    if !supplied || (html.is_none() && json.is_none() && wildcard.is_some()) {
+        return false;
+    }
+    let html = html.or(wildcard).unwrap_or(0);
+    let json = json.or(wildcard).unwrap_or(0);
+    html > 0 && html > json
+}
+
+fn parse_quality(value: &str) -> Option<u16> {
+    let value = value.parse::<f32>().ok()?;
+    (value.is_finite() && (0.0..=1.0).contains(&value)).then_some((value * 1000.0) as u16)
+}
+
+fn unavailable_page() -> Response {
+    let html = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link unavailable · Sylux</title><link rel="stylesheet" href="/public-folder.css">
+</head><body><main><p class="context">Shared link</p><h1>Link unavailable</h1>
+<p>This link may have expired, been removed, or be incorrect.</p></main></body></html>"#;
+    let mut response = secured((StatusCode::NOT_FOUND, Html(html)).into_response());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PUBLIC_HTML_CSP),
+    );
+    response
+}
+
+fn missing_for_browser(is_browser: bool) -> Response {
+    if is_browser {
+        unavailable_page()
+    } else {
+        Failure::Missing.into_response()
+    }
+}
+
+pub async fn public(
+    State(state): State<AuthState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let is_browser = accepts_html(&headers);
     if method != Method::GET {
         return secured((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
     }
     let Some(path) = uri.path().strip_prefix("/share/") else {
-        return missing().await;
+        return missing_for_browser(is_browser);
     };
     let mut segments = path.split('/');
     let Some((encoded, token)) = segments
         .next()
         .and_then(|value| decode_secret(value).map(|token| (value, token)))
     else {
-        return missing().await;
+        return missing_for_browser(is_browser);
     };
     let verifier = authz::verifier(&token);
     match (segments.next(), segments.next(), segments.next()) {
-        (None, None, None) => download(state, verifier, None).await,
+        (None, None, None) => download(state, verifier, None, is_browser).await,
         (Some("browse"), None, None) => {
-            folder::browse(state, encoded, verifier, None, uri.query()).await
+            folder::browse(state, encoded, verifier, None, uri.query(), is_browser).await
         }
         (Some("folders"), Some(id), None) if validate_id(id).is_ok() => {
-            folder::browse(state, encoded, verifier, Some(id.to_owned()), uri.query()).await
+            folder::browse(
+                state,
+                encoded,
+                verifier,
+                Some(id.to_owned()),
+                uri.query(),
+                is_browser,
+            )
+            .await
         }
         (Some("files"), Some(id), None) if validate_id(id).is_ok() => {
-            download(state, verifier, Some(id.to_owned())).await
+            download(state, verifier, Some(id.to_owned()), is_browser).await
         }
-        _ => missing().await,
+        _ => missing_for_browser(is_browser),
     }
 }
 
-async fn download(state: AuthState, verifier: [u8; 32], entry: Option<String>) -> Response {
+async fn download(
+    state: AuthState,
+    verifier: [u8; 32],
+    entry: Option<String>,
+    is_browser: bool,
+) -> Response {
     let Ok(permit) = Arc::clone(&state.share_downloads).try_acquire_owned() else {
         return secured(
             (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")]).into_response(),
@@ -418,6 +512,7 @@ async fn download(state: AuthState, verifier: [u8; 32], entry: Option<String>) -
         .await
     {
         Ok(Ok(resolved)) => resolved,
+        Ok(Err(Failure::Missing)) => return missing_for_browser(is_browser),
         Ok(Err(failure)) => return failure.into_response(),
         Err(_) => return Failure::Unavailable.into_response(),
     };

@@ -120,6 +120,7 @@ pub(super) async fn browse(
     verifier: [u8; 32],
     folder: Option<String>,
     query: Option<&str>,
+    is_browser: bool,
 ) -> Response {
     let after = match query {
         None => None,
@@ -128,7 +129,7 @@ pub(super) async fn browse(
                 .strip_prefix("after=")
                 .filter(|id| validate_id(id).is_ok())
             else {
-                return Failure::Missing.into_response();
+                return super::missing_for_browser(is_browser);
             };
             Some(after.to_owned())
         }
@@ -139,13 +140,15 @@ pub(super) async fn browse(
         .await;
     let listing = match listing {
         Ok(Ok(listing)) => listing,
+        Ok(Err(Failure::Missing)) => return super::missing_for_browser(is_browser),
         Ok(Err(error)) => return error.into_response(),
         Err(_) => return Failure::Unavailable.into_response(),
     };
     let mut response = secured(Html(render(token, listing)).into_response());
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    ));
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(super::PUBLIC_HTML_CSP),
+    );
     response
 }
 
