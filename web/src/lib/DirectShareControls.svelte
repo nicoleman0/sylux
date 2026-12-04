@@ -1,3 +1,7 @@
+<script module lang="ts">
+  const clipboardWrite = $state({ pending: false });
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
@@ -44,10 +48,10 @@
   type Feedback = { error?: string; notice?: string };
   let namedFeedback = $state<Feedback>({});
   let publicationFeedback = $state<Feedback>({});
-  type Copy = { grantId: string; address: string; stage: 'pending' | 'copied' | 'failed' };
+  type Copy = { grantId: string; handle: string; address: string; stage: 'pending' | 'copied' | 'failed' };
   let copy = $state.raw<Copy | null>(null);
-  const copyNotice = $derived(copy?.stage === 'copied' ? 'Link copied.'
-    : copy?.stage === 'failed' ? 'Could not copy the link. Copy it from the address field.' : '');
+  const copyNotice = $derived(copy?.stage === 'copied' ? `Link for ${copy.handle} copied.`
+    : copy?.stage === 'failed' ? `Could not copy link for ${copy.handle}. Copy it from the address field.` : '');
   let loadFailed = $state(false);
   let loaded = $state(false);
   const feedback = $derived(publication ? publicationFeedback : namedFeedback);
@@ -205,7 +209,7 @@
   }
 
   async function copyLink(grant: DirectGrant): Promise<void> {
-    if (busy || !loaded || grant.suspended || copy?.stage === 'pending') return;
+    if (busy || !loaded || grant.suspended || clipboardWrite.pending) return;
     const hash = locationHash({
       destination: 'shared',
       folder: entry.kind === 'folder' ? entry.id : '',
@@ -215,8 +219,9 @@
       sort: 'name_asc',
     });
     const address = new URL(hash, window.location.origin).href;
-    const pending: Copy = { grantId: grant.id, address, stage: 'pending' };
+    const pending: Copy = { grantId: grant.id, handle: grant.handle, address, stage: 'pending' };
     copy = pending;
+    clipboardWrite.pending = true;
     namedFeedback.notice = undefined;
     let stage: Copy['stage'];
     try {
@@ -224,6 +229,8 @@
       stage = 'copied';
     } catch {
       stage = 'failed';
+    } finally {
+      clipboardWrite.pending = false;
     }
     await tick();
     if (!controller.signal.aborted && copy === pending) copy = { ...pending, stage };
@@ -557,7 +564,7 @@
                 {#if !item.suspended}
                   {@const copying = copy?.stage === 'pending' && copy.grantId === item.id}
                   <Button variant="outline" size="sm" class="pointer-coarse:min-h-[var(--control-height-touch)]"
-                    aria-disabled={!!busy || copy?.stage === 'pending'} aria-busy={copying} aria-label={`Copy link for ${item.handle}`}
+                    aria-disabled={!!busy || clipboardWrite.pending} aria-busy={copying} aria-label={`Copy link for ${item.handle}`}
                     aria-describedby="direct-share-link-help" onclick={() => copyLink(item)}>{copying ? 'Copying…' : 'Copy link'}</Button>
                 {/if}
                 <Button variant="destructive" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
@@ -576,7 +583,7 @@
       <p role="status" class="[overflow-wrap:anywhere]" class:sr-only={!copyNotice && !feedback.notice}>{copyNotice || feedback.notice}</p>
       {#if copy?.stage === 'failed'}
         <div class="grid min-w-0 gap-2">
-          <Label for="direct-share-address">Share address</Label>
+          <Label for="direct-share-address" class="[overflow-wrap:anywhere]">Share address for {copy.handle}</Label>
           <Input id="direct-share-address" readonly value={copy.address} onfocus={(event) => event.currentTarget.select()} />
         </div>
       {/if}
