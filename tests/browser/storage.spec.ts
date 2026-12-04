@@ -768,6 +768,7 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     const roots = tab.getByRole('list', { name: 'Items shared with me' });
     await expect(roots.getByRole('link')).toHaveCount(3);
     await roots.getByRole('link', { name: new RegExp(pdfName) }).press('Enter');
+    const savedFileShare = tab.url();
     const directPreview = tab.getByRole('dialog', { name: `Preview ${pdfName}`, exact: true });
     await expect(directPreview.locator('.page[data-page-number="1"] canvas').first()).toBeVisible({ timeout: 15_000 });
     const directDownload = tab.waitForEvent('download');
@@ -782,6 +783,9 @@ test('direct shares show only the live subtree and reconcile a lost restore resp
     await button(page, `Revoke access for ${handle}`).click();
     await expect(page.getByRole('dialog').getByRole('status')).toHaveText(`Revoked access for ${handle}.`);
     await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
+    await tab.goto(savedFileShare);
+    await expect(tab.getByRole('alert')).toHaveText('This share is unavailable.');
+    await button(tab, 'Shared with me').click();
     await expect(roots.getByRole('link', { name: new RegExp(libraryName) })).toBeVisible();
     await roots.getByRole('link', { name: new RegExp(sharedName) }).press('Enter');
     const folderBookmark = tab.url();

@@ -765,25 +765,6 @@ async fn direct_write_is_bound_to_one_current_library_grant() {
     let foreign_source = f.share_folder(outside, "Independently writable").await;
     let destination = f.share_folder(ROOT, "Destination").await;
     let grant = f.share_grant(ROOT, "other").await;
-    let rejected = f
-        .workers
-        .as_ref()
-        .unwrap()
-        .transact({
-            let grant = grant.clone();
-            move |tx| {
-                assert!(
-                    tx.execute(
-                        "UPDATE direct_grant SET permission='write' WHERE grant_id=?1",
-                        [&grant]
-                    )
-                    .is_err()
-                );
-                Ok(())
-            }
-        })
-        .await;
-    assert!(rejected.is_ok());
     let grant_url = format!("/direct-grants/{grant}");
     let base = format!("/shared/grants/{grant}");
     let children = format!("{base}/folders/{ROOT}/children");
@@ -1171,6 +1152,21 @@ async fn named_file_grant_is_private_read_only_and_follows_the_entry() {
     let recipient = GRANT_RECIPIENT_ACTOR;
     let grant = f.share_grant(SHARE_FILE, "other").await;
     assert_eq!(f.share_grant(SHARE_FILE, "other").await, grant);
+    f.workers.as_ref().unwrap().transact({
+        let grant = grant.clone();
+        move |tx| {
+            let insert = tx.execute(
+                "INSERT INTO direct_grant(grant_id, owner_account_id, recipient_account_id, root_id, permission) VALUES(?1, ?2, ?3, ?4, 'write')",
+                params!["00000000000000000000000000000307", OWNER, BYSTANDER, SHARE_FILE],
+            ).unwrap_err();
+            assert!(insert.to_string().contains("invalid direct grant"), "{insert}");
+            let update = tx.execute(
+                "UPDATE direct_grant SET permission='write' WHERE grant_id=?1", [&grant],
+            ).unwrap_err();
+            assert!(update.to_string().contains("file grants are read-only"), "{update}");
+            Ok(())
+        }
+    }).await.unwrap();
     let grant_url = format!("/direct-grants/{grant}");
     let selected = format!("/shared/grants/{grant}");
     let saved = format!("{selected}/entries/{SHARE_FILE}");

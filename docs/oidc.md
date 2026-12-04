@@ -132,10 +132,10 @@ revokes sharing or changes the existing external session deadline.
 4. To revoke a linked account, use **Revoke link** in Settings. To block
    access immediately while keeping its link, use **Disable** on the
    account. Both end its folder shares and withdraw its published
-   libraries. Named file shares are suspended and resume when the account is
-   enabled unless revoked. A local administrator can approve the original issuer and
-   subject for the same disabled account after revocation. The person must
-   complete fresh proof. Owners must explicitly recreate folder sharing.
+   libraries. Named file shares are suspended while the account is disabled. A local
+   administrator can approve the original issuer and subject for the same disabled
+   account after revocation. Completing fresh proof enables the account and resumes
+   otherwise eligible unrevoked file shares. Owners must explicitly recreate folder sharing.
 
 ## Rotate or remove the registration
 
