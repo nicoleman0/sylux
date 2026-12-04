@@ -7,6 +7,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { HttpError, type ApiClient } from './api';
+  import { locationHash } from './browsing-context';
   import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
   import type { Entry } from './listing';
 
@@ -43,6 +44,10 @@
   type Feedback = { error?: string; notice?: string };
   let namedFeedback = $state<Feedback>({});
   let publicationFeedback = $state<Feedback>({});
+  type Copy = { grantId: string; address: string; stage: 'pending' | 'copied' | 'failed' };
+  let copy = $state.raw<Copy | null>(null);
+  const copyNotice = $derived(copy?.stage === 'copied' ? 'Link copied.'
+    : copy?.stage === 'failed' ? 'Could not copy the link. Copy it from the address field.' : '');
   let loadFailed = $state(false);
   let loaded = $state(false);
   const feedback = $derived(publication ? publicationFeedback : namedFeedback);
@@ -59,6 +64,10 @@
   $effect(() => {
     if (!active || publication) pickerOpen = false;
     if (!active && entry.kind === 'file') namedFeedback.notice = undefined;
+  });
+
+  $effect(() => {
+    if (!active || publication || busy) copy = null;
   });
 
   $effect(() => {
@@ -193,6 +202,31 @@
     } catch {
       if (!controller.signal.aborted) { loaded = false; loadFailed = true; }
     } finally { busy = ''; }
+  }
+
+  async function copyLink(grant: DirectGrant): Promise<void> {
+    if (busy || !loaded || grant.suspended || copy?.stage === 'pending') return;
+    const hash = locationHash({
+      destination: 'shared',
+      folder: entry.kind === 'folder' ? entry.id : '',
+      file: entry.kind === 'file' ? entry.id : undefined,
+      grant: grant.id,
+      query: '',
+      sort: 'name_asc',
+    });
+    const address = new URL(hash, window.location.origin).href;
+    const pending: Copy = { grantId: grant.id, address, stage: 'pending' };
+    copy = pending;
+    namedFeedback.notice = undefined;
+    let stage: Copy['stage'];
+    try {
+      await navigator.clipboard.writeText(address);
+      stage = 'copied';
+    } catch {
+      stage = 'failed';
+    }
+    await tick();
+    if (!controller.signal.aborted && copy === pending) copy = { ...pending, stage };
   }
 
   function holdFocus(trigger: Element | null): void {
@@ -491,6 +525,9 @@
         </div>
       </div>
       {#if grants.length}
+        {#if grants.some(item => !item.suspended)}
+          <p id="direct-share-link-help" class="text-sm text-muted-foreground">Only the named recipient can open their link after signing in.</p>
+        {/if}
         <ul aria-label="Accounts with direct access" class="-mx-1.5 max-h-48 divide-y overflow-auto px-1.5">
           {#each grants as item (item.id)}
             {@const requested = mismatches.get(item.id)}
@@ -517,6 +554,12 @@
                     {busy === `public-${item.id}` ? 'Saving…' : action}
                   </Button>
                 {/if}
+                {#if !item.suspended}
+                  {@const copying = copy?.stage === 'pending' && copy.grantId === item.id}
+                  <Button variant="outline" size="sm" class="pointer-coarse:min-h-[var(--control-height-touch)]"
+                    aria-disabled={!!busy || copy?.stage === 'pending'} aria-busy={copying} aria-label={`Copy link for ${item.handle}`}
+                    aria-describedby="direct-share-link-help" onclick={() => copyLink(item)}>{copying ? 'Copying…' : 'Copy link'}</Button>
+                {/if}
                 <Button variant="destructive" size="sm" aria-disabled={!!busy} aria-busy={busy === item.id} aria-label={`Revoke access for ${item.handle}`} onclick={() => revoke(item)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</Button>
               </div>
             </li>
@@ -530,7 +573,13 @@
     {/if}
     {#if !confirmingPublication}
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if feedback.notice}<p role="status" class="[overflow-wrap:anywhere]">{feedback.notice}</p>{/if}
+      <p role="status" class="[overflow-wrap:anywhere]" class:sr-only={!copyNotice && !feedback.notice}>{copyNotice || feedback.notice}</p>
+      {#if copy?.stage === 'failed'}
+        <div class="grid min-w-0 gap-2">
+          <Label for="direct-share-address">Share address</Label>
+          <Input id="direct-share-address" readonly value={copy.address} onfocus={(event) => event.currentTarget.select()} />
+        </div>
+      {/if}
       {#if !publication && !loaded && selected.length}
         {@const attempted = selected.flatMap(account => {
           const outcome = outcomes.get(account);
