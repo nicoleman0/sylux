@@ -90,6 +90,16 @@ async function storageContext(): Promise<BrowserContext> {
   return owned;
 }
 
+async function publicShareJsonProbe(context: BrowserContext): Promise<Page> {
+  // Negotiate JSON by navigation because public documents block fetch via CSP.
+  const probe = await context.newPage();
+  await probe.setExtraHTTPHeaders({ Accept: 'application/json' });
+  await probe.route('**/*', route => route.continue({
+    headers: { ...route.request().headers(), accept: 'application/json' },
+  }));
+  return probe;
+}
+
 test.beforeEach(async () => {
   context = await storageContext();
   page = await context.newPage();
@@ -1549,24 +1559,54 @@ test('owner shares and revokes a file downloaded in a separate signed-out TLS co
   await expect(dialog.getByLabel('Expires after')).toHaveValue('7');
   await dialog.getByLabel('Expires after').selectOption('1');
   await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
-  const field = dialog.getByRole('textbox', { name: 'Download link' });
+  const field = dialog.getByRole('textbox', { name: 'File link' });
   await expect(field).toBeFocused();
   const share = new URL(await field.inputValue());
   expect(share.origin).toBe(origin);
-  expect(/^\/share\/[A-Za-z0-9_-]{43}$/.test(share.pathname)).toBeTruthy();
+  expect(/^\/share\/[A-Za-z0-9_-]{43}\/view$/.test(share.pathname)).toBeTruthy();
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await dialog.getByRole('button', { name: 'Copy link', exact: true }).press('Enter');
+  await expect(dialog.getByRole('status')).toHaveText('Link copied.');
+  expect((await page.evaluate(() => navigator.clipboard.readText())) === share.href).toBe(true);
+  const direct = new URL(share.pathname.slice(0, -'/view'.length), origin);
 
   const signedOut = await browser.newContext({ ignoreHTTPSErrors: false, acceptDownloads: true });
   try {
     const recipient = await signedOut.newPage();
-    await recipient.goto(origin);
-    await expect(recipient.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    const requests: Request[] = [];
+    recipient.on('request', request => requests.push(request));
+    const response = await recipient.goto(share.href);
+    expect(response?.status()).toBe(200);
+    const headers = response!.headers();
+    expect(headers).toMatchObject({
+      'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+    });
+    expect(headers['content-security-policy']).toContain("default-src 'none'");
+    for (const header of ['content-disposition', 'set-cookie', 'etag', 'location']) {
+      expect(headers).not.toHaveProperty(header);
+    }
+    await expect(recipient.getByRole('heading', { name: fixtures.file, level: 1 })).toBeVisible();
+    await expect(recipient.getByText(`${fixtures.length} B`, { exact: true })).toBeVisible();
+    expect(requests.every(request => request.url() === share.href || request.url() === new URL('/public-folder.css', origin).href)).toBe(true);
+    const action = recipient.getByRole('link', { name: 'Download', exact: true });
+    expect((await action.getAttribute('href')) === direct.pathname).toBe(true);
+    for (const width of [1280, 390]) {
+      const backgrounds: string[] = [];
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await recipient.setViewportSize({ width, height: 844 });
+        await recipient.emulateMedia({ colorScheme });
+        await recipient.goto(share.href);
+        await recipient.keyboard.press('Tab');
+        await expect(action).toBeFocused();
+        await expect(action).toBeInViewport();
+        expect(await action.evaluate(link => link.matches(':focus-visible'))).toBe(true);
+        expect(await recipient.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        backgrounds.push(await recipient.locator('body').evaluate(body => getComputedStyle(body).backgroundColor));
+      }
+      expect(backgrounds[0]).not.toBe(backgrounds[1]);
+    }
     const downloadEvent = recipient.waitForEvent('download');
-    await recipient.evaluate(url => {
-      const link = document.createElement('a');
-      link.href = url;
-      link.referrerPolicy = 'no-referrer';
-      link.click();
-    }, share.href);
+    await recipient.keyboard.press('Enter');
     const download = await downloadEvent;
     expect(download.suggestedFilename()).toBe(fixtures.file);
     const downloaded = fs.readFileSync((await download.path())!);
@@ -1578,32 +1618,42 @@ test('owner shares and revokes a file downloaded in a separate signed-out TLS co
     await page.getByRole('button', { name: 'Account', exact: true }).click();
     await page.getByRole('button', { name: 'Shared links' }).click();
     const all = page.getByRole('dialog', { name: 'Shared links' });
-    await expect(all.getByRole('textbox', { name: 'Download link' })).toHaveCount(0);
+    await expect(all.getByRole('textbox', { name: 'File link' })).toHaveCount(0);
     await all.getByRole('button', { name: new RegExp(`Revoke link .* for ${fixtures.file}`) }).click();
     await expect(all.getByRole('status')).toHaveText('Link revoked.');
-    const missing = await recipient.evaluate(async url => {
-      const response = await fetch(url, { cache: 'no-store', credentials: 'omit' });
-      return [response.status, await response.json()];
-    }, share.href);
-    expect(missing).toEqual([404, { code: 'share_not_found' }]);
-    const unavailable = await recipient.goto(share.href);
-    expect(unavailable?.status()).toBe(404);
-    await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
-    await expect(recipient.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
-    const backgrounds: string[] = [];
-    for (const [width, colorScheme] of [[1280, 'light'], [390, 'dark']] as const) {
-      await recipient.setViewportSize({ width, height: 844 });
-      await recipient.emulateMedia({ colorScheme });
-      expect(await recipient.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      const background = await recipient.locator('body').evaluate(body => getComputedStyle(body).backgroundColor);
-      expect(background).not.toBe('rgba(0, 0, 0, 0)');
-      backgrounds.push(background);
+    const probe = await publicShareJsonProbe(signedOut);
+    for (const url of [share, direct]) {
+      const missing = await probe.goto(url.href);
+      expect(missing?.status()).toBe(404);
+      expect(missing?.headers()).toMatchObject({
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      });
+      expect(await missing?.json()).toEqual({ code: 'share_not_found' });
+      const unavailable = await recipient.goto(url.href);
+      expect(unavailable?.status()).toBe(404);
+      expect(unavailable?.headers()['content-security-policy']).toBe(headers['content-security-policy']);
+      await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
+      await expect(recipient.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
+      for (const width of [1280, 390]) {
+        const backgrounds: string[] = [];
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await recipient.setViewportSize({ width, height: 844 });
+          await recipient.emulateMedia({ colorScheme });
+          expect(await recipient.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+          backgrounds.push(await recipient.locator('body').evaluate(body => getComputedStyle(body).backgroundColor));
+        }
+        expect(backgrounds[0]).not.toBe(backgrounds[1]);
+      }
     }
-    expect(backgrounds[0]).not.toBe(backgrounds[1]);
     const inventedToken = Buffer.alloc(32, 7).toString('base64url');
-    const invented = await recipient.goto(new URL(`/share/${inventedToken}`, origin).href);
-    expect(invented?.status()).toBe(404);
-    await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
+    for (const suffix of ['', '/view']) {
+      const invented = await recipient.goto(new URL(`/share/${inventedToken}${suffix}`, origin).href);
+      expect(invented?.status()).toBe(404);
+      await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
+    }
   } finally {
     await signedOut.close();
   }
@@ -1694,11 +1744,7 @@ test('public folder link browses live content in a signed-out TLS context', {
     expect(await style.getAttribute('href')).toBe('/public-folder.css');
     await tab.getByRole('link', { name: `${nested} Open folder` }).press('Enter');
     await expect(tab.getByRole('heading', { level: 1 })).toHaveText(nested);
-    const probe = await signedOut.newPage();
-    await probe.setExtraHTTPHeaders({ Accept: 'application/json' });
-    await probe.route('**/*', route => route.continue({
-      headers: { ...route.request().headers(), accept: 'application/json' },
-    }));
+    const probe = await publicShareJsonProbe(signedOut);
     const freshStatus = async (saved: string) => {
       const response = await probe.goto(new URL(saved, url).href);
       return [response?.status(), await response?.json()];

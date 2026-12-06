@@ -31,7 +31,7 @@ mod folder;
 pub(super) const DOWNLOAD_SLOTS: usize = 8;
 const OWNER_LINK_LIMIT: i64 = 50;
 const SECONDS_PER_DAY: i64 = 86_400;
-pub(super) const PUBLIC_HTML_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PUBLIC_HTML_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone, Copy)]
 enum Failure {
@@ -429,12 +429,76 @@ fn unavailable_page() -> Response {
 <title>Link unavailable · Sylux</title><link rel="stylesheet" href="/public-folder.css">
 </head><body><main><p class="context">Shared link</p><h1>Link unavailable</h1>
 <p>This link may have expired, been removed, or be incorrect.</p></main></body></html>"#;
-    let mut response = secured((StatusCode::NOT_FOUND, Html(html)).into_response());
+    public_html(StatusCode::NOT_FOUND, html)
+}
+
+fn public_html(status: StatusCode, html: impl Into<String>) -> Response {
+    let mut response = secured((status, Html(html.into())).into_response());
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(PUBLIC_HTML_CSP),
     );
     response
+}
+
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn file_size(length: u64) -> String {
+    let mut value = length as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB"] {
+        if value < 1024.0 {
+            break;
+        }
+        value /= 1024.0;
+        unit = next;
+    }
+    let rounded = format!("{value:.1}");
+    format!("{} {unit}", rounded.trim_end_matches(".0"))
+}
+
+async fn file_page(
+    state: AuthState,
+    encoded: &str,
+    verifier: [u8; 32],
+    is_browser: bool,
+) -> Response {
+    let download = match state
+        .workers
+        .read(move |db| Ok(resolve(db, verifier)))
+        .await
+    {
+        Ok(Ok(download)) => download,
+        Ok(Err(Failure::Missing)) => return missing_for_browser(is_browser),
+        Ok(Err(failure)) => return failure.into_response(),
+        Err(_) => return Failure::Unavailable.into_response(),
+    };
+    let name = escape(&download.name);
+    let size = file_size(download.length);
+    public_html(
+        StatusCode::OK,
+        format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared file · Sylux</title><link rel="stylesheet" href="/public-folder.css">
+</head><body><main class="shared-file"><p class="context">Shared file</p>
+<h1><bdi>{name}</bdi></h1><p class="file-size">{size}</p>
+<a class="file-download" href="/share/{encoded}" download>Download</a></main></body></html>"#
+        ),
+    )
 }
 
 fn missing_for_browser(is_browser: bool) -> Response {
@@ -468,6 +532,9 @@ pub async fn public(
     let verifier = authz::verifier(&token);
     match (segments.next(), segments.next(), segments.next()) {
         (None, None, None) => download(state, verifier, None, is_browser).await,
+        (Some("view"), None, None) if uri.query().is_none() => {
+            file_page(state, encoded, verifier, is_browser).await
+        }
         (Some("browse"), None, None) => {
             folder::browse(state, encoded, verifier, None, uri.query(), is_browser).await
         }

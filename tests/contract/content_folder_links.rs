@@ -117,8 +117,11 @@ async fn unavailable_public_links_have_one_browser_page_and_keep_machine_errors(
     let unknown = URL_SAFE_NO_PAD.encode([7u8; 32]);
     let paths = [
         public_path(&file_revoked).to_owned(),
+        format!("{}/view", public_path(&file_revoked)),
         public_path(&file_expired).to_owned(),
+        format!("{}/view", public_path(&file_expired)),
         format!("/share/{unknown}"),
+        format!("/share/{unknown}/view"),
         folder_revoked["url"].as_str().unwrap().to_owned(),
         folder_expired["url"].as_str().unwrap().to_owned(),
         format!("/share/{unknown}/browse"),
