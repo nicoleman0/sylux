@@ -18,6 +18,7 @@
   import TrashIcon from '@lucide/svelte/icons/trash-2';
   import UserRoundIcon from '@lucide/svelte/icons/user-round';
   import UsersRoundIcon from '@lucide/svelte/icons/users-round';
+  import LinkIcon from '@lucide/svelte/icons/link';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
   import EntryOptions, { type EntryAction } from './lib/EntryOptions.svelte';
   import PublicFolderNotice from './lib/PublicFolderNotice.svelte';
@@ -54,7 +55,7 @@
   import { watchFocus } from './lib/focus-watch';
   import { modifiedTime } from './lib/modified-time';
   import { actionTargets, listIntent, moveIndex, shortcutHelp, shortcutsBlocked } from './lib/list-keys';
-  import { compareDeleted, ListingApi, type Entry, type Folder, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
+  import { compareDeleted, ListingApi, type Entry, type Folder, type SharingStatus, type DeletedEntry, type SearchHit, type FolderSort, type ResultSort, type RemovalPreview, type RemovalResult } from './lib/listing';
   import { SessionApi, type User, type Account, type Usage, type AllUsage } from './lib/session';
   import { TransferApi, identifyFile, saveRefused, type Replacement } from './lib/transfers';
   import { directoryFilesToUpload, filesToUpload, snapshotDesktopDrop, type UploadItem } from './lib/desktop-drop';
@@ -2770,7 +2771,7 @@
   }
 
   $effect(() => {
-    const scope = librariesView ? 'libraries' : filesView ? currentFolder.id : '';
+    const scope = librariesView ? 'libraries' : '';
     const generation = sessionGeneration;
     const refresh = publicLinksRefresh;
     if (!user || !scope || restorationPending) return;
@@ -2784,17 +2785,78 @@
     return () => controller.abort();
   });
 
+  let folderSharing = $state<{ id: string; status: SharingStatus; generation: number } | null>(null);
+  let folderSharingError = $state(false);
+  const sharingReads = new Map<string, AbortController>();
+  const currentFolderPublic = $derived(
+    folderSharing?.id === currentFolder.id && folderSharing.generation === sessionGeneration
+      ? hasPublicLink(folderSharing.status)
+      : publicFolderIds.has(currentFolder.id)
+  );
+
+  function hasPublicLink(status: SharingStatus | undefined): boolean {
+    return (status?.public_link_expires_at ?? 0) * 1000 > folderLinkClock;
+  }
+
+  function sharingDescription(entry: Entry): string {
+    return [entry.sharing?.named && 'Shared with named accounts', hasPublicLink(entry.sharing) && 'Public link active']
+      .filter(Boolean).join('. ');
+  }
+
   $effect(() => {
-    if (!activeFolderLinks.length) return;
-    const nextExpiry = Math.min(...activeFolderLinks.map(link => link.expires_at * 1000));
+    const folder = filesView ? currentFolder.id : '';
+    const generation = sessionGeneration;
+    const refresh = publicLinksRefresh;
+    if (!user || !folder || restorationPending) return;
+    folderSharingError = false;
+    const controller = new AbortController();
+    // Header status is an exact-folder read. The listing already includes each row's status.
+    void client.request<SharingStatus>(`/entries/${encodeURIComponent(folder)}/sharing-status`, { signal: controller.signal })
+      .then(status => {
+        if (!controller.signal.aborted && generation === sessionGeneration && refresh === publicLinksRefresh) {
+          folderSharing = { id: folder, status, generation };
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted && generation === sessionGeneration && refresh === publicLinksRefresh) folderSharingError = true;
+      });
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    const expiryTimes = [
+      ...activeFolderLinks.map(link => link.expires_at),
+      folderSharing?.status.public_link_expires_at,
+      ...entries.map(entry => entry.sharing?.public_link_expires_at),
+      ...searchItems.map(hit => hit.entry.sharing?.public_link_expires_at),
+    ];
+    const nextExpiry = Math.min(...expiryTimes.filter((time): time is number => !!time && time * 1000 > folderLinkClock));
+    if (!Number.isFinite(nextExpiry)) return;
     const timer = window.setTimeout(() => { folderLinkClock = Date.now(); },
-      Math.min(Math.max(0, nextExpiry - Date.now()), 2_147_483_647));
+      Math.min(Math.max(0, nextExpiry * 1000 - Date.now()), 2_147_483_647));
     return () => window.clearTimeout(timer);
   });
 
-  function folderLinksChanged(links?: PublicLink[]): void {
+  function folderLinksChanged(id: string, links?: PublicLink[]): void {
     if (links) updateFolderLinks(links);
-    publicLinksRefresh++;
+    if (librariesView || id === currentFolder.id) publicLinksRefresh++;
+  }
+
+  async function refreshRowSharing(id: string): Promise<void> {
+    if (!filesView || !user || currentFolder.id === id) return;
+    const generation = sessionGeneration;
+    sharingReads.get(id)?.abort();
+    const controller = new AbortController();
+    sharingReads.set(id, controller);
+    try {
+      const sharing = await client.request<SharingStatus>(`/entries/${encodeURIComponent(id)}/sharing-status`, { signal: controller.signal });
+      if (controller.signal.aborted || generation !== sessionGeneration) return;
+      entries = entries.map(entry => entry.id === id ? { ...entry, sharing } : entry);
+      searchItems = searchItems.map(hit => hit.entry.id === id ? { ...hit, entry: { ...hit.entry, sharing } } : hit);
+    } catch {
+      // Preserve the last observed state until an owner listing or targeted read succeeds.
+    } finally {
+      if (sharingReads.get(id) === controller) sharingReads.delete(id);
+    }
   }
 
   function closeShare(): void {
@@ -3430,8 +3492,19 @@
   }
 </script>
 
+{#snippet rowSharing(entry: Entry, id: string)}
+  {@const description = sharingDescription(entry)}
+  {#if description}
+    <span class="file-row-sharing" title={description}>
+      {#if entry.sharing?.named}<UsersRoundIcon aria-hidden="true" data-sharing="named" />{/if}
+      {#if hasPublicLink(entry.sharing)}<LinkIcon aria-hidden="true" data-sharing="link" />{/if}
+      <span {id} class="sr-only">{description}</span>
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet publicLinksStatus()}
-  <p class="text-sm text-muted-foreground empty:absolute" aria-live="polite" aria-atomic="true">{#if publicLinksError}Could not check public links. Open Shared links in Account to check.{/if}</p>
+  <p class="text-sm text-muted-foreground empty:absolute" aria-live="polite" aria-atomic="true">{#if librariesView ? publicLinksError : folderSharingError}Could not check public links. Open Shared links in Account to check.{/if}</p>
 {/snippet}
 
 {#snippet routePlaceholder()}
@@ -3870,7 +3943,7 @@
             <div class="page-heading" inert={folderRetryActive}>
               {#if folderPath.length > 1}<nav class="breadcrumb" aria-label="Folder path">{#each folderPath.slice(0, -1) as folder (folder.id)}<Button variant="link" class="h-auto p-0 break-all whitespace-normal" onclick={() => openFolder(folder)}>{folder.name}</Button><span aria-hidden="true">/</span>{/each}</nav>{/if}
               <h1 id="folder-title" tabindex="-1">{currentFolder.name}</h1>
-              {#if publicFolderIds.has(currentFolder.id)}
+              {#if currentFolderPublic}
                 <div class="flex flex-wrap items-center gap-2">
                   <Button variant="outline" size="sm" aria-label={`Share ${currentFolder.name}`} onclick={(event) => { share = { entry: currentFolder, trigger: event.currentTarget }; }}>Share</Button>
                   <span class="text-xs text-muted-foreground">Public link active</span>
@@ -3902,11 +3975,12 @@
                     {@const size = entrySizeLabel(hit.entry)}
                     <div role="row" aria-label={hit.entry.name} data-entry-id={hit.entry.id} class={`file-row search-row selectable-row modified-row ${selectedIds.includes(hit.entry.id) ? 'selected-row' : ''}`}>
                       <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${hit.entry.name} in ${searchLocation(hit)}`} checked={selectedIds.includes(hit.entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(hit.entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, hit.entry.id)} /></label></div>
-                      <div role="cell" class="search-item-main name-cell">
-                        <ListingEntryName entry={hit.entry} disabled={bulkBusy} aria-label={`${hit.entry.kind === 'folder' ? 'Open' : 'Preview'} ${hit.entry.name}`} aria-describedby={publicFolderIds.has(hit.entry.id) ? `search-row-public-link-${hit.entry.id}` : undefined} onclick={(event) => hit.entry.kind === 'folder' ? openSearchFolder(hit) : openPreview(hit.entry, event.currentTarget)}>
-                          {#if publicFolderIds.has(hit.entry.id)}<span id={`search-row-public-link-${hit.entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}
+                      <div role="cell" class="search-item-main name-cell owner-name-cell">
+                        <ListingEntryName entry={hit.entry} disabled={bulkBusy} aria-label={`${hit.entry.kind === 'folder' ? 'Open' : 'Preview'} ${hit.entry.name}`} aria-describedby={sharingDescription(hit.entry) ? `search-row-sharing-${hit.entry.id}` : undefined} onclick={(event) => hit.entry.kind === 'folder' ? openSearchFolder(hit) : openPreview(hit.entry, event.currentTarget)}>
+
                           {@render compactEntryMetadata(hit.entry, size)}
                         </ListingEntryName>
+                        {@render rowSharing(hit.entry, `search-row-sharing-${hit.entry.id}`)}
                       </div>
                         <div role="cell" class="search-location file-location"><span class="search-location-path">{searchLocation(hit)}</span><Button class="search-open-folder" variant="outline" size="sm" disabled={bulkBusy} onclick={() => openSearchFolder(hit, true)} aria-label={`Open containing folder for ${hit.entry.name}`}>Open folder</Button></div>
                       <span role="cell" class="file-modified">{@render modifiedDateLabel(hit.entry, false)}</span>
@@ -3995,11 +4069,12 @@
               {@const size = entrySizeLabel(entry)}
               <div role="row" tabindex="-1" aria-label={entry.name} data-entry-id={entry.id} draggable={!fileMutationDisabled && !moveNeedsRefresh} ondragstart={(event) => startDrag(event, entry)} ondragend={endDrag} ondragover={(event) => entry.kind === 'folder' && dragOver(event, entry)} ondragleave={(event) => entry.kind === 'folder' && dragLeave(event, entry)} ondrop={(event) => entry.kind === 'folder' && dropEntry(event, entry)} data-drop-target={entry.kind === 'folder' ? entry.id : undefined} data-drop-active={dropTarget === entry.id} class={`file-row selectable-row modified-row ${selectedIds.includes(entry.id) ? 'selected-row' : ''} ${dropTarget === entry.id ? 'drop-active' : ''}`}>
                 <div role="cell" class="entry-selection"><label><input type="checkbox" aria-label={`Select ${entry.name}`} checked={selectedIds.includes(entry.id)} disabled={fileMutationDisabled} onclick={(event) => selectEntry(entry.id, event.currentTarget.checked, event.shiftKey)} onkeydown={(event) => selectionKeydown(event, entry.id)} /></label></div>
-                <div role="cell" class="name-cell">
-                  <ListingEntryName entry={entry} aria-label={`${entry.kind === 'folder' ? 'Open' : 'Preview'} ${entry.name}`} aria-describedby={publicFolderIds.has(entry.id) ? `folder-row-public-link-${entry.id}` : undefined} disabled={loading || bulkBusy} onclick={(event) => entry.kind === 'folder' ? openFolder(entry) : openPreview(entry, event.currentTarget)}>
-                    {#if publicFolderIds.has(entry.id)}<span id={`folder-row-public-link-${entry.id}`} class="text-xs text-muted-foreground">Public link active</span>{/if}
+                <div role="cell" class="name-cell owner-name-cell">
+                  <ListingEntryName entry={entry} aria-label={`${entry.kind === 'folder' ? 'Open' : 'Preview'} ${entry.name}`} aria-describedby={sharingDescription(entry) ? `folder-row-sharing-${entry.id}` : undefined} disabled={loading || bulkBusy} onclick={(event) => entry.kind === 'folder' ? openFolder(entry) : openPreview(entry, event.currentTarget)}>
+
                     {@render compactEntryMetadata(entry, size)}
                   </ListingEntryName>
+                  {@render rowSharing(entry, `folder-row-sharing-${entry.id}`)}
                 </div>
                 <span role="cell" class="file-modified">{@render modifiedDateLabel(entry, false)}</span>
                 <span role="cell" class="file-size">{size ?? 'Size unknown'}</span>
@@ -4048,7 +4123,7 @@
         bind:available={webdavAvailable} bind:open={webdavOpen}
         onrestorefocus={() => restoreFocus(webdavTrigger, 'account-title')} />
     {/key}
-    {#if share}<ShareDialog {client} entry={share.entry} bind:busy={shareBusy} onclose={closeShare} onchanged={folderLinksChanged} />{/if}
+    {#if share}<ShareDialog {client} entry={share.entry} bind:busy={shareBusy} onclose={closeShare} onchanged={folderLinksChanged} onrowchanged={(id) => void refreshRowSharing(id)} />{/if}
 
     <Dialog.Root open={!!moveTarget || bulkAction === 'move'} onOpenChange={(open) => { if (!open && !destinationBusy) closeMove(); }}>
       <Dialog.Content

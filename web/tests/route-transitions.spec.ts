@@ -33,6 +33,8 @@ async function fixture(page: Page, role = 'user') {
       case '/accounts': return route.fulfill({ json: [{ account_id: owner, handle: owner, role, enabled: true }] });
       case '/accounts/usage': return route.fulfill({ json: { accounts: [{ account_id: owner, files_bytes: 1536, trash_bytes: 4 }], volume: null } });
       case '/share-links': return route.fulfill({ json: [] });
+      case '/entries/root/sharing-status':
+      case '/entries/projects/sharing-status': return route.fulfill({ json: { named: false, public_link_expires_at: null } });
       case '/auth/logout': return route.fulfill({ json: {} });
       case '/libraries': return route.fulfill({ json: { items: [root] } });
       case '/shared': return route.fulfill({ json: { items: [] } });
@@ -456,7 +458,10 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     await fixture(page, 'administrator');
     await writableSharedFixture(page);
     const publicLinksUnavailable = width === 1280 && theme === 'dark';
-    if (publicLinksUnavailable) await page.route('**/share-links', route => route.fulfill({ status: 503 }));
+    if (publicLinksUnavailable) {
+      await page.route('**/share-links', route => route.fulfill({ status: 503 }));
+      await page.route('**/entries/root/sharing-status', route => route.fulfill({ status: 503 }));
+    }
     await page.goto('/#files/root'); await login(page);
     await expect(page.getByText('owner-notes.txt', { exact: true })).toBeVisible();
     if (publicLinksUnavailable) await expect(page.getByText(/^Could not check public links/)).toBeVisible();

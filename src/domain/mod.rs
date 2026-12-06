@@ -14,6 +14,7 @@ pub mod namespace;
 pub(crate) mod public_links;
 pub mod removal;
 pub mod search;
+pub(crate) mod sharing_status;
 pub mod upload;
 pub mod usage;
 pub mod zip;

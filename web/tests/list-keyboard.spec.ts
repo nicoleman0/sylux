@@ -29,7 +29,7 @@ test('library creation focuses the new root and Back restores the keyboard-reach
 const root = { id: 'root', parent_id: null, name: 'Files', kind: 'folder', etag: '"root:1"' };
 const names = ['alpha', 'beta', 'gamma', 'delta'];
 
-async function open(page: Page, links?: (route: Route) => Promise<void>) {
+async function open(page: Page, sharingStatus?: (route: Route) => Promise<void>) {
   const entries = names.map(name => ({ id: name, parent_id: 'root', name: `${name}.txt`, kind: 'file', size: 3, etag: `"${name}:1"` }));
   const trashed: string[] = [];
   const renamed: { id: string; name: string }[] = [];
@@ -45,7 +45,10 @@ async function open(page: Page, links?: (route: Route) => Promise<void>) {
     if (url.pathname === '/folders/root/children') {
       return json({ items: entries.filter(entry => !trashed.includes(entry.id)), next_cursor: null, has_more: false });
     }
-    if (url.pathname === '/share-links' && request.method() === 'GET') return links ? links(route) : json([]);
+    if (url.pathname === '/entries/root/sharing-status') {
+      return sharingStatus ? sharingStatus(route) : json({ named: false, public_link_expires_at: null });
+    }
+    if (url.pathname === '/share-links' && request.method() === 'GET') return json([]);
     if (url.pathname === '/entries/search') return json({ items: [], next_cursor: null, has_more: false });
     const id = url.pathname.split('/')[2];
     if (request.method() === 'DELETE' && url.pathname.startsWith('/entries/')) { trashed.push(id); return route.fulfill({ status: 204 }); }
@@ -239,12 +242,16 @@ test('first pointer click after fresh Files keeps row geometry stable', async ({
 });
 
 test('a failed public links request leaves the pressed file row in place', async ({ page }) => {
+  let requestStarted!: () => void;
+  const started = new Promise<void>(resolve => { requestStarted = resolve; });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   await open(page, async route => {
+    requestStarted();
     await held;
     await route.fulfill({ status: 500, json: { code: 'unavailable' } });
   });
+  await started;
   const target = item(page, 'beta');
   const before = (await target.boundingBox())!;
   await page.mouse.move(before.x + 10, before.y + before.height - 3);

@@ -27,6 +27,11 @@ for (const [width, colorScheme] of [[1280, 'light'], [360, 'dark']] as const) {
       links.unshift(link);
       return route.fulfill({ status: 201, json: { ...link, url: `${new URL(page.url()).origin}/share/test/browse` } });
     });
+    await page.route('**/entries/*/sharing-status', route => {
+      const id = new URL(route.request().url()).pathname.split('/')[2];
+      const expiries = links.filter(link => link.entry_id === id).map(link => link.expires_at);
+      return route.fulfill({ json: { named: false, public_link_expires_at: expiries.length ? Math.max(...expiries) : null } });
+    });
     await page.route('**/share-links/*', route => {
       const id = new URL(route.request().url()).pathname.split('/').at(-1);
       const index = links.findIndex(link => link.id === id);
@@ -136,6 +141,12 @@ test('an unavailable link list keeps the last known status until refresh succeed
   const heldFailure = new Promise<void>(resolve => { releaseFailure = resolve; });
   await page.route('**/share-links', async route => {
     if (links) return route.fulfill({ json: links });
+    await heldFailure;
+    return route.fulfill({ status: 500, json: { code: 'unavailable' } });
+  });
+
+  await page.route('**/entries/field-work/sharing-status', async route => {
+    if (links) return route.fulfill({ json: { named: false, public_link_expires_at: links[0]?.expires_at ?? null } });
     await heldFailure;
     return route.fulfill({ status: 500, json: { code: 'unavailable' } });
   });
