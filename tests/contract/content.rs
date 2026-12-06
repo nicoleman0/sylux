@@ -3479,6 +3479,8 @@ async fn missing_shared_payload_is_an_integrity_error() {
     let (status, _, body) = f.request("GET", public_path(&share), None, &[]).await;
     assert_eq!(status, 500);
     assert_eq!(body, br#"{"code":"content_integrity_error"}"#);
+    let landing = format!("{}/view", public_path(&share));
+    assert_eq!(f.request("GET", &landing, None, &[]).await.0, 200);
     f.close().await;
 }
 
@@ -3510,6 +3512,27 @@ async fn file_shares_are_hash_only_owner_managed_and_download_exact_bytes_withou
         .unwrap();
     assert_eq!(stored, hash);
     assert_eq!(audit_count, 0);
+
+    let landing = format!("{path}/view");
+    let (status, headers, body) = f.request("GET", &landing, None, &[]).await;
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("text/html"));
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(headers["content-security-policy"].contains("default-src 'none'"));
+    for name in ["content-disposition", "etag", "set-cookie", "location"] {
+        assert!(!headers.contains_key(name));
+    }
+    assert!(headers.values().all(|value| !value.contains(encoded)));
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("<bdi>unsafe &lt;name&gt;.bin</bdi>"));
+    assert!(html.contains("19 B"));
+    assert!(html.contains(&format!(r#"href="{path}">Download</a>"#)));
+    assert_eq!(html.matches(encoded).count(), 1);
+    for private in [OWNER, SHARE_FILE, SHARE_PARENT, "synthetic\0content"] {
+        assert!(!html.contains(private));
+    }
 
     let (status, headers, body) = f
         .request("GET", path, None, &[("Range", "bytes=0-1".into())])
@@ -3587,6 +3610,7 @@ async fn file_shares_are_hash_only_owner_managed_and_download_exact_bytes_withou
         204
     );
     assert_share_missing(&f, path).await;
+    assert_share_missing(&f, &landing).await;
 
     let (_, share) = issue_share(&f, Some(1)).await;
     f.workers
@@ -3599,6 +3623,7 @@ async fn file_shares_are_hash_only_owner_managed_and_download_exact_bytes_withou
         .await
         .unwrap();
     assert_share_missing(&f, public_path(&share)).await;
+    assert_share_missing(&f, &format!("{}/view", public_path(&share))).await;
     assert_eq!(
         f.request("GET", "/share-links", Some(auth(SESSION, SECRET)), &[])
             .await

@@ -59,7 +59,7 @@
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      created = result;
+      created = result.kind === 'file' ? { ...result, url: `${result.url}/view` } : result;
       if (links) links = [result, ...links];
       else await load();
       if (result.kind === 'folder') onchanged(listError ? undefined : links ?? undefined);
@@ -143,7 +143,7 @@
         </div>
         {#if created}
           <div class="grid min-w-0 gap-2">
-            <Label for="share-url">{entry.kind === 'folder' ? 'Folder link' : 'Download link'}</Label>
+            <Label for="share-url">{entry.kind === 'folder' ? 'Folder link' : 'File link'}</Label>
             <div class="flex min-w-0 flex-wrap gap-2">
               <Input id="share-url" class="min-w-0 flex-1" readonly value={created.url} bind:ref={urlField} />
               <Button type="button" variant="outline" disabled={busy} onclick={copyLink}>Copy link</Button>

@@ -20,7 +20,7 @@ for (const { colorScheme, width } of [
     let createArrived!: () => void;
     const held = new Promise<void>(resolve => { holdCreate = resolve; });
     const arrived = new Promise<void>(resolve => { createArrived = resolve; });
-    const link = { id: 'link-id', entry_id: 'file', name: file.name, created_at: 1700000000, expires_at: 1702592000 };
+    const link = { id: 'link-id', entry_id: 'file', name: file.name, kind: 'file', created_at: 1700000000, expires_at: 1702592000 };
     await page.route('**/*', async route => {
       const { pathname } = new URL(route.request().url());
       const json = (value: unknown, status = 200) => route.fulfill({ status, json: value });
@@ -77,7 +77,7 @@ for (const { colorScheme, width } of [
         : 'Could not confirm the new link.');
     }
     await expect(dialog.getByRole('button', { name: /Revoke link/ })).toBeVisible();
-    await expect(dialog.getByRole('textbox', { name: 'Download link' })).toHaveCount(0);
+    await expect(dialog.getByRole('textbox', { name: 'File link' })).toHaveCount(0);
     await dialog.getByRole('button', { name: /Revoke link/ }).click();
     failure = null;
     await dialog.getByLabel('Expires after').selectOption('30');
@@ -89,14 +89,18 @@ for (const { colorScheme, width } of [
     holdCreate();
     await pending;
     expect(createRequests).toBe(5);
-    const url = dialog.getByRole('textbox', { name: 'Download link' });
+    const url = dialog.getByRole('textbox', { name: 'File link' });
     await expect(url).toBeFocused();
     await dialog.getByRole('button', { name: 'Copy link' }).click();
     await expect(dialog.getByRole('status')).toHaveText('Link copied.');
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${baseURL}${signedOutPath}`);
+    const landing = `${baseURL}${signedOutPath}/view`;
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(landing);
 
     const signedOut = await browser.newContext({ acceptDownloads: true });
     try {
+      await signedOut.route(landing, route => active
+        ? route.fulfill({ contentType: 'text/html', body: `<a href="${signedOutPath}">Download</a>` })
+        : route.fulfill({ status: 404, json: { code: 'share_not_found' } }));
       await signedOut.route(`**${signedOutPath}`, route => {
         expect(route.request().headers()).not.toHaveProperty('cookie');
         return active
@@ -104,17 +108,14 @@ for (const { colorScheme, width } of [
           : route.fulfill({ status: 404, json: { code: 'share_not_found' } });
       });
       const recipient = await signedOut.newPage();
+      await recipient.goto(await url.inputValue());
       const downloaded = recipient.waitForEvent('download');
-      await recipient.evaluate(url => {
-        const link = document.createElement('a');
-        link.href = url;
-        link.click();
-      }, await url.inputValue());
+      await recipient.getByRole('link', { name: 'Download', exact: true }).click();
       expect((await downloaded).suggestedFilename()).toBe(file.name);
       await dialog.getByRole('button', { name: /Revoke link/ }).click();
       await expect(dialog.getByRole('status')).toHaveText('Link revoked.');
       await expect(url).toHaveCount(0);
-      const revoked = await recipient.goto(`${baseURL}${signedOutPath}`);
+      const revoked = await recipient.goto(landing);
       expect(revoked?.status()).toBe(404);
     } finally {
       await signedOut.close();

@@ -40,3 +40,31 @@ nav li + li::before { content: "/"; color: var(--page-muted); margin-inline-end:
 .entry:hover, .entry:focus-visible { background: var(--page-hover); }
 .action { color: var(--page-link); text-decoration: underline; flex: none; }
 .next { display: inline-flex; min-height: var(--control-height-touch); align-items: center; margin-top: .5rem; }
+
+.shared-file { max-width: 40rem; }
+.shared-file h1 { margin: .25rem 0; text-align: start; }
+.shared-file .file-size {
+  margin: 0 0 1.25rem;
+  color: var(--page-muted);
+  font: var(--type-meta)/1.5 var(--font-data);
+}
+.file-download {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height-touch);
+  padding: 0 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: light-dark(var(--primary), LinkText);
+  color: light-dark(var(--primary-foreground), Canvas);
+  font-weight: var(--weight-control);
+  text-decoration: none;
+}
+.file-download:hover {
+  background: light-dark(var(--primary-hover), LinkText);
+  text-decoration: underline;
+}
+
+@media (max-width: 36rem) {
+  .shared-file h1 { font-size: var(--type-page-compact); }
+}
