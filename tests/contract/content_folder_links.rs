@@ -687,3 +687,171 @@ async fn public_folder_pages_keep_the_cursor_inside_the_current_folder() {
     assert_share_missing(&f, &format!("{base}/folders/{root}?after={SHARE_FILE}")).await;
     f.close().await;
 }
+
+#[tokio::test]
+async fn owner_sharing_status_tracks_exact_entries_across_pages_and_lifecycle() {
+    use serde_json::{Value, json};
+
+    let f = Fixture::new("owner-files-sharing-status").await;
+    f.seed_grant_admin().await;
+    let owner = GRANT_OWNER_ACTOR;
+    let recipient = GRANT_RECIPIENT_ACTOR;
+    let named = f.share_folder(ROOT, "Status A").await;
+    let public = f.share_folder(ROOT, "Status B").await;
+    let both = f.share_folder(ROOT, "Status C").await;
+    let private = f.share_folder(ROOT, "Status D").await;
+    let inherited = f.share_folder(&both, "Status E").await;
+    f.share_grant(&named, "other").await;
+    let grant = f.share_grant(&both, "other").await;
+    f.share_grant(SHARE_FILE, "other").await;
+    let public_link = issue_folder_link(&f, &public, Some(7)).await;
+    let both_short = issue_folder_link(&f, &both, Some(1)).await;
+    let both_long = issue_folder_link(&f, &both, Some(7)).await;
+    let (status, file_link) = issue_share(&f, Some(7)).await;
+    assert_eq!(status, 201);
+
+    let states = [
+        (
+            &named,
+            json!({"named": true, "public_link_expires_at": null}),
+        ),
+        (
+            &public,
+            json!({"named": false, "public_link_expires_at": public_link["expires_at"]}),
+        ),
+        (
+            &both,
+            json!({"named": true, "public_link_expires_at": both_long["expires_at"]}),
+        ),
+        (
+            &private,
+            json!({"named": false, "public_link_expires_at": null}),
+        ),
+    ];
+    let children = format!("/folders/{ROOT}/children?limit=2");
+    let search = format!("/entries/search?q=Status&folder_id={ROOT}&limit=2");
+    let paginate = async |path: &str, nested: bool| {
+        let (status, first) = f.share_get(path, owner).await;
+        assert_eq!(status, 200);
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let (status, second) = f.share_get(&format!("{path}&cursor={cursor}"), owner).await;
+        assert_eq!(status, 200);
+        assert_eq!(first["items"].as_array().unwrap().len(), 2);
+        assert_eq!(second["items"].as_array().unwrap().len(), 2);
+        for ((id, expected), item) in states.iter().zip(
+            [first, second]
+                .iter()
+                .flat_map(|page| page["items"].as_array().unwrap()),
+        ) {
+            let entry = if nested { &item["entry"] } else { item };
+            assert_eq!(&entry["id"], id.as_str());
+            assert_eq!(&entry["sharing"], expected);
+        }
+    };
+    paginate(&children, false).await;
+    paginate(&search, true).await;
+
+    let exact = |id: &str| format!("/entries/{id}/sharing-status");
+    assert_eq!(
+        f.share_get(&exact(SHARE_FILE), owner).await,
+        (
+            200,
+            json!({"named": true, "public_link_expires_at": file_link["expires_at"]})
+        )
+    );
+    let child_listing = format!("/folders/{both}/children");
+    let (_, children) = f.share_get(&child_listing, owner).await;
+    assert_eq!(children["items"][0]["id"], inherited);
+    assert_eq!(
+        children["items"][0]["sharing"],
+        json!({"named": false, "public_link_expires_at": null})
+    );
+    let (status, shared) = f
+        .share_get(&format!("/shared{child_listing}"), recipient)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(shared["items"][0]["id"], inherited);
+    assert!(shared["items"][0].get("sharing").is_none());
+    let (_, shared_file) = f.share_get("/shared/search?q=unsafe", recipient).await;
+    let hit = shared_file["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["entry"]["id"] == SHARE_FILE)
+        .unwrap();
+    assert!(hit["entry"].get("sharing").is_none());
+    assert_eq!(f.share_get(&exact(SHARE_FILE), recipient).await.0, 404);
+    assert_eq!(
+        f.share_get(&exact(SHARE_FILE), GRANT_ADMIN_ACTOR).await.0,
+        404
+    );
+    assert_eq!(f.request("GET", &exact(SHARE_FILE), None, &[]).await.0, 401);
+    let (status, _, body) = f.request("GET", public_path(&both_long), None, &[]).await;
+    assert_eq!(status, 200);
+    assert!(
+        !String::from_utf8(body)
+            .unwrap()
+            .contains("public_link_expires_at")
+    );
+
+    let expired = both_long["id"].as_str().unwrap().to_owned();
+    f.workers
+        .as_ref()
+        .unwrap()
+        .transact(move |db| {
+            db.execute(
+                "UPDATE share_link SET created_at=1, expires_at=86401 WHERE share_id=?1",
+                [expired],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let status_path = exact(&both);
+    assert_eq!(
+        f.share_get(&status_path, owner).await.1["public_link_expires_at"],
+        both_short["expires_at"]
+    );
+    assert_eq!(
+        f.share_request(
+            "DELETE",
+            &format!("/direct-grants/{grant}"),
+            owner,
+            Value::Null,
+            None,
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        f.share_get(&status_path, owner).await.1,
+        json!({
+            "named": false, "public_link_expires_at": both_short["expires_at"]
+        })
+    );
+    revoke_public_link(&f, &both_short).await;
+    assert_eq!(
+        f.share_get(&status_path, owner).await.1,
+        json!({"named": false, "public_link_expires_at": null})
+    );
+
+    let (_, owner_items) = f
+        .share_get(&format!("/folders/{ROOT}/children"), owner)
+        .await;
+    let row = owner_items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == both)
+        .unwrap();
+    assert_eq!(
+        row["sharing"],
+        json!({"named": false, "public_link_expires_at": null})
+    );
+
+    f.change_grant_authority(OTHER, "disable", recipient).await;
+    assert_eq!(f.share_get(&exact(&named), owner).await.1["named"], false);
+    f.close().await;
+}

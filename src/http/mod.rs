@@ -225,6 +225,10 @@ pub fn router(state: AuthState) -> Router {
         .route("/trash/removals", post(removals::execute))
         .route("/trash/removals/{id}", get(removals::status))
         .route("/entries/search", get(entries::search))
+        .route(
+            "/entries/{id}/sharing-status",
+            get(entries::read_sharing_status),
+        )
         .route("/entries/{id}/move", post(entries::move_entry))
         .route("/entries/{id}/copy-ticket", post(copies::prepare))
         .route("/copies", post(copies::execute))

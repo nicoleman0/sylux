@@ -10,11 +10,12 @@
 
   type Method = 'accounts' | 'publication' | 'links';
 
-  let { client, entry, onclose, onchanged, busy = $bindable(false) }: {
+  let { client, entry, onclose, onchanged, onrowchanged, busy = $bindable(false) }: {
     client: ApiClient;
     entry: Entry | null;
     onclose: () => void;
-    onchanged: (links?: PublicLink[]) => void;
+    onchanged: (id: string, links?: PublicLink[]) => void;
+    onrowchanged: (id: string) => void;
     busy?: boolean;
   } = $props();
 
@@ -95,11 +96,11 @@
       </div>
       {#if folder || accountsOpened}
         <DirectShareControls {client} {entry} active={method !== 'links'} publication={method === 'publication'}
-          bind:busy={directBusy} bind:confirmingPublication />
+          onchanged={() => { if (entry) onrowchanged(entry.id); }} bind:busy={directBusy} bind:confirmingPublication />
       {/if}
     {/if}
     {#if method === 'links' || linksOpened}
-      <ShareLinks {client} {entry} active={method === 'links'} bind:busy={linkBusy} {onchanged}
+      <ShareLinks {client} {entry} active={method === 'links'} bind:busy={linkBusy} {onchanged} {onrowchanged}
         onrevokefocus={() => closeButton?.focus()} />
     {/if}
     <Dialog.Footer>

@@ -9,8 +9,9 @@
   import type { PublicLink as Link } from './public-folder-links';
   type CreatedLink = Link & { url: string };
 
-  let { client, entry, active, onchanged, onrevokefocus, busy = $bindable(false) }: {
-    client: ApiClient; entry: Entry | null; active: boolean; onchanged: (links?: Link[]) => void;
+  let { client, entry, active, onchanged, onrowchanged, onrevokefocus, busy = $bindable(false) }: {
+    client: ApiClient; entry: Entry | null; active: boolean; onchanged: (id: string, links?: Link[]) => void;
+    onrowchanged: (id: string) => void;
     onrevokefocus: () => void; busy?: boolean;
   } = $props();
   let days = $state(7);
@@ -62,7 +63,8 @@
       created = result;
       if (links) links = [result, ...links];
       else await load();
-      if (result.kind === 'folder') onchanged(listError ? undefined : links ?? undefined);
+      onrowchanged(result.entry_id);
+      if (result.kind === 'folder') onchanged(result.entry_id, listError ? undefined : links ?? undefined);
       await tick();
       urlField?.focus();
     } catch (failure) {
@@ -76,7 +78,8 @@
       } else {
         error = 'Could not confirm the new link. Check Active links before creating another. An unconfirmed link cannot be copied; revoke it if it appears.';
         await load();
-        if (entry.kind === 'folder') onchanged(listError ? undefined : links ?? undefined);
+        if (!listError) onrowchanged(entry.id);
+        if (entry.kind === 'folder') onchanged(entry.id, listError ? undefined : links ?? undefined);
       }
     } finally {
       busy = false;
@@ -108,13 +111,14 @@
       const focused = document.activeElement === button;
       if (created?.id === link.id) created = null;
       links = links?.filter(item => item.id !== link.id) ?? null;
-      if (link.kind === 'folder') onchanged(links ?? undefined);
+      onrowchanged(link.entry_id);
+      if (link.kind === 'folder') onchanged(link.entry_id, links ?? undefined);
       status = 'Link revoked.';
       await tick();
       if (focused) onrevokefocus();
     } catch {
       if (!controller.signal.aborted) {
-        if (link.kind === 'folder') onchanged();
+        if (link.kind === 'folder') onchanged(link.entry_id);
         error = 'Could not confirm revocation. Select Revoke again to make sure the link is removed.';
       }
     } finally {

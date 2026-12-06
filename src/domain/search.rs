@@ -9,6 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::{
     direct_grants,
     namespace::{self, Entry, MAX_ENTRY_DEPTH, NamespaceError, ResultSort},
+    sharing_status::SharingStatus,
     upload::folder_etag,
 };
 
@@ -22,12 +23,23 @@ pub struct SearchHit {
 
 impl serde::Serialize for SearchHit {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.with_sharing(None).serialize(serializer)
+    }
+}
+
+impl SearchHit {
+    pub(crate) fn with_sharing(
+        &self,
+        sharing: Option<SharingStatus>,
+    ) -> impl serde::Serialize + '_ {
         #[derive(serde::Serialize)]
         struct ResultEntry<'a> {
             #[serde(flatten)]
             entry: &'a Entry,
             size: Option<i64>,
             modified_at: Option<i64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sharing: Option<SharingStatus>,
         }
         #[derive(serde::Serialize)]
         struct Hit<'a> {
@@ -39,10 +51,10 @@ impl serde::Serialize for SearchHit {
                 entry: &self.entry,
                 size: self.size,
                 modified_at: self.modified_at,
+                sharing,
             },
             location: &self.location,
         }
-        .serialize(serializer)
     }
 }
 

@@ -4,6 +4,7 @@ use crate::{
         authz, direct_grants,
         namespace::{self, NamespaceError},
         search as domain_search,
+        sharing_status::{self, SharingStatus},
     },
     http::{
         AuthState,
@@ -204,6 +205,8 @@ struct ListingItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<i64>,
     modified_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sharing: Option<SharingStatus>,
 }
 
 #[derive(Serialize)]
@@ -289,7 +292,7 @@ pub async fn search(
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    read_search(s, headers, q, SearchScope::Owner).await
+    private(read_search(s, headers, q, SearchScope::Owner).await)
 }
 
 pub async fn shared_search(
@@ -411,6 +414,7 @@ fn build_search(
         NamespaceError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     })?;
+    let owner_search = matches!(shared, SearchScope::Owner);
     let (version, grant) = match shared {
         SearchScope::Grant(grant) => (6, Some(grant)),
         SearchScope::Shared(direct_grants::IncomingScope::Published) => (5, None),
@@ -449,7 +453,7 @@ fn build_search(
             &SearchCursor {
                 version,
                 sort,
-                actor: account,
+                actor: account.clone(),
                 grant,
                 folder_id: found.folder_id,
                 query: q.q,
@@ -462,9 +466,24 @@ fn build_search(
     } else {
         None
     };
-    Ok(
-        serde_json::json!({ "items": &found.hits[offset..end], "next_cursor": next_cursor, "has_more": end < found.hits.len() }),
-    )
+    let has_more = end < found.hits.len();
+    let page = &found.hits[offset..end];
+    let sharing = if owner_search {
+        sharing_status::for_entries(
+            db,
+            &account,
+            page.iter().map(|hit| hit.entry.id.as_str()),
+            crate::http::auth::now(),
+        )
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
+    } else {
+        Default::default()
+    };
+    let items: Vec<_> = page
+        .iter()
+        .map(|hit| hit.with_sharing(sharing.get(&hit.entry.id).copied()))
+        .collect();
+    Ok(serde_json::json!({ "items": items, "next_cursor": next_cursor, "has_more": has_more }))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -524,7 +543,7 @@ pub async fn listing_folder(
     headers: HeaderMap,
     Query(query): Query<Listing>,
 ) -> Response {
-    read_listing(state, headers, folder_id, query, ListingScope::Owner).await
+    private(read_listing(state, headers, folder_id, query, ListingScope::Owner).await)
 }
 
 pub async fn shared_listing_folder(
@@ -758,6 +777,7 @@ fn build_listing(
 ) -> Result<ListingReply, Response> {
     let Listing { cursor, limit, .. } = query;
     let limit = limit.unwrap_or(100);
+    let owner_listing = matches!(scope, ListingScope::Owner);
     let (owner, path, version, grant) = match scope {
         ListingScope::Owner => {
             let path = namespace::folder_path(db, account, folder).map_err(folder_read_error)?;
@@ -877,18 +897,60 @@ fn build_listing(
     } else {
         None
     };
+    let sharing = if owner_listing {
+        sharing_status::for_entries(
+            db,
+            &owner,
+            rows.iter().map(|row| row.entry.id.as_str()),
+            crate::http::auth::now(),
+        )
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
+    } else {
+        Default::default()
+    };
     Ok(ListingReply {
         items: rows
             .into_iter()
             .map(|row| ListingItem {
                 size: row.size,
                 modified_at: row.modified_at,
+                sharing: sharing.get(&row.entry.id).copied(),
                 entry: row.entry,
             })
             .collect(),
         next_cursor,
         has_more: more,
     })
+}
+
+pub(super) async fn read_sharing_status(
+    State(s): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(cookie) = session_cookie(&headers) else {
+        return private(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    };
+    let result = s
+        .workers
+        .read(move |db| {
+            let snapshot = db.unchecked_transaction()?;
+            let at = crate::http::auth::now();
+            let Some((owner, _, _)) =
+                authz::validate_session(&snapshot, &cookie.session_id, &cookie.secret, at)
+            else {
+                return Ok(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+            };
+            let status =
+                sharing_status::for_entries(&snapshot, &owner, [id.as_str()], at)?.remove(&id);
+            snapshot.commit()?;
+            Ok(match status {
+                Some(status) => Json(status).into_response(),
+                None => error(StatusCode::NOT_FOUND, "not_found"),
+            })
+        })
+        .await;
+    private(result.unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")))
 }
 
 fn folder_read_error(failure: NamespaceError) -> Response {

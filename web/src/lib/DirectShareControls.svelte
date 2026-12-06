@@ -15,8 +15,8 @@
   import { DirectSharingApi, type DirectGrant, type GrantPermission, type GrantSettings } from './direct-grants';
   import type { Entry } from './listing';
 
-  let { client, entry, active, publication, busy = $bindable(''), confirmingPublication = $bindable(false) }: {
-    client: ApiClient; entry: Entry; active: boolean; publication: boolean; busy?: string; confirmingPublication?: boolean;
+  let { client, entry, active, publication, onchanged, busy = $bindable(''), confirmingPublication = $bindable(false) }: {
+    client: ApiClient; entry: Entry; active: boolean; publication: boolean; onchanged?: () => void; busy?: string; confirmingPublication?: boolean;
   } = $props();
   const library = $derived(entry.kind === 'folder' && entry.parent_id === null);
   const itemKind = $derived(entry.kind === 'file' ? 'file' : 'folder');
@@ -192,6 +192,7 @@
   }
 
   async function load(): Promise<void> {
+    const reconciling = !loaded && grants.length > 0;
     busy = 'load';
     loadFailed = false;
     namedFeedback = {};
@@ -200,6 +201,7 @@
       const response = await sharing.grants(entry.id, controller.signal);
       if (!controller.signal.aborted) {
         const confirmed = observeAccess(response);
+        if (reconciling || confirmed) onchanged?.();
         if (confirmed) namedFeedback.notice = `Direct access confirmed for ${confirmed} ${confirmed === 1 ? 'account' : 'accounts'}.`;
         loaded = true;
       }
@@ -275,6 +277,7 @@
       }
       permission = 'read';
       publicLinkWrites = false;
+      if (shared) onchanged?.();
       if (shared) namedFeedback.notice = `Shared with ${shared} ${shared === 1 ? 'account' : 'accounts'}.`;
       if (targets.some(({ account }) => outcomes.get(account)?.kind === 'uncertain')) {
         loaded = false;
@@ -347,6 +350,7 @@
       if (controller.signal.aborted) return;
       grants = grants.filter(item => item.id !== grant.id);
       mismatches.delete(grant.id);
+      onchanged?.();
       namedFeedback.notice = `Revoked access for ${grant.handle}.`;
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -355,6 +359,7 @@
           const response = await sharing.grants(entry.id, controller.signal);
           if (controller.signal.aborted) return;
           observeAccess(response);
+          onchanged?.();
           namedFeedback.notice = grants.some(item => item.handle === grant.handle)
             ? `${grant.handle} still has direct access to this ${itemKind}.`
             : `${grant.handle} has no direct access to this ${itemKind}.`;
