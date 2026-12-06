@@ -90,6 +90,16 @@ async function storageContext(): Promise<BrowserContext> {
   return owned;
 }
 
+async function publicShareJsonProbe(context: BrowserContext): Promise<Page> {
+  // Negotiate JSON by navigation because public documents block fetch via CSP.
+  const probe = await context.newPage();
+  await probe.setExtraHTTPHeaders({ Accept: 'application/json' });
+  await probe.route('**/*', route => route.continue({
+    headers: { ...route.request().headers(), accept: 'application/json' },
+  }));
+  return probe;
+}
+
 test.beforeEach(async () => {
   context = await storageContext();
   page = await context.newPage();
@@ -1611,14 +1621,20 @@ test('owner shares and revokes a file downloaded in a separate signed-out TLS co
     await expect(all.getByRole('textbox', { name: 'File link' })).toHaveCount(0);
     await all.getByRole('button', { name: new RegExp(`Revoke link .* for ${fixtures.file}`) }).click();
     await expect(all.getByRole('status')).toHaveText('Link revoked.');
+    const probe = await publicShareJsonProbe(signedOut);
     for (const url of [share, direct]) {
-      const missing = await recipient.evaluate(async url => {
-        const response = await fetch(url, { cache: 'no-store', credentials: 'omit' });
-        return [response.status, await response.json()];
-      }, url.href);
-      expect(missing).toEqual([404, { code: 'share_not_found' }]);
+      const missing = await probe.goto(url.href);
+      expect(missing?.status()).toBe(404);
+      expect(missing?.headers()).toMatchObject({
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      });
+      expect(await missing?.json()).toEqual({ code: 'share_not_found' });
       const unavailable = await recipient.goto(url.href);
       expect(unavailable?.status()).toBe(404);
+      expect(unavailable?.headers()['content-security-policy']).toBe(headers['content-security-policy']);
       await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
       await expect(recipient.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
       for (const width of [1280, 390]) {
@@ -1728,11 +1744,7 @@ test('public folder link browses live content in a signed-out TLS context', {
     expect(await style.getAttribute('href')).toBe('/public-folder.css');
     await tab.getByRole('link', { name: `${nested} Open folder` }).press('Enter');
     await expect(tab.getByRole('heading', { level: 1 })).toHaveText(nested);
-    const probe = await signedOut.newPage();
-    await probe.setExtraHTTPHeaders({ Accept: 'application/json' });
-    await probe.route('**/*', route => route.continue({
-      headers: { ...route.request().headers(), accept: 'application/json' },
-    }));
+    const probe = await publicShareJsonProbe(signedOut);
     const freshStatus = async (saved: string) => {
       const response = await probe.goto(new URL(saved, url).href);
       return [response?.status(), await response?.json()];
