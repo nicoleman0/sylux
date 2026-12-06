@@ -319,14 +319,23 @@ test('PDF a later page gets a render deadline that zoom cannot extend', async ({
 test('PDF a paused render retains a bounded wait after resuming without another render event', async ({ page }) => {
   const dialog = await openPdf(page, 'ready');
   await expect(dialog.locator('canvas')).toBeVisible();
+  // The initial resize schedules rendering independently of the test clock.
+  await expect.poll(async () => (await mockState(page)).updates).toBeGreaterThan(0);
   await page.evaluate(() => { (window as unknown as { pdfMock: PdfMock }).pdfMock.mode = 'render-stall'; });
   await dialog.getByRole('button', { name: 'Next page', exact: true }).click();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Rendering PDF page' })).toBeVisible();
   await page.clock.runFor(5000);
-  await page.evaluate(() => (window as unknown as { pdfMock: PdfMock }).pdfMock.setRenderState?.(2));
+  const renders = await page.evaluate(() => {
+    const state = (window as unknown as { pdfMock: PdfMock }).pdfMock;
+    state.setRenderState?.(2);
+    return state.renders;
+  });
   await page.clock.runFor(30_000);
+  expect((await mockState(page)).renders).toBe(renders);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { pdfMock: PdfMock }).pdfMock.setRenderState?.(1));
   await page.clock.runFor(14_000);
+  expect((await mockState(page)).renders).toBe(renders);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await page.clock.runFor(2000);
   await expect(dialog.getByRole('alert')).toContainText('This page took too long to display');
