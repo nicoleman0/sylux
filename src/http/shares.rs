@@ -496,7 +496,7 @@ async fn file_page(
 <title>Shared file · Sylux</title><link rel="stylesheet" href="/public-folder.css">
 </head><body><main class="shared-file"><p class="context">Shared file</p>
 <h1><bdi>{name}</bdi></h1><p class="file-size">{size}</p>
-<a class="file-download" href="/share/{encoded}">Download</a></main></body></html>"#
+<a class="file-download" href="/share/{encoded}" download>Download</a></main></body></html>"#
         ),
     )
 }

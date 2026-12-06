@@ -3528,7 +3528,7 @@ async fn file_shares_are_hash_only_owner_managed_and_download_exact_bytes_withou
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("<bdi>unsafe &lt;name&gt;.bin</bdi>"));
     assert!(html.contains("19 B"));
-    assert!(html.contains(&format!(r#"href="{path}">Download</a>"#)));
+    assert!(html.contains(&format!(r#"href="{path}" download>Download</a>"#)));
     assert_eq!(html.matches(encoded).count(), 1);
     for private in [OWNER, SHARE_FILE, SHARE_PARENT, "synthetic\0content"] {
         assert!(!html.contains(private));

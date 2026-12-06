@@ -1621,6 +1621,16 @@ test('owner shares and revokes a file downloaded in a separate signed-out TLS co
       expect(unavailable?.status()).toBe(404);
       await expect(recipient.getByRole('heading', { name: 'Link unavailable', level: 1 })).toBeVisible();
       await expect(recipient.getByText('This link may have expired, been removed, or be incorrect.')).toBeVisible();
+      for (const width of [1280, 390]) {
+        const backgrounds: string[] = [];
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await recipient.setViewportSize({ width, height: 844 });
+          await recipient.emulateMedia({ colorScheme });
+          expect(await recipient.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+          backgrounds.push(await recipient.locator('body').evaluate(body => getComputedStyle(body).backgroundColor));
+        }
+        expect(backgrounds[0]).not.toBe(backgrounds[1]);
+      }
     }
     const inventedToken = Buffer.alloc(32, 7).toString('base64url');
     for (const suffix of ['', '/view']) {

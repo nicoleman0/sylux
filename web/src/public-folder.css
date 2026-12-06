@@ -46,7 +46,8 @@ nav li + li::before { content: "/"; color: var(--page-muted); margin-inline-end:
 .shared-file .file-size {
   margin: 0 0 1.25rem;
   color: var(--page-muted);
-  font: var(--type-meta)/1.5 var(--font-data);
+  font-size: var(--type-meta);
+  font-variant-numeric: tabular-nums;
 }
 .file-download {
   display: inline-flex;
