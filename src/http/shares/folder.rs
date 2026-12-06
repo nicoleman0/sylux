@@ -1,7 +1,7 @@
-use super::{AuthState, Download, Failure, namespace, now, secured, validate_id};
+use super::{AuthState, Download, Failure, escape, namespace, now, public_html, validate_id};
 use axum::{
-    http::{HeaderValue, header},
-    response::{Html, IntoResponse, Response},
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fmt::Write;
@@ -144,27 +144,7 @@ pub(super) async fn browse(
         Ok(Err(error)) => return error.into_response(),
         Err(_) => return Failure::Unavailable.into_response(),
     };
-    let mut response = secured(Html(render(token, listing)).into_response());
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(super::PUBLIC_HTML_CSP),
-    );
-    response
-}
-
-fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
+    public_html(StatusCode::OK, render(token, listing))
 }
 
 fn render(token: &str, listing: Listing) -> String {

@@ -2,7 +2,7 @@
 
 Open an item's options menu. For a file, choose **Share**. For a folder, choose **Public link**. You can also use **Public link** beside a library in **My libraries**. Choose 1, 7 or 30 days and select **Create link**. The default is 7 days. Copy the address before closing the dialog. Sylux shows the full URL only at creation.
 
-Anyone with the address can use it without signing in. A file link downloads one file. A folder link lets recipients browse the shared folder and its current subfolders and download individual files. The recipient view ends at the shared root, even in a signed-in browser. It offers no search, previews, archives or changes to files. File contents can still include information such as author metadata.
+Anyone with the address can use it without signing in. A file link copied in Sylux opens a page with the filename, size and a **Download** button. Previously copied direct links still download the file immediately. A folder link lets recipients browse the shared folder and its current subfolders and download individual files. The recipient view ends at the shared root, even in a signed-in browser. It offers no search, previews, archives or changes to files. File contents can still include information such as author metadata.
 
 Use the item's link dialog or **Account → Shared links** to review and revoke your active links. Direct sharing with other accounts has its own controls.
 
@@ -24,17 +24,18 @@ Use the item's link dialog or **Account → Shared links** to review and revoke 
 
 | Method and route | Contract |
 | --- | --- |
-| `POST /share-links` | Enabled owner session, matching Origin and CSRF token. Submit `entry_id` and optionally `expiry_days`. Returns 201 with link metadata and the URL. |
+| `POST /share-links` | Enabled owner session, matching Origin and CSRF token. Submit `entry_id` and optionally `expiry_days`. Returns 201 with link metadata and the direct file URL or folder landing URL. |
 | `GET /share-links` | Owner session. Lists active file and folder links with kind, name, link ID, entry ID, creation time and expiry. |
 | `DELETE /share-links/{id}` | Owner session, matching Origin and CSRF token. Returns 204 for an authorized revoke, including repeated requests and IDs outside the owner's account. |
 | `GET /share/{token}` | One full attachment for an existing file link. |
+| `GET /share/{token}/view` | File landing page with a link to the direct download. |
 | `GET /share/{token}/browse` | Folder link landing page. |
 | `GET /share/{token}/folders/{id}` | Browse a folder in the live subtree. |
 | `GET /share/{token}/files/{id}` | Download one file in the live subtree as a full attachment. |
 
 Every public response uses `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Unknown, expired, revoked, out-of-scope and unavailable targets get the same 404. Each request checks the owner, link and current ancestry in one SQLite snapshot. Payload verification and streaming run outside SQLite.
 
-The 50 active links per owner include files and folders. File downloads share eight slots per server. Each request holds one from metadata lookup until verified streaming completes or disconnects. If all slots are occupied, new download requests receive 429 with `Retry-After: 1`. Folder browsing and owner controls remain available.
+The 50 active links per owner include files and folders. File downloads share eight slots per server. Each download request holds one from metadata lookup until verified streaming completes or disconnects. If all slots are occupied, new download requests receive 429 with `Retry-After: 1`. File landing pages, folder browsing and owner controls remain available.
 
 Sylux issues a random 256-bit token and stores its SHA-256 verifier. Treat the full URL as a credential. Share routes omit URLs, request targets and tokens from application logs and lifecycle events. At a reverse proxy or CDN, pass through the configured public origin and keep caching disabled for `/share` and all `/share/` paths. Suppress or redact the whole request target, including its query, in access and error logs, tracing and analytics for those paths. Exclude cookies, referrers and share-management response bodies from those logs. Test the logging configuration with disposable links before exposing the service.
 
